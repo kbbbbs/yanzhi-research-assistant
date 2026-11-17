@@ -22,10 +22,16 @@ final class ResearchDownloadStream extends FilterInputStream {
     }
 
     private final ScheduledFuture<?> deadline;
+    private final String timeoutMessage;
     private volatile boolean expired;
 
     ResearchDownloadStream(InputStream input, Duration remaining) {
+        this(input, remaining, "开放全文下载超时，请重试或上传原件");
+    }
+
+    ResearchDownloadStream(InputStream input, Duration remaining, String timeoutMessage) {
         super(input);
+        this.timeoutMessage = timeoutMessage;
         deadline = DEADLINES.schedule(this::expire, Math.max(1, remaining.toNanos()), TimeUnit.NANOSECONDS);
     }
 
@@ -36,7 +42,7 @@ final class ResearchDownloadStream extends FilterInputStream {
     }
 
     private void checkDeadline() throws SocketTimeoutException {
-        if (expired) throw new SocketTimeoutException("开放全文下载超时，请重试或上传原件");
+        if (expired) throw new SocketTimeoutException(timeoutMessage);
     }
 
     @Override public int read() throws IOException {

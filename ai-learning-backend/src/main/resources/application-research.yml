@@ -22,6 +22,7 @@ spring:
     openai:
       api-key: NOT_CONFIGURED
 research:
+  deepseek-thinking: ${RESEARCH_DEEPSEEK_THINKING:false}
   storage: ${RESEARCH_STORAGE:./data/research/files}
   jwt-secret: ${RESEARCH_JWT_SECRET:local-research-demo-only-secret-change-before-sharing}
   bootstrap-password: ${RESEARCH_BOOTSTRAP_PASSWORD:research-local-only}
