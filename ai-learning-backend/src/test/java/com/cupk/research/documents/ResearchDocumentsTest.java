@@ -105,7 +105,7 @@ class ResearchDocumentsTest {
     @Test void parserUpgradePreservesOldStructureAndCreatesNewParseAndIndexVersions() {
         var paper=uploadText("book.txt","Understanding Deep Learning\nA real paragraph about learning.");
         String id=paper.get("id").toString();var old=documents.parse(project,id);
-        String oldIndex=old.get("indexVersion").toString();old.remove("parserVersion");old.put("title","Understanding");
+        String oldIndex=old.get("indexVersion").toString();old.put("parserVersion","source-lines-v2");old.put("title","Understanding");
         old.put("blocks",List.of(Map.of("id","old-word-anchor","page",1,"text","Understanding","type","heading")));
         store.put(project,"paper",id,old);
         var upgraded=documents.parse(project,id);
@@ -113,6 +113,7 @@ class ResearchDocumentsTest {
         assertEquals("Understanding Deep Learning",upgraded.get("title"));assertNotNull(upgraded.get("parserVersion"));
         var historical=documents.structure(project,id,1);
         assertEquals(id,historical.get("id"));assertEquals("Understanding",historical.get("title"));
+        assertEquals("source-lines-v2",historical.get("parserVersion"));
         assertEquals(oldIndex,historical.get("indexVersion"));
         assertEquals("old-word-anchor",((List<Map<String,Object>>)historical.get("blocks")).getFirst().get("id"));
         assertEquals(2,documents.parse(project,id).get("parseRevision"));
@@ -150,8 +151,11 @@ class ResearchDocumentsTest {
         properties.getEmbedding().setModel("Qwen/Qwen3-VL-Embedding-8B");when(model.embeddingConfigured()).thenReturn(true);
         var attempts=new AtomicInteger();
         when(model.embed(anyList())).thenAnswer(call->{
+            // Document-level semantic identity is a separate request from the three chunk batches.
+            var input=(List<?>)call.getArgument(0);
+            if(input.size()==1 && input.getFirst().toString().contains("\n"))return List.of(new double[]{.3,.7});
             if(attempts.incrementAndGet()==2)throw new IllegalStateException("Simulated upstream embedding HTTP503");
-            return ((List<?>)call.getArgument(0)).stream().map(value->new double[]{.3,.7}).toList();
+            return input.stream().map(value->new double[]{.3,.7}).toList();
         });
         var failed=documents.parse(project,id);assertEquals("KEYWORD",failed.get("actualMode"));
         assertEquals(original.get("indexVersion"),failed.get("indexVersion"));
@@ -159,6 +163,44 @@ class ResearchDocumentsTest {
         assertEquals(4,attempts.get(),"The already-completed first batch must not be requested again");
         assertEquals(original.get("parseRevision"),restored.get("parseRevision"));
         assertEquals(original.get("blocks"),restored.get("blocks"));
+    }
+    @Test void readyKeywordUpgradeBuildsSemanticIdentityAndRefreshesContentDissimilarCandidates() {
+        String first="Full waveform inversion reconstructs subsurface velocity from observed seismic wavefields through iterative forward modeling. ".repeat(4);
+        String second="Estimating underground elastic structure with recorded earthquake traces requires repeated simulation and optimization of a physical propagator. ".repeat(4);
+        var a=uploadText("a.txt",first);var b=uploadText("b.txt",second);
+        var oldA=documents.parse(project,a.get("id").toString());var oldB=documents.parse(project,b.get("id").toString());
+        properties.getEmbedding().setModel("Qwen/Qwen3-VL-Embedding-8B");when(model.embeddingConfigured()).thenReturn(true);
+        when(model.embed(anyList())).thenAnswer(call->((List<?>)call.getArgument(0)).stream().map(value->new double[]{.3,.7}).toList());
+        var upgradedA=documents.parse(project,a.get("id").toString());var upgradedB=documents.parse(project,b.get("id").toString());
+        assertNotNull(upgradedA.get("semanticVector"));assertNotNull(upgradedA.get("semanticFingerprint"));
+        assertEquals(upgradedA.get("semanticFingerprint"),upgradedB.get("semanticFingerprint"));
+        var candidates=(List<Map<String,Object>>)upgradedB.get("duplicateCandidates");assertEquals(1,candidates.size());
+        assertEquals(a.get("id"),candidates.getFirst().get("paperId"));
+        assertTrue(((Number)candidates.getFirst().get("contentOverlap")).doubleValue()<.65);
+        assertTrue(((Number)candidates.getFirst().get("semanticSimilarity")).doubleValue()>.99);
+        assertEquals(oldA.get("blocks"),upgradedA.get("blocks"));assertEquals(oldB.get("parseRevision"),upgradedB.get("parseRevision"));
+    }
+    @Test void changingSemanticModelCannotCompareVectorsFromDifferentModels() {
+        var a=uploadText("a.txt","Subsurface inversion estimates geological structure from elastic waves using a physical solver. ".repeat(5));
+        var b=uploadText("b.txt","Unrelated molecules combine in a laboratory experiment with chemical reagents and calibrated sensors. ".repeat(5));
+        documents.parse(project,a.get("id").toString());documents.parse(project,b.get("id").toString());
+        when(model.embeddingConfigured()).thenReturn(true);properties.getEmbedding().setModel("semantic-model-a");
+        when(model.embed(anyList())).thenAnswer(call->((List<?>)call.getArgument(0)).stream().map(value->new double[]{.2,.8}).toList());
+        var oldModel=documents.parse(project,a.get("id").toString());
+        properties.getEmbedding().setModel("semantic-model-b");
+        var newModel=documents.parse(project,b.get("id").toString());
+        assertNotNull(newModel.get("semanticFingerprint"));assertNotEquals(oldModel.get("semanticFingerprint"),newModel.get("semanticFingerprint"));
+        assertTrue(((List<?>)newModel.get("duplicateCandidates")).isEmpty(),"Identical vector values from different models cannot establish semantic similarity");
+    }
+    @Test void legacyHybridSemanticVectorIsRefreshedWithoutRebuildingCurrentChunks() {
+        var paper=uploadText("paper.txt","Attention reconstructs velocity features using seismic observations and iterative optimization. ".repeat(4));
+        when(model.embeddingConfigured()).thenReturn(true);properties.getEmbedding().setModel("Qwen/Qwen3-VL-Embedding-8B");
+        when(model.embed(anyList())).thenAnswer(call->((List<?>)call.getArgument(0)).stream().map(value->new double[]{.4,.6}).toList());
+        var ready=documents.parse(project,paper.get("id").toString());ready.remove("semanticFingerprint");ready.remove("semanticSourceFingerprint");
+        store.put(project,"paper",paper.get("id").toString(),ready);clearInvocations(model);
+        var repaired=documents.parse(project,paper.get("id").toString());
+        assertNotNull(repaired.get("semanticFingerprint"));assertEquals(ready.get("indexVersion"),repaired.get("indexVersion"));
+        assertEquals(ready.get("parseRevision"),repaired.get("parseRevision"));verify(model,times(1)).embed(anyList());
     }
     @Test void translationCachesSegmentsAndPreservesFormula() {
         var paper=uploadText("formula.md","The coefficient $\\beta_1=0.9$ is used in [11].");documents.parse(project,paper.get("id").toString());

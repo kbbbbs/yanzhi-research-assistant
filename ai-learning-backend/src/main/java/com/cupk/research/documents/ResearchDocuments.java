@@ -26,11 +26,12 @@ import java.util.regex.Pattern;
 /** Scientific documents use project-private originals and immutable source anchors. */
 @Service
 public class ResearchDocuments {
-    public static final String PARSER_VERSION="source-lines-v2";
+    public static final String PARSER_VERSION="source-lines-v3-grobid-inclusive";
     public static final long MAX_BYTES=200L*1024*1024;
     public static final int MAX_PAGES=1000;
     private static final int MAX_PAGE_TEXT=200_000;
     private static final String EMBEDDING_WARNING="Embedding暂不可用，实际索引为关键词模式，可重试建立向量";
+    private static final String SEMANTIC_WARNING="语义去重向量不可用，当前仅使用正文重合候选";
     private final ResearchStore store;
     private final ResearchModel model;
     private final RuntimeModelProperties properties;
@@ -82,6 +83,13 @@ public class ResearchDocuments {
             boolean embeddingChanged=model.embeddingConfigured() && (!"HYBRID".equals(paper.get("actualMode"))
                     || !embeddingFingerprint().equals(paper.get("embeddingFingerprint")));
             if(embeddingChanged)return rebuildIndex(projectId,paper,task);
+            if(model.embeddingConfigured() && !semanticIdentityValid(paper)) {
+                checkpoint(task,"更新现有论文的语义去重信息",95);
+                var warnings=storedWarnings(paper);
+                updateSemanticIdentity(paper,warnings);
+                paper.put("duplicateCandidates",duplicates(projectId,paper));paper.put("warnings",warnings);
+                paper=store.put(projectId,"paper",paperId,paper);
+            }
             return repairCachedVersion(projectId,paper);
         }
         if(parserChanged && !list(paper.get("blocks")).isEmpty()) {
@@ -167,10 +175,7 @@ public class ResearchDocuments {
             paper.put("pages",pageStatus);paper.put("failedPages",failed);paper.put("warnings",warnings);
             checkpoint(task,"建立带出处的检索索引",78);
             index(projectId,paper,pages,task,warnings);
-            if(model.embeddingConfigured()) {
-                try {paper.put("semanticVector",model.embed(List.of(text(blocks).substring(0,Math.min(6000,text(blocks).length())))).getFirst());}
-                catch(RuntimeException failure){warnings.add("语义去重向量不可用，当前仅使用正文重合候选");}
-            }
+            updateSemanticIdentity(paper,warnings);
             paper.put("duplicateCandidates",duplicates(projectId,paper));
             paper.put("status",failed>0?"PARTIAL":"READY");
             return store.put(projectId,"paper",paperId,paper);
@@ -234,15 +239,72 @@ public class ResearchDocuments {
             store.put(project,"paper_index",uuid(paperId+":index:"+previousIndex),snapshot);
         }
         checkpoint(task,"为现有正文更新语义索引",5);
-        var warnings=new ArrayList<String>();
-        if(paper.get("warnings") instanceof List<?> existing)for(Object warning:existing)warnings.add(Objects.toString(warning));
-        index(project,paper,List.of(),task,warnings);paper.put("warnings",warnings);
+        var warnings=storedWarnings(paper);
+        index(project,paper,List.of(),task,warnings);
+        updateSemanticIdentity(paper,warnings);
+        paper.put("duplicateCandidates",duplicates(project,paper));paper.put("warnings",warnings);
         return store.put(project,"paper",paperId,paper);
     }
 
     private String embeddingFingerprint() {
         var endpoint=properties.getEmbedding();
         return ScholarlyStructureParser.digest(endpoint.getBaseUrl().replaceAll("/+$","")+"\n"+endpoint.getModel());
+    }
+
+    private static ArrayList<String> storedWarnings(Map<String,Object> paper) {
+        var warnings=new ArrayList<String>();
+        if(paper.get("warnings") instanceof List<?> existing)for(Object warning:existing)warnings.add(Objects.toString(warning));
+        return warnings;
+    }
+
+    private void updateSemanticIdentity(Map<String,Object> paper,List<String> warnings) {
+        warnings.removeIf(SEMANTIC_WARNING::equals);
+        String sample=semanticSample(paper);
+        if(!model.embeddingConfigured() || sample.isBlank()) {clearSemanticIdentity(paper);return;}
+        if(semanticIdentityValid(paper))return;
+        // A failed request after a model/source change must not leave an old vector looking current.
+        clearSemanticIdentity(paper);
+        try {
+            var response=model.embed(List.of(sample));
+            if(response==null || response.size()!=1)throw new IllegalStateException("Incomplete semantic embedding");
+            var semantic=response.getFirst();
+            int indexedDimensions=integer(paper.get("embeddingDimensions"),0);
+            if(!usableVector(semantic) || (embeddingFingerprint().equals(paper.get("embeddingFingerprint"))
+                    && indexedDimensions>0 && semantic.length!=indexedDimensions))throw new IllegalStateException("Semantic embedding dimension mismatch");
+            paper.put("semanticVector",semantic);paper.put("semanticFingerprint",embeddingFingerprint());
+            paper.put("semanticSourceFingerprint",semanticSourceFingerprint(paper));
+            paper.put("semanticModel",properties.getEmbedding().getModel());paper.put("semanticDimensions",semantic.length);
+        } catch(RuntimeException failure) {warnings.add(SEMANTIC_WARNING);}
+    }
+
+    private boolean semanticIdentityValid(Map<String,Object> paper) {
+        if(!model.embeddingConfigured() || !embeddingFingerprint().equals(paper.get("semanticFingerprint"))
+                || !semanticSourceFingerprint(paper).equals(paper.get("semanticSourceFingerprint")))return false;
+        var semantic=vector(paper.get("semanticVector"));
+        return usableVector(semantic) && semantic.length==integer(paper.get("semanticDimensions"),0);
+    }
+
+    private static boolean usableVector(double[] vector) {
+        return vector.length>0 && vector.length<=4096 && Arrays.stream(vector).allMatch(Double::isFinite)
+                && Arrays.stream(vector).anyMatch(value->value!=0);
+    }
+
+    private static void clearSemanticIdentity(Map<String,Object> paper) {
+        for(String key:List.of("semanticVector","semanticFingerprint","semanticSourceFingerprint","semanticModel","semanticDimensions"))paper.remove(key);
+    }
+
+    private static String semanticSourceFingerprint(Map<String,Object> paper) {
+        return ScholarlyStructureParser.digest(paper.get("sha256")+":"+paper.get("parseRevision")+":"+semanticSample(paper));
+    }
+
+    private static String semanticSample(Map<String,Object> paper) {
+        var sample=new StringBuilder();
+        for(var block:list(paper.get("blocks"))) {
+            String value=Objects.toString(block.get("text"),"")+"\n";
+            sample.append(value,0,Math.min(value.length(),6000-sample.length()));
+            if(sample.length()>=6000)break;
+        }
+        return sample.toString();
     }
 
     private void index(String project,Map<String,Object> paper,List<Map<String,Object>> pages,ResearchTasks.TaskContext task,List<String> warnings) {
@@ -342,7 +404,8 @@ public class ResearchDocuments {
             if(Objects.equals(paper.get("id"),other.get("id")) || list(other.get("blocks")).isEmpty())continue;
             restoreNativeVersion(project,other);
             double similarity=ScholarlyStructureParser.overlap(content,text(list(other.get("blocks"))));
-            double vector=cosine(vector(paper.get("semanticVector")),other.get("semanticVector"));
+            double vector=semanticIdentityValid(paper) && semanticIdentityValid(other)
+                    ?cosine(vector(paper.get("semanticVector")),other.get("semanticVector")):0;
             if(similarity<.65 && vector<.93)continue;
             var candidate=new LinkedHashMap<String,Object>();candidate.put("paperId",other.get("id"));candidate.put("title",other.get("title"));candidate.put("contentOverlap",similarity);
             candidate.put("semanticSimilarity",vector);candidate.put("identityStatus",similarity>=.85?"HIGH_CONTENT_OVERLAP":"REVIEW_REQUIRED");

@@ -20,13 +20,16 @@ public class GrobidAdapter {
     public GrobidAdapter(@Value("${research.grobid-url:}") String url) { this.url=url == null ? "" : url.strip().replaceAll("/+$",""); }
     public boolean configured() { return !url.isBlank(); }
 
+    /** Internal page ranges are zero-based and inclusive. GROBID 0.9.1 accepts one-based inclusive bounds. */
     public Map<String,Object> extract(Path pdf,int startPage,int endPage) throws Exception {
         if(!configured())throw new IllegalStateException("GROBID_NOT_CONFIGURED");
+        if(startPage<0 || endPage<startPage)throw new IllegalArgumentException("GROBID页范围无效");
         String boundary="Research"+UUID.randomUUID().toString().replace("-","");
         String fields="--"+boundary+"\r\nContent-Disposition: form-data; name=\"input\"; filename=\"paper.pdf\"\r\nContent-Type: application/pdf\r\n\r\n";
         StringBuilder suffix=new StringBuilder("\r\n");
         Map<String,String> options=new LinkedHashMap<>();
-        options.put("includeRawCitations","1");options.put("segmentSentences","1");options.put("start",String.valueOf(startPage));options.put("end",String.valueOf(endPage));
+        options.put("includeRawCitations","1");options.put("segmentSentences","1");
+        options.put("start",String.valueOf(Math.addExact(startPage,1)));options.put("end",String.valueOf(Math.addExact(endPage,1)));
         options.put("consolidateHeader","0");options.put("consolidateCitations","0");
         options.forEach((key,value)->suffix.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"").append(key).append("\"\r\n\r\n").append(value).append("\r\n"));
         for(String element:List.of("p","head","ref","biblStruct","formula","figure","title","affiliation","persName"))
