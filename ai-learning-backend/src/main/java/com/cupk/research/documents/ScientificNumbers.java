@@ -36,6 +36,7 @@ final class ScientificNumbers {
     }
     private static String normalizeNumbers(String source) {
         String normalized=source.toLowerCase(Locale.ROOT);
+        normalized=normalized.replaceAll("(?<![零〇一二两三四五六七八九十百千万])一一(?=对应|映射)","1对1");
         for(int i=0;i<SMALL.size();i++)normalized=normalized.replaceAll("\\b"+SMALL.get(i)+"\\b",String.valueOf(i));
         var chinese=CHINESE.matcher(normalized);var replaced=new StringBuilder();
         while(chinese.find())chinese.appendReplacement(replaced,String.valueOf(chineseInteger(chinese.group())));

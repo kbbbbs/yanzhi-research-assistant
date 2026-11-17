@@ -9,10 +9,13 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
 
 /** One initial generation and at most one supplement share an immutable evidence snapshot and deadline. */
 final class ScientificAnswering {
     private static final int MAX_GENERATIONS = 2;
+    private static final Pattern AUTHOR_ONLY = Pattern.compile("(?s)(?:只|仅)(?:回答|列出|提供|输出|确认).{0,40}作者(?:信息|姓名|名单)?(?:并给出?出处|并引用原文|并给出?证据|及出处)?[。？！?!.\\s]*$");
+    private static final Pattern AUTHOR_ROLE = Pattern.compile("(?i)第一作者|首位作者|通讯作者|通信作者|机构|单位|邮箱|电子邮件|\\bfirst\\s+author\\b|\\bcorresponding\\s+author\\b|affiliation|e-?mail");
     private static final String INSTRUCTION = "只根据提供的证据回答。逐篇回答本轮要求的文献，每条陈述只支持一篇文献，引用编号沿用资料原编号。"
             + "text只回答本次问题明确要求的字段。问题要求只回答作者时，不展开年份、题名、会议或其它背景。"
             + "版本和页码由系统按可信引用元数据展示。quote复制足以支持陈述的完整原句，可以包含必要上下文。返回严格JSON对象"
@@ -86,8 +89,30 @@ final class ScientificAnswering {
                 var validated = validator.validate(response, sources, targets, attempt);
                 audit.put("modelMissing", validated.modelMissing());
                 checks.addAll(validated.checks());
-                for (var claim : validated.accepted())
+                var acceptedChecks = validated.checks().stream().filter(check -> "ACCEPTED".equals(check.get("code"))).toList();
+                for (int index = 0; index < validated.accepted().size(); index++) {
+                    var claim = validated.accepted().get(index);
+                    if (AUTHOR_ONLY.matcher(question).find() && !AUTHOR_ROLE.matcher(question).find()) {
+                        var check = acceptedChecks.get(index);
+                        check.put("modelText", claim.text());
+                        var spans = ScientificAuthorNames.spansFromReference(claim.quote());
+                        if (spans.isEmpty()) {
+                            check.put("code", "AUTHOR_NAMES_UNAVAILABLE"); check.put("accepted", false);
+                            check.put("message", "引句未提供可按作者年份规则确认的姓名，尚未生成作者名单");
+                            continue;
+                        }
+                        var names = spans.stream().map(ScientificAuthorNames.NameSpan::text).toList();
+                        String text = "作者为" + String.join("、", names) + "。";
+                        check.put("text", text); check.put("authorNames", names);
+                        check.put("projection", "SOURCE_AUTHOR_NAMES");
+                        int quoteStart = ((Number) check.get("quoteStart")).intValue();
+                        check.put("authorSpans", spans.stream().map(span -> Map.of("text", span.text(),
+                                "quoteStart", span.start(), "quoteEnd", span.end(),
+                                "sourceStart", quoteStart + span.start(), "sourceEnd", quoteStart + span.end())).toList());
+                        claim = new ScientificClaimValidator.Accepted(text, claim.citation(), claim.quote(), claim.paperId());
+                    }
                     accepted.computeIfAbsent(claim.paperId(), ignored -> new ArrayList<>()).add(claim);
+                }
             } catch (CancellationException cancelled) {
                 throw cancelled;
             } catch (RuntimeException failed) {
