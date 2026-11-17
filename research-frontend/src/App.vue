@@ -1,0 +1,1722 @@
+<template>
+  <div v-if="!user" class="login-page">
+    <section class="login-intro">
+      <div class="brand-mark">研</div>
+      <span class="eyebrow">RESEARCH WORKSPACE</span>
+      <h1>从一篇论文，<br />走向新的问题。</h1>
+      <p>阅读原文，追溯证据，连接研究。</p>
+      <div class="login-rule" />
+      <span class="muted">文献 · 阅读 · 分析 · 写作</span>
+    </section>
+    <form class="login-card" @submit.prevent="login">
+      <h2>登录科研工作区</h2>
+      <p class="muted">教师与管理员账号</p>
+      <label
+        >用户名<el-input
+          v-model="credentials.username"
+          autocomplete="username"
+          placeholder="请输入用户名" /></label
+      ><label
+        >密码<el-input
+          v-model="credentials.password"
+          type="password"
+          show-password
+          autocomplete="current-password"
+          placeholder="请输入密码" /></label
+      ><el-alert
+        v-if="loginError"
+        :title="loginError"
+        type="error"
+        :closable="false"
+      /><el-button
+        native-type="submit"
+        type="primary"
+        :loading="busy"
+        class="login-submit"
+        >登录</el-button
+      >
+    </form>
+  </div>
+  <div v-else class="workspace">
+    <aside class="sidebar">
+      <a class="brand" href="#" @click.prevent="tab = 'library'"
+        ><span class="brand-mark small">研</span>
+        <div>研知<span>科研助手</span></div></a
+      >
+      <div class="project-switcher">
+        <span class="small-label">研究项目</span
+        ><el-select
+          v-model="projectId"
+          placeholder="选择项目"
+          @change="changeProject"
+          ><el-option
+            v-for="project in projects"
+            :key="project.id"
+            :label="project.title || project.name"
+            :value="project.id" /></el-select
+        ><button class="new-project" @click="projectDialog = true">
+          ＋ 新建项目
+        </button>
+      </div>
+      <nav class="main-nav" aria-label="科研功能">
+        <button
+          v-for="item in navigation"
+          :key="item.id"
+          :class="{ active: tab === item.id }"
+          :aria-label="item.name"
+          :title="item.name"
+          @click="tab = item.id"
+        >
+          <component :is="item.icon" /><span>{{ item.name }}</span
+          ><span
+            v-if="item.id === 'tasks' && activeTasks.length"
+            class="nav-count"
+            >{{ activeTasks.length }}</span
+          >
+        </button>
+      </nav>
+      <div class="sidebar-bottom">
+        <span class="account-avatar">{{
+          user.username?.slice(0, 1)?.toUpperCase()
+        }}</span>
+        <div>
+          <strong>{{ user.username }}</strong><small>{{
+            user.role === "admin" ? "管理员" : "教师"
+          }}</small>
+        </div>
+        <button title="退出登录" @click="logout"><SwitchButton /></button>
+      </div>
+    </aside>
+    <main class="main-panel">
+      <header class="topbar">
+        <div class="breadcrumb">
+          {{ currentProject?.title || "科研工作区" }}<span>/</span
+          >{{ currentNavigation.name }}
+        </div>
+        <div class="topbar-status">
+          <span :class="['connection-dot', { offline: connectionError }]" />{{
+            connectionError ? "连接中断" : "工作区已连接"
+          }}<el-button size="small" text @click="refresh">刷新</el-button>
+        </div>
+      </header>
+      <div v-if="globalError" class="page-error">
+        <el-alert
+          :title="globalError"
+          type="error"
+          show-icon
+          :closable="true"
+          @close="globalError = ''"
+        />
+      </div>
+      <section v-if="!projectId" class="empty-project">
+        <FolderOpened />
+        <h2>开始一个研究项目</h2>
+        <p>为一个问题建立论文集合，阅读、比较并保存研究成果。</p>
+        <el-button type="primary" @click="projectDialog = true"
+          >新建项目</el-button
+        >
+      </section>
+      <template v-else>
+        <section v-if="tab === 'library'" class="page-content">
+          <div class="page-heading">
+            <div>
+              <span class="eyebrow">LITERATURE</span>
+              <h1>论文库</h1>
+              <p>管理原文、解析内容与论文版本。</p>
+            </div>
+            <div class="inline-actions">
+              <el-button @click="tab = 'discovery'">检索论文</el-button
+              ><el-button
+                type="primary"
+                :loading="uploading"
+                @click="uploadInput.click()"
+                ><Upload />上传论文</el-button
+              ><input
+                ref="uploadInput"
+                type="file"
+                accept=".pdf,.txt,.md"
+                multiple
+                hidden
+                @change="uploadPapers"
+              />
+            </div>
+          </div>
+          <div class="library-summary">
+            <div>
+              <span>{{ papers.length }}</span>篇文献
+            </div>
+            <div>
+              <span>{{ readyPapers.length }}</span>篇可阅读
+            </div>
+            <div>
+              <span>{{ activeTasks.length }}</span>项进行中任务
+            </div>
+          </div>
+          <div class="toolbar">
+            <el-input
+              v-model="paperFilter"
+              clearable
+              placeholder="搜索标题或文件名"
+              class="search-filter"
+              ><template #prefix><Search /></template></el-input
+            ><el-select v-model="statusFilter" style="width: 160px"
+              ><el-option label="全部状态" value="ALL" /><el-option
+                label="可阅读"
+                value="READY" /><el-option
+                label="部分完成"
+                value="PARTIAL" /><el-option
+                label="仅元数据"
+                value="METADATA_ONLY" /><el-option
+                label="失败"
+                value="FAILED" /></el-select
+            ><span class="muted selection-count"
+              >已选 {{ selectedPaperIds.length }} 篇</span
+            >
+          </div>
+          <div v-if="filteredPapers.length" class="paper-list">
+            <article
+              v-for="paper in filteredPapers"
+              :key="paper.id"
+              class="paper-row"
+            >
+              <el-checkbox
+                :model-value="selectedPaperIds.includes(paper.id)"
+                :aria-label="`选择${paperTitle(paper)}`"
+                @change="togglePaper(paper.id)"
+              />
+              <div class="paper-icon"><Document /></div>
+              <div class="paper-main">
+                <h3>
+                  <button @click="openPaper(paper)">
+                    {{ paperTitle(paper) }}
+                  </button>
+                </h3>
+                <p>
+                  {{ authorsText(paper) || paper.filename || "作者信息待解析" }}
+                </p>
+                <div class="paper-meta">
+                  <span>{{
+                    paper.metadata?.year || paper.year || "年份待核对"
+                  }}</span><span
+                    >{{
+                      paper.pageCount || paper.pages?.length || "—"
+                    }}
+                    页</span
+                  ><span v-if="paper.sourceVersion">{{
+                    paper.sourceVersion
+                  }}</span
+                  ><span v-if="paper.documentVersion"
+                    >原件版本 {{ paper.documentVersion }}</span
+                  ><span
+                    :class="['status-pill', String(paper.status).toLowerCase()]"
+                    >{{ formatStatus(paper.status) }}</span
+                  >
+                </div>
+                <div
+                  v-if="paper.duplicateCandidates?.length"
+                  class="duplicate-notice"
+                >
+                  <Warning />检测到相似论文或其他版本<el-button
+                    size="small"
+                    link
+                    @click="duplicatePaper = paper"
+                    >处理版本</el-button
+                  >
+                </div>
+                <p v-if="paper.error || paper.errorCode" class="error-message">
+                  {{ paper.error || paper.errorCode }}
+                </p>
+              </div>
+              <div class="paper-actions">
+                <el-button size="small" @click="openPaper(paper)"
+                  >阅读</el-button
+                ><el-dropdown
+                  @command="(command) => paperCommand(command, paper)"
+                  ><el-button size="small" text>更多<ArrowDown /></el-button
+                  ><template #dropdown
+                    ><el-dropdown-menu
+                      ><el-dropdown-item command="parse"
+                        >重新解析</el-dropdown-item
+                      ><el-dropdown-item command="download"
+                        >下载原件</el-dropdown-item
+                      ><el-dropdown-item command="references"
+                        >导入参考文献全文</el-dropdown-item
+                      ><el-dropdown-item command="delete" divided
+                        >删除论文</el-dropdown-item
+                      ></el-dropdown-menu
+                    ></template
+                  ></el-dropdown
+                >
+              </div>
+            </article>
+          </div>
+          <div v-else class="empty-state">
+            <Document />
+            <h3>
+              {{
+                paperFilter || statusFilter !== "ALL"
+                  ? "没有匹配的论文"
+                  : "把论文放在这里"
+              }}
+            </h3>
+            <p>上传PDF、扫描论文或文本资料，也可以从检索结果导入。</p>
+            <el-button @click="uploadInput.click()">选择文件</el-button>
+          </div>
+          <div class="library-footer">
+            <p class="muted">
+              PDF单文件最多200 MiB、1000页。上传后将显示真实处理进度。
+            </p>
+            <el-button
+              :disabled="!selectedPaperIds.length"
+              @click="runDialog = true"
+              >发起科研任务<ArrowRight
+            /></el-button>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'reader'" class="reader-page">
+          <div class="reader-header">
+            <div>
+              <button class="back-link" @click="tab = 'library'">
+                ← 论文库
+              </button>
+              <h2>
+                {{ selectedPaper ? paperTitle(selectedPaper) : "论文阅读" }}
+              </h2>
+            </div>
+            <el-select
+              v-model="readingPaperId"
+              placeholder="选择论文"
+              style="width: 280px"
+              @change="selectReadingPaper"
+              ><el-option
+                v-for="paper in papers"
+                :key="paper.id"
+                :label="paperTitle(paper)"
+                :value="paper.id"
+            /></el-select>
+          </div>
+          <DocumentReader
+            v-if="selectedPaper?.fileRef"
+            :key="`${projectId}-${selectedPaper.id}`"
+            :project-id="projectId"
+            :paper="selectedPaper"
+            :structure="readingStructure"
+            :translation="readingTranslation"
+            :anchor="readingAnchor"
+            @translate="translatePaper"
+          />
+          <div v-else class="empty-state">
+            <Reading />
+            <h3>选择一篇已上传原文的论文</h3>
+            <p>只有元数据的文献需要先获取全文。</p>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'ask'" class="page-content question-page">
+          <div class="page-heading">
+            <div>
+              <span class="eyebrow">EVIDENCE & COMPARISON</span>
+              <h1>问答与对比</h1>
+              <p>选择论文范围，每个结论都能回到原文。</p>
+            </div>
+          </div>
+          <div class="question-card">
+            <label class="field-label">文献范围</label
+            ><el-select
+              v-model="selectedPaperIds"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              placeholder="选择一篇或多篇论文"
+              style="width: 100%"
+              ><el-option
+                v-for="paper in papers"
+                :key="paper.id"
+                :label="paperTitle(paper)"
+                :value="paper.id" /></el-select
+            ><label class="field-label">研究问题</label
+            ><el-input
+              v-model="question"
+              type="textarea"
+              :rows="4"
+              placeholder="例如，对比所选论文的模型结构、训练设置和实验结果。"
+            />
+            <div class="form-actions">
+              <span class="muted">引用缺失或资料不足时，将明确提示。</span
+              ><el-button
+                type="primary"
+                :disabled="!question.trim() || !selectedPaperIds.length"
+                :loading="busy"
+                @click="ask"
+                >基于所选论文提问</el-button
+              >
+            </div>
+          </div>
+          <div v-if="answer" class="answer-card">
+            <div class="section-heading">
+              <h2>回答</h2>
+              <span class="status-pill">{{ answer.status || "已返回" }}</span>
+            </div>
+            <div
+              class="markdown-content"
+              v-html="markdown(answer.answer || answer.content || '')"
+            />
+            <div v-if="answer.comparison?.length" class="table-scroll">
+              <table class="data-table">
+                <tbody>
+                  <tr v-for="(row, index) in answer.comparison" :key="index">
+                    <td v-for="(value, key) in row" :key="key">{{ value }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-if="answer.actualMode" class="muted">
+              检索方式 {{ answer.actualMode }}
+            </p>
+            <div class="source-grid">
+              <button
+                v-for="(citation, index) in answer.citations ||
+                answer.evidence ||
+                []"
+                :key="index"
+                class="source-card"
+                @click="openSource(citation)"
+              >
+                <span
+                  >[{{ index + 1 }}]
+                  {{
+                    citation.title || citation.paperTitle || citation.paperId
+                  }}</span
+                ><small
+                  >第 {{ citation.page || citation.pageNo || "?" }} 页</small
+                >
+                <p>
+                  {{
+                    citation.quote ||
+                    citation.excerpt ||
+                    citation.text ||
+                    citation.content
+                  }}
+                </p>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'discovery'" class="page-content">
+          <div class="page-heading">
+            <div>
+              <span class="eyebrow">DISCOVERY</span>
+              <h1>检索与追踪</h1>
+              <p>查找相关论文，持续跟进研究进展。</p>
+            </div>
+            <el-button @click="subscriptionDialog = true"
+              >新增追踪主题</el-button
+            >
+          </div>
+          <form class="discovery-search" @submit.prevent="search">
+            <el-input
+              v-model="searchQuery"
+              size="large"
+              placeholder="输入论文标题、关键词或研究问题"
+              clearable
+              ><template #prefix><Search /></template></el-input
+            ><el-select v-model="searchSource" style="width: 155px"
+              ><el-option label="arXiv" value="arxiv" /><el-option
+                label="OpenAlex"
+                value="openalex" /><el-option
+                label="Semantic Scholar"
+                value="semantic" /></el-select
+            ><el-button
+              type="primary"
+              native-type="submit"
+              :loading="searching"
+              :disabled="!searchQuery.trim()"
+              >检索</el-button
+            >
+          </form>
+          <el-alert
+            v-for="(failure, index) in searchErrors"
+            :key="index"
+            :title="
+              typeof failure === 'string'
+                ? failure
+                : failure.message || failure.error || JSON.stringify(failure)
+            "
+            type="warning"
+            :closable="false"
+            class="search-error"
+          />
+          <div class="discovery-columns">
+            <div>
+              <div class="section-heading">
+                <h2>{{ hasSearched ? "检索结果" : "推荐论文" }}</h2>
+                <span class="muted">{{ discoveryPapers.length }} 篇</span>
+              </div>
+              <article
+                v-for="(paper, index) in discoveryPapers"
+                :key="paper.id || paper.arxivId || index"
+                class="discovery-paper"
+              >
+                <span class="paper-meta"
+                  >{{ paper.year || "" }} ·
+                  {{ paper.source || searchSource }}</span
+                >
+                <h3>{{ paper.title }}</h3>
+                <p class="muted">{{ authorsText(paper) }}</p>
+                <p class="paper-abstract">
+                  {{ paper.abstractText || paper.abstract || paper.summary }}
+                </p>
+                <p
+                  v-if="paper.reason || paper.recommendationReason"
+                  class="recommendation-reason"
+                >
+                  {{ paper.reason || paper.recommendationReason }}
+                </p>
+                <div class="inline-actions">
+                  <el-button
+                    size="small"
+                    :loading="importing === paperKey(paper)"
+                    @click="importPaper(paper)"
+                    >获取全文并入库</el-button
+                  ><a
+                    v-if="safeExternal(paper.url)"
+                    :href="safeExternal(paper.url)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-link"
+                    >原文 ↗</a
+                  ><a
+                    v-if="safeExternal(paper.githubUrl)"
+                    :href="safeExternal(paper.githubUrl)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-link"
+                    >代码仓库 ↗</a
+                  ><span class="spacer" /><el-button
+                    size="small"
+                    text
+                    @click="feedback(paper, 1)"
+                    ><Star />感兴趣</el-button
+                  ><el-button size="small" text @click="feedback(paper, -1)"
+                    >减少推荐</el-button
+                  >
+                </div>
+              </article>
+              <div v-if="!discoveryPapers.length" class="empty-state compact">
+                <Search />
+                <h3>{{ hasSearched ? "未返回论文" : "发现新的研究线索" }}</h3>
+                <p>
+                  {{
+                    hasSearched
+                      ? "可以调整关键词，或查看上方服务提示。"
+                      : "检索后可以获取开放全文，推荐随项目文献和反馈更新。"
+                  }}
+                </p>
+              </div>
+            </div>
+            <aside class="subscriptions-panel">
+              <h3>追踪主题</h3>
+              <article
+                v-for="subscription in subscriptions"
+                :key="subscription.id"
+              >
+                <strong>{{ subscription.query }}</strong><small>{{
+                  subscription.lastSuccessAt
+                    ? `最近更新 ${formatTime(subscription.lastSuccessAt)}`
+                    : "等待首次更新"
+                }}</small
+                ><el-button
+                  size="small"
+                  @click="refreshSubscription(subscription)"
+                  >立即更新</el-button
+                >
+                <p v-if="subscription.error" class="error-message">
+                  {{ subscription.error }}
+                </p>
+              </article>
+              <p v-if="!subscriptions.length" class="muted">
+                添加主题，系统将定期检查新论文。
+              </p>
+            </aside>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'analysis'" class="page-content">
+          <div class="page-heading">
+            <div>
+              <span class="eyebrow">RESEARCH INSIGHTS</span>
+              <h1>引用与前沿分析</h1>
+              <p>从真实引用关系寻找核心论文与后续研究。</p>
+            </div>
+          </div>
+          <div class="analysis-controls">
+            <label class="field-label">选择文献集合</label
+            ><el-select
+              v-model="selectedPaperIds"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              style="width: 100%"
+              placeholder="选择需要分析的论文"
+              ><el-option
+                v-for="paper in papers"
+                :key="paper.id"
+                :label="paperTitle(paper)"
+                :value="paper.id" /></el-select
+            ><el-input
+              v-model="topic"
+              placeholder="综述主题或需要跟进的研究问题"
+            />
+            <div class="inline-actions">
+              <el-button
+                type="primary"
+                :disabled="!selectedPaperIds.length"
+                @click="analysis('graph')"
+                >构建引用网络</el-button
+              ><el-button
+                :disabled="!selectedPaperIds.length"
+                @click="analysis('review')"
+                >生成文献综述</el-button
+              ><el-button
+                :disabled="!selectedPaperIds.length"
+                @click="analysis('future')"
+                >探索 Future Work</el-button
+              >
+            </div>
+          </div>
+          <div class="artifact-browser">
+            <nav class="artifact-list">
+              <button
+                v-for="artifact in analysisArtifacts"
+                :key="artifact.id"
+                :class="{ active: selectedArtifact?.id === artifact.id }"
+                @click="selectedArtifact = artifact"
+              >
+                <span>{{ artifact.title || artifact.type }}</span><small>{{
+                  formatTime(artifact.updatedAt)
+                }}</small>
+              </button>
+              <p v-if="!analysisArtifacts.length" class="muted">
+                分析结果将在这里保存。
+              </p>
+            </nav>
+            <ArtifactView
+              v-if="
+                selectedArtifact &&
+                analysisArtifacts.some(
+                  (item) => item.id === selectedArtifact.id,
+                )
+              "
+              :key="selectedArtifact.id"
+              :artifact="selectedArtifact"
+              :project-id="projectId"
+              :user-id="user.id"
+              @source="openSource"
+              @saved="artifactSaved"
+            />
+            <div v-else class="empty-state compact">
+              <Connection />
+              <h3>选择论文，开始分析</h3>
+              <p>引用网络、综述与未来方向会保存为项目成果。</p>
+            </div>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'writing'" class="page-content">
+          <div class="page-heading">
+            <div>
+              <span class="eyebrow">ACADEMIC WRITING</span>
+              <h1>学术写作</h1>
+              <p>围绕研究想法组织结构，使用已核实的文献。</p>
+            </div>
+          </div>
+          <div class="writing-prompt">
+            <el-input
+              v-model="idea"
+              type="textarea"
+              :rows="3"
+              placeholder="描述研究问题、方法想法，以及你已经获得的真实结果。"
+            /><el-select
+              v-model="selectedPaperIds"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              style="width: 100%"
+              placeholder="选择允许引用的论文"
+              ><el-option
+                v-for="paper in papers"
+                :key="paper.id"
+                :label="paperTitle(paper)"
+                :value="paper.id"
+            /></el-select>
+            <div class="form-actions">
+              <span class="muted">输出可编辑草稿，正文引文与参考文献对应。</span
+              ><el-button
+                type="primary"
+                :disabled="!idea.trim()"
+                @click="analysis('write')"
+                >生成论文框架</el-button
+              >
+            </div>
+          </div>
+          <div class="artifact-browser">
+            <nav class="artifact-list">
+              <button
+                v-for="artifact in writingArtifacts"
+                :key="artifact.id"
+                :class="{ active: selectedArtifact?.id === artifact.id }"
+                @click="selectedArtifact = artifact"
+              >
+                <span>{{ artifact.title || artifact.type }}</span><small>{{
+                  formatTime(artifact.updatedAt)
+                }}</small>
+              </button>
+              <p v-if="!writingArtifacts.length" class="muted">暂无草稿</p>
+            </nav>
+            <ArtifactView
+              v-if="
+                selectedArtifact &&
+                writingArtifacts.some((item) => item.id === selectedArtifact.id)
+              "
+              :key="selectedArtifact.id"
+              :artifact="selectedArtifact"
+              :project-id="projectId"
+              :user-id="user.id"
+              @source="openSource"
+              @saved="artifactSaved"
+            />
+            <div v-else class="empty-state compact">
+              <EditPen />
+              <h3>让想法形成文章结构</h3>
+              <p>生成后可以编辑，草稿自动保存并保留本地恢复副本。</p>
+            </div>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'plots'" class="page-content">
+          <div class="page-heading">
+            <div>
+              <span class="eyebrow">VISUAL COPILOT</span>
+              <h1>科研绘图</h1>
+              <p>从原始数据生成图表、可复现脚本和图注。</p>
+            </div>
+          </div>
+          <div class="plot-config">
+            <div>
+              <h3>数据图表</h3>
+              <div class="dataset-upload">
+                <input
+                  ref="csvInput"
+                  type="file"
+                  accept=".csv"
+                  hidden
+                  @change="uploadCsv"
+                /><el-button @click="csvInput.click()"
+                  ><Upload />上传 CSV</el-button
+                ><span class="muted">{{
+                  dataset?.filename || "选择含表头的CSV文件"
+                }}</span>
+              </div>
+              <div class="plot-fields">
+                <label
+                  >图表类型<el-select v-model="chartSpec.kind"
+                    ><el-option label="表格" value="table" /><el-option
+                      label="折线图"
+                      value="line" /><el-option
+                      label="柱状图"
+                      value="bar" /><el-option
+                      label="雷达图"
+                      value="radar" /><el-option
+                      label="三维雷达图"
+                      value="radar3d" /></el-select></label
+                ><label
+                  >横轴／分组列<el-select
+                    v-model="chartSpec.x"
+                    placeholder="选择列"
+                    ><el-option
+                      v-for="column in csvColumns"
+                      :key="column"
+                      :label="column"
+                      :value="column" /></el-select></label
+                ><label
+                  >指标列<el-select
+                    v-model="chartY"
+                    multiple
+                    placeholder="选择数值列"
+                    ><el-option
+                      v-for="column in csvColumns"
+                      :key="column"
+                      :label="column"
+                      :value="column" /></el-select></label
+                ><label
+                  >图表标题<el-input
+                    v-model="chartSpec.title"
+                    placeholder="输入标题" /></label
+                ><label
+                  >横轴单位<el-input
+                    v-model="chartSpec.xUnit"
+                    placeholder="可选" /></label
+                ><label
+                  >纵轴单位<el-input
+                    v-model="chartSpec.yUnit"
+                    placeholder="可选"
+                /></label>
+              </div>
+              <el-button
+                type="primary"
+                :disabled="
+                  !dataset || (!chartSpec.x && chartSpec.kind !== 'table')
+                "
+                @click="createChart"
+                >生成图表与图注</el-button
+              >
+            </div>
+            <div class="architecture-form">
+              <h3>方法架构图</h3>
+              <el-input
+                v-model="architectureIdea"
+                type="textarea"
+                :rows="5"
+                placeholder="描述模块、数据流和模块之间的关系。"
+              /><el-button
+                :disabled="!architectureIdea.trim()"
+                @click="analysis('architecture')"
+                >生成架构图</el-button
+              >
+            </div>
+          </div>
+          <div class="artifact-browser">
+            <nav class="artifact-list">
+              <button
+                v-for="artifact in plotArtifacts"
+                :key="artifact.id"
+                :class="{ active: selectedArtifact?.id === artifact.id }"
+                @click="selectedArtifact = artifact"
+              >
+                <span>{{ artifact.title || artifact.type }}</span><small>{{
+                  formatTime(artifact.updatedAt)
+                }}</small>
+              </button>
+              <p v-if="!plotArtifacts.length" class="muted">暂无图表</p>
+            </nav>
+            <ArtifactView
+              v-if="
+                selectedArtifact &&
+                plotArtifacts.some((item) => item.id === selectedArtifact.id)
+              "
+              :key="selectedArtifact.id"
+              :artifact="selectedArtifact"
+              :project-id="projectId"
+              :user-id="user.id"
+              @source="openSource"
+              @saved="artifactSaved"
+            />
+            <div v-else class="empty-state compact">
+              <DataLine />
+              <h3>查看实际数据生成的图表</h3>
+              <p>图表、绘图参数和脚本将一起保存。</p>
+            </div>
+          </div>
+        </section>
+
+        <section v-else-if="tab === 'tasks'" class="page-content">
+          <div class="page-heading">
+            <div>
+              <span class="eyebrow">TASKS & OUTPUTS</span>
+              <h1>科研任务</h1>
+              <p>查看处理进度，恢复未完成的步骤。</p>
+            </div>
+            <el-button type="primary" @click="runDialog = true"
+              >发起连续任务</el-button
+            >
+          </div>
+          <div class="task-list">
+            <article v-for="task in tasks" :key="task.id" class="task-card">
+              <div class="section-heading">
+                <div>
+                  <span class="eyebrow">{{ task.type }}</span>
+                  <h3>
+                    {{
+                      task.input?.topic ||
+                      task.input?.question ||
+                      task.input?.filename ||
+                      task.step ||
+                      "科研任务"
+                    }}
+                  </h3>
+                </div>
+                <span
+                  :class="['status-pill', String(task.status).toLowerCase()]"
+                  >{{ formatStatus(task.status) }}</span
+                >
+              </div>
+              <el-progress
+                :percentage="Math.min(100, Number(task.progress || 0))"
+                :status="
+                  task.status === 'FAILED'
+                    ? 'exception'
+                    : task.status === 'SUCCEEDED'
+                      ? 'success'
+                      : undefined
+                "
+              />
+              <p class="muted">
+                {{ task.step || "等待执行" }} ·
+                {{ formatTime(task.updatedAt || task.createdAt) }}
+              </p>
+              <p v-if="task.error" class="error-message">
+                {{
+                  typeof task.error === "string"
+                    ? task.error
+                    : task.error.message || JSON.stringify(task.error)
+                }}
+              </p>
+              <div v-if="task.steps" class="task-steps">
+                <span v-for="(step, index) in task.steps" :key="index"
+                  >{{ step.name || step.step }} ·
+                  {{ formatStatus(step.status) }}</span
+                >
+              </div>
+              <div class="inline-actions">
+                <el-button
+                  v-if="!isTerminalTask(task)"
+                  size="small"
+                  @click="taskAction(task, 'cancel')"
+                  >取消</el-button
+                ><el-button
+                  v-if="
+                    [
+                      'FAILED',
+                      'PARTIAL',
+                      'CANCELLED',
+                      'WAITING_INPUT',
+                    ].includes(task.status)
+                  "
+                  size="small"
+                  @click="taskAction(task, 'retry')"
+                  >重试未完成步骤</el-button
+                ><el-button
+                  v-if="task.result"
+                  size="small"
+                  @click="showResult(task)"
+                  >查看结果</el-button
+                >
+                <details v-if="task.result" class="task-result">
+                  <summary>结果详情</summary>
+                  <pre>{{ JSON.stringify(task.result, null, 2) }}</pre>
+                </details>
+              </div>
+            </article>
+            <div v-if="!tasks.length" class="empty-state">
+              <List />
+              <h3>暂无任务</h3>
+              <p>上传、分析和生成任务会在此保留进度与结果。</p>
+            </div>
+          </div>
+        </section>
+      </template>
+    </main>
+
+    <el-dialog v-model="projectDialog" title="新建研究项目" width="460px"
+      ><label class="field-label">项目名称</label
+      ><el-input
+        v-model="newProjectTitle"
+        placeholder="例如，视觉语言模型文献研究"
+        maxlength="200"
+        @keyup.enter="createProject"
+      /><template #footer
+        ><el-button @click="projectDialog = false">取消</el-button
+        ><el-button
+          type="primary"
+          :disabled="!newProjectTitle.trim()"
+          :loading="busy"
+          @click="createProject"
+          >创建项目</el-button
+        ></template
+      ></el-dialog
+    >
+    <el-dialog
+      :model-value="Boolean(duplicatePaper)"
+      title="论文版本处理"
+      width="650px"
+      @close="duplicatePaper = null"
+      ><p>{{ duplicatePaper && paperTitle(duplicatePaper) }}</p>
+      <article
+        v-for="(candidate, index) in duplicatePaper?.duplicateCandidates || []"
+        :key="index"
+        class="duplicate-candidate"
+      >
+        <strong>{{
+          candidate.title || candidate.paperId || candidate.id
+        }}</strong>
+        <p>
+          {{
+            candidate.reason || candidate.recommendation || candidate.message
+          }}
+        </p>
+        <small v-if="candidate.similarity"
+          >内容相似度 {{ Number(candidate.similarity).toFixed(3) }}</small
+        >
+      </article>
+      <p class="muted">选择首选版本后，历史原件及已有成果的出处仍保留。</p>
+      <template #footer
+        ><el-button @click="resolveDuplicate('KEEP_BOTH')"
+          >保留两个版本</el-button
+        ><el-button @click="resolveDuplicate('PREFER_EXISTING')"
+          >保留现有首选版本</el-button
+        ><el-button type="primary" @click="resolveDuplicate('PREFER_NEW')"
+          >将新版本设为首选</el-button
+        ></template
+      ></el-dialog
+    >
+    <el-dialog v-model="subscriptionDialog" title="追踪研究主题" width="480px"
+      ><label class="field-label">arXiv关键词</label
+      ><el-input
+        v-model="subscriptionQuery"
+        placeholder="例如，retrieval augmented generation"
+      />
+      <p class="muted">每天检查更新，推荐依据项目文献和兴趣反馈排序。</p>
+      <template #footer
+        ><el-button @click="subscriptionDialog = false">取消</el-button
+        ><el-button
+          type="primary"
+          :disabled="!subscriptionQuery.trim()"
+          @click="createSubscription"
+          >开始追踪</el-button
+        ></template
+      ></el-dialog
+    >
+    <el-dialog v-model="runDialog" title="发起连续科研任务" width="640px"
+      ><label class="field-label">研究目标</label
+      ><el-input
+        v-model="runTopic"
+        type="textarea"
+        :rows="3"
+        placeholder="说明希望理解的问题和需要的成果"
+      /><label class="field-label">文献范围</label
+      ><el-select
+        v-model="selectedPaperIds"
+        multiple
+        style="width: 100%"
+        placeholder="选择项目中的论文"
+        ><el-option
+          v-for="paper in papers"
+          :key="paper.id"
+          :label="paperTitle(paper)"
+          :value="paper.id" /></el-select
+      ><label class="field-label">执行步骤</label>
+      <el-checkbox v-model="autoPlan">根据研究目标自动规划步骤</el-checkbox>
+      <el-checkbox-group v-if="!autoPlan" v-model="runSteps"
+        ><el-checkbox value="search">检索文献</el-checkbox
+        ><el-checkbox value="parse">解析入库</el-checkbox
+        ><el-checkbox value="compare">多篇比较</el-checkbox
+        ><el-checkbox value="graph">引用网络</el-checkbox
+        ><el-checkbox value="review">文献综述</el-checkbox
+        ><el-checkbox value="future">前沿探索</el-checkbox
+        ><el-checkbox value="write">写作草稿</el-checkbox></el-checkbox-group
+      >
+      <p class="muted">
+        确认后按所选步骤连续执行并保存草稿。需要补充输入时，任务会显示待处理。
+      </p>
+      <template #footer
+        ><el-button @click="runDialog = false">取消</el-button
+        ><el-button
+          type="primary"
+          :disabled="!runTopic.trim() || (!autoPlan && !runSteps.length)"
+          @click="startRun"
+          >确认范围并执行</el-button
+        ></template
+      ></el-dialog
+    >
+  </div>
+</template>
+
+<script setup>
+import {
+  computed,
+  defineAsyncComponent,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+} from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
+import {
+  Document,
+  Reading,
+  Search,
+  Connection,
+  EditPen,
+  DataLine,
+  List,
+  Upload,
+  ArrowDown,
+  ArrowRight,
+  FolderOpened,
+  SwitchButton,
+  Warning,
+  Star,
+} from "@element-plus/icons-vue";
+import { renderMarkdown } from "./markdown.js";
+const DocumentReader = defineAsyncComponent(
+  () => import("./DocumentReader.vue"),
+);
+const ArtifactView = defineAsyncComponent(() => import("./ArtifactView.vue"));
+import { request, setToken, getToken, download } from "./api.js";
+import {
+  normalizeList,
+  formatStatus,
+  isTerminalTask,
+  paperTitle,
+  safeFigureSpec,
+} from "./state.js";
+
+const navigation = [
+  { id: "library", name: "论文库", icon: Document },
+  { id: "reader", name: "阅读与翻译", icon: Reading },
+  { id: "ask", name: "问答与对比", icon: Connection },
+  { id: "discovery", name: "检索与追踪", icon: Search },
+  { id: "analysis", name: "引用与前沿", icon: Connection },
+  { id: "writing", name: "学术写作", icon: EditPen },
+  { id: "plots", name: "科研绘图", icon: DataLine },
+  { id: "tasks", name: "科研任务", icon: List },
+];
+const tab = ref("library"),
+  user = ref(null),
+  busy = ref(false),
+  credentials = reactive({ username: "", password: "" }),
+  loginError = ref(""),
+  globalError = ref(""),
+  connectionError = ref(false);
+try {
+  const stored = JSON.parse(sessionStorage.getItem("research-user"));
+  if (getToken() && stored) user.value = stored;
+} catch {}
+const projects = ref([]),
+  projectId = ref(sessionStorage.getItem("research-project") || ""),
+  papers = ref([]),
+  tasks = ref([]),
+  artifacts = ref([]),
+  subscriptions = ref([]),
+  recommendations = ref([]);
+const projectDialog = ref(false),
+  newProjectTitle = ref(""),
+  uploadInput = ref(null),
+  uploading = ref(false),
+  paperFilter = ref(""),
+  statusFilter = ref("ALL"),
+  selectedPaperIds = ref([]),
+  duplicatePaper = ref(null);
+const readingPaperId = ref(""),
+  readingStructure = ref(null),
+  readingAnchor = ref(null),
+  question = ref(""),
+  answer = ref(null),
+  topic = ref(""),
+  idea = ref(""),
+  selectedArtifact = ref(null);
+const searchQuery = ref(""),
+  searchSource = ref("arxiv"),
+  searching = ref(false),
+  searchResults = ref([]),
+  searchErrors = ref([]),
+  hasSearched = ref(false),
+  importing = ref(""),
+  subscriptionDialog = ref(false),
+  subscriptionQuery = ref("");
+const dataset = ref(null),
+  csvInput = ref(null),
+  csvColumns = ref([]),
+  chartSpec = reactive({
+    kind: "line",
+    x: "",
+    title: "",
+    xUnit: "",
+    yUnit: "",
+  }),
+  chartY = ref([]),
+  architectureIdea = ref("");
+const runDialog = ref(false),
+  runTopic = ref(""),
+  autoPlan = ref(false),
+  runSteps = ref(["parse", "compare", "graph", "review"]),
+  knownTasks = new Map(),
+  resultActions = new Map();
+let refreshTimer = null,
+  refreshing = false,
+  projectSequence = 0;
+const currentProject = computed(() =>
+  projects.value.find((item) => item.id === projectId.value),
+);
+const currentNavigation = computed(
+  () => navigation.find((item) => item.id === tab.value) || navigation[0],
+);
+const readyPapers = computed(() =>
+  papers.value.filter((item) => ["READY", "PARTIAL"].includes(item.status)),
+);
+const activeTasks = computed(() =>
+  tasks.value.filter((item) => !isTerminalTask(item)),
+);
+const filteredPapers = computed(() =>
+  papers.value.filter(
+    (item) =>
+      (statusFilter.value === "ALL" || item.status === statusFilter.value) &&
+      paperTitle(item).toLowerCase().includes(paperFilter.value.toLowerCase()),
+  ),
+);
+const selectedPaper = computed(() =>
+  papers.value.find((item) => item.id === readingPaperId.value),
+);
+const readingTranslation = computed(() =>
+  artifacts.value
+    .filter(
+      (item) =>
+        String(item.type).toUpperCase() === "TRANSLATION" &&
+        (item.paperId === readingPaperId.value ||
+          item.data?.paperId === readingPaperId.value ||
+          item.input?.paperId === readingPaperId.value),
+    )
+    .at(0),
+);
+const analysisArtifacts = computed(() =>
+  artifacts.value.filter((item) =>
+    ["GRAPH", "REVIEW", "FUTURE", "FUTURE_WORK"].includes(
+      String(item.type).toUpperCase(),
+    ),
+  ),
+);
+const writingArtifacts = computed(() =>
+  artifacts.value.filter((item) =>
+    ["WRITING", "WRITE", "TRANSLATION"].includes(
+      String(item.type).toUpperCase(),
+    ),
+  ),
+);
+const plotArtifacts = computed(() =>
+  artifacts.value.filter((item) =>
+    ["CHART", "ARCHITECTURE"].includes(String(item.type).toUpperCase()),
+  ),
+);
+const discoveryPapers = computed(() =>
+  hasSearched.value ? searchResults.value : recommendations.value,
+);
+const projectPath = () => `/projects/${projectId.value}`;
+function markdown(value) {
+  return renderMarkdown(value);
+}
+function safeExternal(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.href
+      : "";
+  } catch {
+    return "";
+  }
+}
+function authorsText(paper) {
+  const authors = paper.authors || paper.metadata?.authors || [];
+  return Array.isArray(authors)
+    ? authors
+        .map((item) =>
+          typeof item === "string"
+            ? item
+            : item.name || `${item.firstName || ""} ${item.lastName || ""}`,
+        )
+        .join(", ")
+    : String(authors);
+}
+function paperKey(paper) {
+  return String(
+    paper.arxivId || paper.doi || paper.id || paper.url || paper.title,
+  );
+}
+function formatTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString("zh-CN", {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+}
+function fail(error) {
+  globalError.value = error.message || String(error);
+  if (error.status === 0) connectionError.value = true;
+}
+async function perform(action) {
+  busy.value = true;
+  globalError.value = "";
+  try {
+    return await action();
+  } catch (error) {
+    fail(error);
+  } finally {
+    busy.value = false;
+  }
+}
+async function login() {
+  busy.value = true;
+  loginError.value = "";
+  try {
+    const data = await request("/auth/login", {
+      method: "POST",
+      body: credentials,
+    });
+    if (!data.token || !data.user) throw new Error("登录响应不完整");
+    setToken(data.token);
+    user.value = data.user;
+    sessionStorage.setItem("research-user", JSON.stringify(data.user));
+    credentials.password = "";
+    await loadProjects();
+  } catch (error) {
+    loginError.value = error.message;
+  } finally {
+    busy.value = false;
+  }
+}
+function logout() {
+  setToken("");
+  user.value = null;
+  projectId.value = "";
+  projects.value = [];
+  papers.value = [];
+  tasks.value = [];
+  artifacts.value = [];
+  sessionStorage.removeItem("research-user");
+  sessionStorage.removeItem("research-project");
+}
+async function loadProjects() {
+  const data = await request("/projects");
+  projects.value = normalizeList(data, "projects");
+  if (!projects.value.some((item) => item.id === projectId.value))
+    projectId.value = projects.value[0]?.id || "";
+  if (projectId.value) await changeProject();
+}
+async function createProject() {
+  await perform(async () => {
+    const project = await request("/projects", {
+      method: "POST",
+      body: { title: newProjectTitle.value.trim() },
+    });
+    projects.value.unshift(project);
+    projectId.value = project.id;
+    newProjectTitle.value = "";
+    projectDialog.value = false;
+    await changeProject();
+  });
+}
+async function changeProject() {
+  ++projectSequence;
+  papers.value = [];
+  tasks.value = [];
+  artifacts.value = [];
+  subscriptions.value = [];
+  recommendations.value = [];
+  selectedPaperIds.value = [];
+  readingPaperId.value = "";
+  readingStructure.value = null;
+  readingAnchor.value = null;
+  answer.value = null;
+  selectedArtifact.value = null;
+  dataset.value = null;
+  knownTasks.clear();
+  resultActions.clear();
+  hasSearched.value = false;
+  globalError.value = "";
+  sessionStorage.setItem("research-project", projectId.value);
+  await refresh();
+}
+async function refresh() {
+  if (!user.value || !projectId.value || refreshing) return;
+  const selected = projectId.value,
+    sequence = projectSequence,
+    path = projectPath();
+  refreshing = true;
+  try {
+    const results = await Promise.allSettled([
+      request(`${path}/papers`),
+      request(`${path}/tasks`),
+      request(`${path}/artifacts`),
+      request(`${path}/subscriptions`),
+      request(`${path}/recommendations`),
+    ]);
+    if (selected !== projectId.value || sequence !== projectSequence) return;
+    const keys = [
+        "papers",
+        "tasks",
+        "artifacts",
+        "subscriptions",
+        "recommendations",
+      ],
+      targets = [papers, tasks, artifacts, subscriptions, recommendations];
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled")
+        targets[index].value = normalizeList(result.value, keys[index]);
+      else if (index < 3) fail(result.reason);
+    });
+    connectionError.value = results
+      .slice(0, 3)
+      .some((result) => result.status === "rejected");
+    for (const task of tasks.value) {
+      const previous = knownTasks.get(task.id);
+      knownTasks.set(task.id, task.status);
+      if (
+        previous &&
+        !["SUCCEEDED", "FAILED", "CANCELLED", "PARTIAL", "COMPLETED"].includes(
+          previous,
+        ) &&
+        isTerminalTask(task)
+      ) {
+        if (task.status === "SUCCEEDED" || task.status === "COMPLETED") {
+          ElMessage.success("科研任务已完成");
+          applyResult(task);
+        } else if (task.status === "FAILED")
+          ElMessage.error(
+            typeof task.error === "string"
+              ? task.error
+              : "科研任务失败，可在任务页重试。",
+          );
+      }
+    }
+  } catch (error) {
+    fail(error);
+  } finally {
+    refreshing = false;
+  }
+}
+async function submitTask(path, body, action) {
+  return perform(async () => {
+    const task = await request(`${projectPath()}${path}`, {
+      method: "POST",
+      body,
+    });
+    if (task.id) {
+      knownTasks.set(task.id, task.status);
+      tasks.value.unshift(task);
+      if (action) resultActions.set(task.id, action);
+    }
+    if (isTerminalTask(task)) applyResult(task);
+    ElMessage.success("任务已提交，可在科研任务中查看进度。");
+    return task;
+  });
+}
+function applyResult(task) {
+  const result = task.result;
+  if (!result) return;
+  const action = resultActions.get(task.id);
+  if (action === "answer" || result.answer) {
+    answer.value = result;
+    tab.value = "ask";
+  } else if (result.id && (result.type || result.content || result.data)) {
+    const index = artifacts.value.findIndex((item) => item.id === result.id);
+    if (index >= 0) artifacts.value[index] = result;
+    else artifacts.value.unshift(result);
+    selectedArtifact.value = result;
+    const type = String(result.type).toUpperCase();
+    if (["GRAPH", "REVIEW", "FUTURE", "FUTURE_WORK"].includes(type))
+      tab.value = "analysis";
+    else if (["WRITING", "WRITE"].includes(type)) tab.value = "writing";
+    else if (["CHART", "ARCHITECTURE"].includes(type)) tab.value = "plots";
+  }
+  resultActions.delete(task.id);
+}
+function showResult(task) {
+  applyResult(task);
+  if (task.result?.artifacts) {
+    selectedArtifact.value = task.result.artifacts.at(-1);
+    tab.value = "analysis";
+  }
+}
+async function uploadPapers(event) {
+  const files = Array.from(event.target.files || []);
+  if (!files.length) return;
+  if (files.some((file) => file.size > 200 * 1024 * 1024)) {
+    fail(new Error("单文件不能超过200 MiB"));
+    return;
+  }
+  uploading.value = true;
+  try {
+    const form = new FormData();
+    files.forEach((file) => form.append("files", file));
+    const data = await request(`${projectPath()}/papers`, {
+      method: "POST",
+      body: form,
+    });
+    for (const task of data.tasks || []) knownTasks.set(task.id, task.status);
+    await refresh();
+    ElMessage.success(`已接收 ${data.papers?.length || files.length} 个文件`);
+  } catch (error) {
+    fail(error);
+  } finally {
+    uploading.value = false;
+    event.target.value = "";
+  }
+}
+function togglePaper(id) {
+  selectedPaperIds.value = selectedPaperIds.value.includes(id)
+    ? selectedPaperIds.value.filter((item) => item !== id)
+    : [...selectedPaperIds.value, id];
+}
+async function openPaper(paper, anchor = null) {
+  readingPaperId.value = paper.id;
+  readingAnchor.value = anchor;
+  tab.value = "reader";
+  await selectReadingPaper();
+}
+async function selectReadingPaper() {
+  const selected = readingPaperId.value;
+  await perform(async () => {
+    const structure = await request(
+      `${projectPath()}/papers/${selected}/structure`,
+    );
+    if (selected === readingPaperId.value) readingStructure.value = structure;
+  });
+}
+async function openSource(source) {
+  const paper = papers.value.find(
+    (item) =>
+      item.id ===
+      (source.paperId || source.documentId || source.source?.paperId),
+  );
+  if (!paper) {
+    fail(new Error("该出处对应的论文不在当前项目中。"));
+    return;
+  }
+  await openPaper(paper, source);
+}
+async function paperCommand(command, paper) {
+  if (command === "parse") await submitTask(`/papers/${paper.id}/parse`, {});
+  else if (command === "download")
+    await perform(() =>
+      download(
+        `${projectPath()}/papers/${paper.id}/file`,
+        paper.filename || `${paperTitle(paper)}.pdf`,
+      ),
+    );
+  else if (command === "references") {
+    try {
+      await ElMessageBox.confirm(
+        `从“${paperTitle(paper)}”的参考文献中匹配并获取最多5篇可访问全文，随后自动解析入库。`,
+        "导入参考文献全文",
+        { confirmButtonText: "确认导入", cancelButtonText: "取消" },
+      );
+      const task = await submitTask("/import-references", {
+        paperId: paper.id,
+        maxPapers: 5,
+        confirmed: true,
+      });
+      if (task) tab.value = "tasks";
+    } catch {}
+  } else if (command === "delete") {
+    try {
+      await ElMessageBox.confirm(
+        `删除“${paperTitle(paper)}”及其项目关联？`,
+        "删除论文",
+        {
+          type: "warning",
+          confirmButtonText: "删除",
+          cancelButtonText: "取消",
+        },
+      );
+      await perform(async () => {
+        await request(`${projectPath()}/papers/${paper.id}`, {
+          method: "DELETE",
+        });
+        selectedPaperIds.value = selectedPaperIds.value.filter(
+          (id) => id !== paper.id,
+        );
+        await refresh();
+      });
+    } catch {}
+  }
+}
+async function resolveDuplicate(decision) {
+  if (!duplicatePaper.value) return;
+  await perform(async () => {
+    await request(
+      `${projectPath()}/papers/${duplicatePaper.value.id}/duplicate`,
+      { method: "POST", body: { decision } },
+    );
+    duplicatePaper.value = null;
+    await refresh();
+  });
+}
+async function translatePaper(targetLanguage) {
+  if (selectedPaper.value)
+    await submitTask(
+      `/papers/${selectedPaper.value.id}/translate`,
+      { targetLanguage },
+      "translation",
+    );
+}
+async function ask() {
+  await submitTask(
+    "/ask",
+    { paperIds: selectedPaperIds.value, question: question.value.trim() },
+    "answer",
+  );
+}
+async function analysis(type) {
+  await submitTask(
+    `/analysis/${type}`,
+    {
+      paperIds: selectedPaperIds.value,
+      topic: topic.value,
+      idea: type === "architecture" ? architectureIdea.value : idea.value,
+    },
+    type,
+  );
+}
+async function search() {
+  searching.value = true;
+  searchErrors.value = [];
+  hasSearched.value = true;
+  try {
+    const data = await request(
+      `${projectPath()}/search?q=${encodeURIComponent(searchQuery.value.trim())}&source=${encodeURIComponent(searchSource.value)}`,
+    );
+    searchResults.value = normalizeList(data, "papers");
+    searchErrors.value = normalizeList(data.errors, "errors");
+  } catch (error) {
+    searchResults.value = [];
+    searchErrors.value = [error.message];
+  } finally {
+    searching.value = false;
+  }
+}
+async function importPaper(paper) {
+  importing.value = paperKey(paper);
+  await submitTask("/import", {
+    title: paper.title,
+    pdfUrl: paper.pdfUrl || paper.pdf_url,
+    url: paper.url,
+    arxivId: paper.arxivId,
+    doi: paper.doi,
+  });
+  importing.value = "";
+}
+async function feedback(paper, value) {
+  await perform(async () => {
+    await request(`${projectPath()}/feedback`, {
+      method: "POST",
+      body: { paperKey: paperKey(paper), value },
+    });
+    ElMessage.success(value === 1 ? "已记录兴趣" : "已减少此类推荐");
+    await refresh();
+  });
+}
+async function createSubscription() {
+  await perform(async () => {
+    await request(`${projectPath()}/subscriptions`, {
+      method: "POST",
+      body: { query: subscriptionQuery.value.trim(), enabled: true },
+    });
+    subscriptionDialog.value = false;
+    subscriptionQuery.value = "";
+    await refresh();
+  });
+}
+async function refreshSubscription(subscription) {
+  await submitTask(`/subscriptions/${subscription.id}/refresh`, {});
+}
+function artifactSaved(saved) {
+  const index = artifacts.value.findIndex((item) => item.id === saved.id);
+  if (index >= 0) artifacts.value[index] = saved;
+  if (selectedArtifact.value?.id === saved.id) selectedArtifact.value = saved;
+}
+function parseCsvHeader(text) {
+  let quoted = false,
+    value = "",
+    row = [];
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '"') {
+      if (quoted && text[index + 1] === '"') {
+        value += '"';
+        index++;
+      } else quoted = !quoted;
+    } else if (char === "," && !quoted) {
+      row.push(value.trim());
+      value = "";
+    } else if ((char === "\n" || char === "\r") && !quoted) break;
+    else value += char;
+  }
+  row.push(value.trim());
+  return row.map((item, index) => item || `Column ${index + 1}`);
+}
+async function uploadCsv(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  await perform(async () => {
+    if (file.size > 20 * 1024 * 1024) throw new Error("CSV文件最多20 MiB");
+    const text = await file.slice(0, 100000).text();
+    const columns = parseCsvHeader(text.replace(/^\uFEFF/, ""));
+    if (new Set(columns).size !== columns.length)
+      throw new Error("CSV包含重复列名，请先区分列名。");
+    const form = new FormData();
+    form.append("file", file);
+    dataset.value = await request(`${projectPath()}/datasets`, {
+      method: "POST",
+      body: form,
+    });
+    csvColumns.value = columns;
+    chartSpec.x = columns[0] || "";
+    chartY.value = columns.length > 1 ? [columns[1]] : [];
+  });
+  event.target.value = "";
+}
+async function createChart() {
+  await perform(async () => {
+    const spec = safeFigureSpec({ ...chartSpec, y: chartY.value });
+    await submitTask(
+      "/charts",
+      { csvFileRef: dataset.value.fileRef, spec },
+      "chart",
+    );
+  });
+}
+async function startRun() {
+  const task = await submitTask("/runs", {
+    paperIds: selectedPaperIds.value,
+    topic: runTopic.value,
+    steps: runSteps.value,
+    autoPlan: autoPlan.value,
+    confirmed: true,
+  });
+  if (task) {
+    runDialog.value = false;
+    tab.value = "tasks";
+  }
+}
+async function taskAction(task, action) {
+  await perform(async () => {
+    const updated = await request(
+      `${projectPath()}/tasks/${task.id}/${action}`,
+      { method: "POST", body: {} },
+    );
+    knownTasks.set(updated.id, updated.status);
+    await refresh();
+  });
+}
+function unauthorized() {
+  logout();
+  loginError.value = "登录已失效，请重新登录。";
+}
+onMounted(() => {
+  window.addEventListener("research-unauthorized", unauthorized);
+  if (user.value) loadProjects().catch(fail);
+  refreshTimer = setInterval(() => {
+    if (document.visibilityState === "visible") refresh();
+  }, 3000);
+});
+onBeforeUnmount(() => {
+  clearInterval(refreshTimer);
+  window.removeEventListener("research-unauthorized", unauthorized);
+});
+</script>

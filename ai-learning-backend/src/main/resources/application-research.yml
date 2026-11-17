@@ -28,26 +28,28 @@ research:
   grobid-url: ${GROBID_URL:http://127.0.0.1:8070}
   chart-worker: ${RESEARCH_CHART_WORKER:../research-worker/chart_worker.py}
   python: ${RESEARCH_PYTHON:python}
+  ocr:
+    policy: ${RESEARCH_OCR_POLICY:auto}
 runtime:
   models:
     generation:
-      base-url: ${AI_GENERATION_BASE_URL:}
-      api-key: ${AI_GENERATION_API_KEY:}
+      base-url: ${AI_GENERATION_BASE_URL:${AI_OPENAI_BASE_URL:}}
+      api-key: ${AI_GENERATION_API_KEY:${AI_OPENAI_API_KEY:}}
       model: ${AI_GENERATION_MODEL:}
       timeout-seconds: 120
     planning:
-      base-url: ${AI_PLANNING_BASE_URL:}
-      api-key: ${AI_PLANNING_API_KEY:}
-      model: ${AI_PLANNING_MODEL:}
+      base-url: ${AI_PLANNING_BASE_URL:${runtime.models.generation.base-url}}
+      api-key: ${AI_PLANNING_API_KEY:${runtime.models.generation.api-key}}
+      model: ${AI_PLANNING_MODEL:${runtime.models.generation.model}}
       timeout-seconds: 60
     embedding:
       enabled: true
-      base-url: ${AI_EMBEDDING_BASE_URL:}
-      api-key: ${AI_EMBEDDING_API_KEY:}
+      base-url: ${AI_EMBEDDING_BASE_URL:${RAG_EMBEDDING_BASE_URL:}}
+      api-key: ${AI_EMBEDDING_API_KEY:${RAG_EMBEDDING_API_KEY:}}
       model: Qwen/Qwen3-VL-Embedding-8B
       timeout-seconds: 90
     ocr:
-      base-url: ${AI_OCR_BASE_URL:}
-      api-key: ${AI_OCR_API_KEY:}
+      base-url: ${AI_OCR_BASE_URL:${OCR_BASE_URL:}}
+      api-key: ${AI_OCR_API_KEY:${OCR_API_KEY:}}
       model: deepseek-ai/DeepSeek-OCR
       timeout-seconds: 120

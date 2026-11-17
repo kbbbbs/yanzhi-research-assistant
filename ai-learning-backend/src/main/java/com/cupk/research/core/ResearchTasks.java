@@ -58,30 +58,46 @@ public class ResearchTasks {
         var context = new TaskContext(project, owner, id);
         try {
             auth.requireActive(owner); store.requireProject(project, owner);
-            update(project, id, Map.of("status", "RUNNING", "attempts", ((Number) initial.get("attempts")).intValue() + 1));
+            if (!begin(project, id, initial)) return;
+            store.beginWork(context::cancelled);
             context.checkpoint("开始处理", 1);
             var result = handlers.get(initial.get("type").toString()).apply(context, (Map<String,Object>) initial.get("input"));
-            if (!context.cancelled()) {
-                String status = "PARTIAL".equals(result.get("status")) ? "PARTIAL" : "SUCCEEDED";
-                update(project, id, Map.of("status", status, "progress", 100, "step", "处理完成", "result", result));
-            }
+            finish(project, id, result);
         } catch (CancellationException ignored) {
             update(project, id, Map.of("status", "CANCELLED", "step", "已取消"));
+        } catch (ResearchInputRequired missing) {
+            update(project, id, Map.of("status", "WAITING_INPUT", "step", missing.getMessage()));
         } catch (Exception failure) {
+            if (context.cancelled()) { update(project, id, Map.of("status", "CANCELLED", "step", "已取消")); return; }
             String message = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
             update(project, id, Map.of("status", "FAILED", "step", "处理失败，可重试", "error", message.substring(0, Math.min(400, message.length()))));
-        } finally { active.remove(id); }
+        } finally { store.endWork(); active.remove(id); }
+    }
+
+    private synchronized void finish(String project, String id, Map<String,Object> result) {
+        if ("CANCELLED".equals(store.get(project, "task", id).get("status"))) return;
+        String status = "PARTIAL".equals(result.get("status")) ? "PARTIAL" : "SUCCEEDED";
+        update(project, id, Map.of("status", status, "progress", 100, "step", "处理完成", "result", result));
+    }
+
+    private synchronized boolean begin(String project, String id, Map<String,Object> initial) {
+        if (!"QUEUED".equals(store.get(project, "task", id).get("status"))) return false;
+        update(project, id, Map.of("status", "RUNNING", "attempts", ((Number) initial.get("attempts")).intValue() + 1));
+        return true;
     }
 
     public synchronized Map<String,Object> update(String project, String id, Map<String,Object> changes) {
         var task = store.get(project, "task", id); task.putAll(changes); return store.put(project, "task", id, task);
     }
 
-    public Map<String,Object> cancel(String project, String id) {
+    public synchronized Map<String,Object> cancel(String project, String id) {
+        if (!Set.of("QUEUED", "RUNNING", "WAITING_INPUT").contains(store.get(project, "task", id).get("status")))
+            throw new IllegalArgumentException("该任务已经结束");
         return update(project, id, Map.of("status", "CANCELLED", "step", "正在取消"));
     }
 
-    public Map<String,Object> retry(String project, String id) {
+    public synchronized Map<String,Object> retry(String project, String id) {
+        if (active.contains(id)) throw new IllegalArgumentException("上次执行正在停止，请稍后重试");
         var task = store.get(project, "task", id);
         if (!Set.of("FAILED", "PARTIAL", "CANCELLED").contains(task.get("status"))) throw new IllegalArgumentException("只能重试失败、部分完成或取消的任务");
         task.remove("error"); task.put("status", "QUEUED"); task.put("step", "等待续跑");

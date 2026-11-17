@@ -2,9 +2,12 @@ package com.cupk.research.analysis;
 
 import com.cupk.research.core.ResearchModel;
 import com.cupk.research.core.ResearchStore;
+import com.cupk.research.core.ResearchDiscovery;
+import com.cupk.research.documents.ResearchDocuments;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
@@ -34,6 +37,9 @@ public class ResearchAnalysis {
     private final ObjectMapper json = new ObjectMapper();
     private final String python;
     private final Path worker;
+    private ResearchDiscovery discovery;
+    private ResearchDocuments documents;
+    @Autowired(required = false) private ResearchGraphProjection projection;
     @Value("${research.future.external-search:true}") private boolean externalSearch;
 
     public ResearchAnalysis(ResearchStore store, ResearchModel model,
@@ -45,6 +51,15 @@ public class ResearchAnalysis {
         this.worker = Path.of(worker).toAbsolutePath().normalize();
     }
 
+    @Autowired
+    public ResearchAnalysis(ResearchStore store, ResearchModel model, ResearchDiscovery discovery, ResearchDocuments documents,
+            @Value("${research.python:python}") String python,
+            @Value("${research.chart-worker:../research-worker/chart_worker.py}") String worker) {
+        this(store, model, python, worker);
+        this.discovery = discovery;
+        this.documents = documents;
+    }
+
     public Map<String,Object> graph(String projectId, List<String> paperIds) {
         var papers = selected(projectId, paperIds);
         var data = CitationGraph.build(papers);
@@ -53,8 +68,19 @@ public class ResearchAnalysis {
         for (var node : nodes) content.append('|').append(escape(text(node,"label"))).append('|')
                 .append(String.format(Locale.ROOT,"%.6f", number(node.get("rank")))).append('|').append(node.get("inDegree")).append('|')
                 .append(String.format(Locale.ROOT,"%.6f", number(node.get("betweenness")))).append("|\n");
-        return save(projectId, "graph", "论文引用网络", content.toString(), data,
-                maps(data.get("edges")).stream().map(edge -> edge.get("evidence")).toList());
+        var artifact = new LinkedHashMap<>(save(projectId, "graph", "论文引用网络", content.toString(), data,
+                maps(data.get("edges")).stream().map(edge -> edge.get("evidence")).toList()));
+        artifact.put("graphStorage", "PROJECT_ARTIFACT");
+        if (projection != null && projection.configured()) {
+            try {
+                projection.project(projectId, text(artifact,"id"), data);
+                artifact.put("graphStorage", "NEO4J_PROJECTED");
+            } catch (Exception failure) {
+                artifact.put("projectionWarning", "Neo4j投影未完成，当前显示已保存的项目引用图快照");
+            }
+        }
+        if (artifact.get("id") == null) return artifact;
+        return store.put(projectId,"artifact",text(artifact,"id"),artifact);
     }
 
     public Map<String,Object> review(String projectId, List<String> paperIds, String topic) {
@@ -80,13 +106,15 @@ public class ResearchAnalysis {
     public Map<String,Object> futureWork(String projectId, List<String> paperIds, String topic) {
         var papers = selected(projectId, paperIds);
         var items = new ArrayList<Map<String,Object>>();
-        var all = store.list(projectId, "paper");
         var laterMetadata = new ArrayList<Map<String,Object>>();
         var discoveryErrors = new ArrayList<String>();
+        var imported = new ArrayList<String>();
         if (externalSearch && !topic.isBlank()) {
             try { laterMetadata.addAll(discoverLater(topic)); }
             catch (Exception failure) { discoveryErrors.add("后续论文检索未完成，本次结论仅覆盖已加载全文"); }
+            if (discovery != null && documents != null) importLaterFullTexts(projectId, papers, topic, imported, discoveryErrors);
         }
+        var all = store.list(projectId, "paper");
         for (var paper : papers) {
             int sourceYear = year(paper);
             for (var block : maps(paper.get("blocks"))) {
@@ -112,6 +140,8 @@ public class ResearchAnalysis {
                         if (!Set.of("RESOLVED","PARTIALLY_RESOLVED","NO_LATER_EVIDENCE").contains(status)) throw new IllegalArgumentException("未知研究问题状态");
                         if (!"NO_LATER_EVIDENCE".equals(status)) {
                             var refs = validateEvidence(classified, evidence);
+                            verifyClaims(List.of(Map.of("text", text(classified,"conclusion"),
+                                    "quotes", classified.get("quotes"))));
                             item.put("evidence", refs);
                             item.put("status", status);
                             item.put("conclusion", text(classified,"conclusion"));
@@ -129,7 +159,7 @@ public class ResearchAnalysis {
         for (var item : items) content.append("## ").append(items.indexOf(item) + 1).append("\n\n").append(item.get("problem"))
                 .append("\n\n状态 ").append(item.get("status")).append("\n\n").append(item.get("conclusion")).append("\n\n");
         return save(projectId,"future","前沿问题与后续证据",content.toString(),
-                Map.of("items",items,"externalCandidates",laterMetadata,"discoveryErrors",discoveryErrors,
+                Map.of("items",items,"externalCandidates",laterMetadata,"discoveryErrors",discoveryErrors,"importedEvidencePaperIds",imported,
                         "searchScope", "LOCAL_FULLTEXT_AND_EXTERNAL_METADATA", "checkedAt",java.time.Instant.now().toString()),
                 items.stream().map(item -> item.get("source")).toList());
     }
@@ -305,7 +335,33 @@ public class ResearchAnalysis {
             covered.addAll(strings(claim.get("evidenceIds")));
         }
         if (!covered.containsAll(used)) throw new IllegalArgumentException("正文引文未全部进入证据清单");
+        verifyClaims(claims);
         return object;
+    }
+
+    private void verifyClaims(List<Map<String,Object>> claims) {
+        var request = new ArrayList<Map<String,Object>>();
+        for (int index = 0; index < claims.size(); index++) {
+            var claim = claims.get(index);
+            request.add(Map.of("index",index,"assertion",text(claim,"text"),"sourceQuotes",strings(claim.get("quotes"))));
+        }
+        String response;
+        try {
+            response = model.generate("逐条核验assertion是否由sourceQuotes直接支持。检查对象、数值、条件、否定、因果与研究先后。"
+                    + "仅凭这些原文判断，不能补入外部知识。存在部分不支持、引用只谈相关话题或证据不足时supported=false。"
+                    + "只返回JSON {claims:[{index:整数,supported:布尔}]}，每个输入恰好一个判断，不输出推理。",json.writeValueAsString(request));
+        } catch (IOException invalid) {
+            throw new IllegalArgumentException("事实证据无法序列化");
+        }
+        var decisions = maps(object(response).get("claims"));
+        Set<Integer> verified = new HashSet<>();
+        for (var decision : decisions) {
+            Object index = decision.get("index");
+            if (!(index instanceof Number number) || number.intValue() < 0 || number.intValue() >= claims.size()
+                    || !verified.add(number.intValue()) || !Boolean.TRUE.equals(decision.get("supported")))
+                throw new IllegalArgumentException("生成事实未通过原文支持度核验，请检查证据或重新生成");
+        }
+        if (verified.size() != claims.size()) throw new IllegalArgumentException("事实核验结果不完整");
     }
 
     private List<Map<String,Object>> validateEvidence(Map<String,Object> claim,Corpus corpus) {
@@ -354,6 +410,47 @@ public class ResearchAnalysis {
                         "url",item.path("URL").asText(),"status","METADATA_ONLY","supportsResolution",false));
             }
             return result;
+        }
+    }
+
+    private void importLaterFullTexts(String project, List<Map<String,Object>> sources, String topic,
+                                     List<String> imported, List<String> errors) {
+        int earliestYear = sources.stream().mapToInt(ResearchAnalysis::year).filter(value -> value > 0).min().orElse(0);
+        if (earliestYear == 0) return;
+        var result = discovery.search(bounded(topic, 300), "arxiv");
+        if (!strings(result.get("errors")).isEmpty()) {
+            errors.add("arXiv后续论文检索失败，保留已加载全文证据");
+            return;
+        }
+        int attempted = 0;
+        for (var candidate : maps(result.get("papers"))) {
+            if (attempted >= 3) break;
+            String published = text(candidate, "published");
+            int candidateYear;
+            try { candidateYear = Integer.parseInt(published.substring(0, 4)); }
+            catch (Exception missingYear) { continue; }
+            if (candidateYear <= earliestYear || text(candidate, "pdfUrl").isBlank()) continue;
+            attempted++;
+            String sourceUrl = text(candidate, "pdfUrl");
+            try {
+                var existing = store.list(project, "paper").stream()
+                        .filter(paper -> sourceUrl.equals(paper.get("sourceUrl"))).findFirst();
+                Map<String,Object> paper;
+                if (existing.isPresent()) paper = existing.get();
+                else {
+                    try (var stream = discovery.open(sourceUrl)) { paper = documents.upload(project, "later-paper.pdf", stream); }
+                    paper.put("sourceUrl", sourceUrl);
+                    paper.put("arxivId", text(candidate, "arxivId"));
+                    paper.put("year", candidateYear);
+                    paper.put("title", text(candidate, "title"));
+                    paper.put("abstractText", text(candidate, "abstract"));
+                    paper = store.put(project, "paper", text(paper, "id"), paper);
+                }
+                var parsed = documents.parse(project, text(paper, "id"));
+                if (!maps(parsed.get("blocks")).isEmpty()) imported.add(text(parsed, "id"));
+            } catch (Exception unavailable) {
+                errors.add("后续论文全文未完成入库 " + text(candidate, "title"));
+            }
         }
     }
 

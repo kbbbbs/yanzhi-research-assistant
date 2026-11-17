@@ -28,7 +28,14 @@ public class ResearchModel {
     public List<double[]> embed(List<String> text) { return embeddings.embed(text); }
 
     public String generate(String instruction, String source) {
-        var endpoint = properties.getGeneration();
+        return call(properties.getGeneration(), instruction, source);
+    }
+
+    public String plan(String instruction, String source) {
+        return call(properties.getPlanning(), instruction, source);
+    }
+
+    private String call(RuntimeModelProperties.Endpoint endpoint, String instruction, String source) {
         RuntimeModelPolicy.requireReady(endpoint, null);
         String base = endpoint.getBaseUrl().replaceAll("/+$", "");
         String url = base + (base.endsWith("/v1") ? "/chat/completions" : "/v1/chat/completions");

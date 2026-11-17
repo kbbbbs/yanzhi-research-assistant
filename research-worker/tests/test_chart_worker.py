@@ -65,6 +65,11 @@ class ChartWorkerTest(unittest.TestCase):
         self.assertEqual(1, result["statistics"]["y"]["n"])
         self.assertEqual(2, result["statistics"]["y"]["missing"])
 
+    def test_explicit_axis_units_are_preserved(self):
+        result = worker.render(self.csv, {"kind": "line", "x": "epoch", "y": ["loss"], "xUnit": "step", "yUnit": "a.u."}, self.root / "units")
+        self.assertEqual("epoch (step)", result["axisLabels"]["x"])
+        self.assertEqual("Value (a.u.)", result["axisLabels"]["y"])
+
 
 if __name__ == "__main__":
     unittest.main()

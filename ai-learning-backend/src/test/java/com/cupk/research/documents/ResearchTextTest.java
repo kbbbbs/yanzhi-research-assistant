@@ -28,4 +28,17 @@ class ResearchTextTest {
         assertTrue(ScholarlyStructureParser.overlap(content,content.replace(" ","\n")) > .99);
         assertTrue(ScholarlyStructureParser.overlap(content,"A diffusion model estimates noise using a denoising objective. ".repeat(30)) < .3);
     }
+    @Test void sourceTypographyProvidesUnnumberedHeadingLevelsAndTitle() {
+        var pages=List.of(Map.<String,Object>of("page",1,"lines",List.of(
+                Map.of("text","arXiv:1706.03762v7","fontSize",8),
+                Map.of("text","Attention Is All You Need","fontSize",20),
+                Map.of("text","Methods","fontSize",16),
+                Map.of("text","The body has normal source text.","fontSize",10),
+                Map.of("text","Encoder","fontSize",13),
+                Map.of("text","This paragraph describes the model.","fontSize",10))));
+        var structure=new ScholarlyStructureParser().fromPages("paper",1,pages);
+        assertEquals("Attention Is All You Need",structure.get("title"));
+        var sections=(List<Map<String,Object>>)structure.get("sections");
+        assertTrue(sections.stream().anyMatch(s->"Encoder".equals(s.get("title")) && Integer.valueOf(2).equals(s.get("level"))));
+    }
 }

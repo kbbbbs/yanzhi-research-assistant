@@ -100,6 +100,10 @@ def render(csv_path, specification, output_dir, bundle=True):
     title = str(specification.get("title", ""))[:240]
     xlabel = str(specification.get("xLabel", x))[:160]
     ylabel = str(specification.get("yLabel", "Value"))[:160]
+    if specification.get("xUnit"):
+        xlabel += f" ({str(specification['xUnit'])[:60]})"
+    if specification.get("yUnit"):
+        ylabel += f" ({str(specification['yUnit'])[:60]})"
     if kind == "table":
         axes = figure.add_subplot()
         axes.axis("off")
@@ -172,6 +176,7 @@ def render(csv_path, specification, output_dir, bundle=True):
         "kind": kind, "rows": len(rows), "columns": header, "x": x, "y": ys,
         "sourceSha256": hashlib.sha256(source.read_bytes()).hexdigest(),
         "statistics": statistics,
+        "axisLabels": {"x": xlabel, "y": ylabel},
         "caption": " ".join(sentences),
         "missingPolicy": "Line gaps and omitted bars remain missing; radar rejects incomplete values.",
         "files": ["figure.png", "figure.svg", "figure.pdf", "data.csv", "spec.json", "summary.json", "reproduce.py"],

@@ -13,6 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.BooleanSupplier;
+import java.util.concurrent.CancellationException;
 
 import static org.springframework.http.HttpStatus.*;
 
@@ -22,6 +24,14 @@ public class ResearchStore {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final Path storage;
+    private final ThreadLocal<BooleanSupplier> cancellation = new ThreadLocal<>();
+
+    public void beginWork(BooleanSupplier cancelled) { cancellation.set(cancelled); }
+    public void endWork() { cancellation.remove(); }
+    private void requireRunning() {
+        var check = cancellation.get();
+        if (check != null && check.getAsBoolean()) throw new CancellationException();
+    }
 
     public ResearchStore(JdbcTemplate db, ObjectMapper json, @Value("${research.storage:./data/research/files}") String storage) {
         this.db = db;
@@ -58,6 +68,7 @@ public class ResearchStore {
     }
 
     public synchronized Map<String,Object> put(String projectId, String kind, String id, Map<String,Object> data) {
+        if (!"task".equals(kind)) requireRunning();
         if (kind == null || !kind.matches("[a-z_]{1,40}")) throw new IllegalArgumentException("Invalid record kind");
         String recordId = id == null ? UUID.randomUUID().toString() : id;
         var old = find(projectId, kind, recordId);
@@ -112,6 +123,7 @@ public class ResearchStore {
     }
 
     public String saveFile(String projectId, InputStream input, long maxBytes) {
+        requireRunning();
         if (projectId == null || !projectId.matches("[a-f0-9-]{36}")) throw new ResponseStatusException(BAD_REQUEST, "项目标识无效");
         Path path = storage.resolve(projectId).resolve(UUID.randomUUID().toString());
         try {
@@ -119,6 +131,7 @@ public class ResearchStore {
             try (var stream = Files.newOutputStream(path)) {
                 byte[] buffer = new byte[65536]; long total = 0; int read;
                 while ((read = input.read(buffer)) >= 0) {
+                    requireRunning();
                     total += read;
                     if (total > maxBytes) throw new ResponseStatusException(PAYLOAD_TOO_LARGE, "文件超过容量上限");
                     stream.write(buffer, 0, read);

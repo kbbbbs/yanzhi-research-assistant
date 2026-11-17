@@ -23,6 +23,8 @@ public final class ScholarlyStructureParser {
         String sectionId="", title="";
         boolean inReferences=false;
         Map<String,Object> pendingReference=null;
+        var fontLevels=fontLevels(pages);
+        String visualTitle=visualTitle(pages);
         for (var page : pages) {
             int pageNo=((Number)page.get("page")).intValue();
             List<Map<String,Object>> lines = lines(page);
@@ -34,14 +36,16 @@ public final class ScholarlyStructureParser {
                 var block=new LinkedHashMap<String,Object>();
                 block.put("id",id); block.put("page",pageNo); block.put("text",text); block.put("type","paragraph");
                 if (line.containsKey("bbox")) block.put("bbox",line.get("bbox"));
-                if (title.isEmpty() && !text.matches("\\d+") && text.length()>5) title=text;
+                if (title.isEmpty() && !text.matches("\\d+") && !text.toLowerCase(Locale.ROOT).startsWith("arxiv:") && text.length()>5) title=text;
                 var heading=HEADING.matcher(text);
                 boolean isUnnumbered=UNNUMBERED.contains(text.toLowerCase(Locale.ROOT));
-                if (heading.matches() || isUnnumbered) {
-                    int level=heading.matches()?heading.group(1).split("\\.").length:1;
+                int visualLevel=visualLevel(line,text,fontLevels,visualTitle);
+                if (heading.matches() || isUnnumbered || visualLevel>0) {
+                    int level=heading.matches()?heading.group(1).split("\\.").length:isUnnumbered?1:visualLevel;
                     var section=new LinkedHashMap<String,Object>();
                     sectionId="s-"+id.substring(2);
                     section.put("id",sectionId);section.put("title",text);section.put("level",level);section.put("page",pageNo);section.put("blockId",id);
+                    section.put("levelBasis",heading.matches()?"SOURCE_NUMBERING":isUnnumbered?"NAMED_SECTION":"SOURCE_FONT_SIZE");
                     if (level>1 && parents.containsKey(level-1)) section.put("parentId",parents.get(level-1));
                     parents.put(level,sectionId); sections.add(section);block.put("type","heading");
                     inReferences=Set.of("references","bibliography","参考文献").contains(text.toLowerCase(Locale.ROOT));
@@ -68,10 +72,37 @@ public final class ScholarlyStructureParser {
             }
         }
         var result=new LinkedHashMap<String,Object>();
-        result.put("title",title);result.put("blocks",blocks);result.put("sections",sections);result.put("references",references);result.put("citationMarkers",markers);
+        result.put("title",visualTitle.isBlank()?title:visualTitle);result.put("blocks",blocks);result.put("sections",sections);result.put("references",references);result.put("citationMarkers",markers);
         result.put("structureMethod","PDF_TEXT_RULES");
         result.put("structureWarnings",List.of("未编号标题层级、作者机构、表格单元格和数学内容须对照原页核验"));
         return result;
+    }
+
+    private List<Double> fontLevels(List<Map<String,Object>> pages) {
+        var sizes=new TreeSet<Double>(Comparator.reverseOrder());
+        for(var page:pages)for(var line:lines(page)) {
+            String text=Objects.toString(line.get("text"),"");
+            if(line.get("fontSize") instanceof Number size && text.length()<100 && !text.matches(".*[.!?。]$"))sizes.add(Math.rint(size.doubleValue()*2)/2);
+        }
+        var result=new ArrayList<>(sizes);
+        if(result.size()>2)result.removeFirst();
+        return result;
+    }
+    private String visualTitle(List<Map<String,Object>> pages) {
+        if(pages.isEmpty())return "";
+        double maximum=0;String result="";
+        for(var line:lines(pages.getFirst())) {
+            String text=Objects.toString(line.get("text"),"");
+            if(line.get("fontSize") instanceof Number size && size.doubleValue()>maximum && text.length()>8 && text.length()<200
+                    && !text.toLowerCase(Locale.ROOT).startsWith("arxiv:")) {maximum=size.doubleValue();result=text;}
+        }
+        return result;
+    }
+    private int visualLevel(Map<String,Object> line,String text,List<Double> levels,String title) {
+        if(!(line.get("fontSize") instanceof Number size) || text.equals(title) || text.length()>100 || text.matches(".*[.!?。]$"))return 0;
+        int index=levels.indexOf(Math.rint(size.doubleValue()*2)/2);
+        // The smallest source font is the body text. Heading levels are relative to the remaining sizes.
+        return index<0 || index>=levels.size()-1?0:Math.min(3,index+1);
     }
 
     @SuppressWarnings("unchecked")

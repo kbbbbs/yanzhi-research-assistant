@@ -36,4 +36,12 @@ class CitationGraphTest {
         var bridge = nodes.stream().filter(n -> n.get("id").equals("b")).findFirst().orElseThrow();
         assertTrue((double) bridge.get("betweenness") > 0);
     }
+
+    @Test void exactPrintedTitleMatchesButConflictingDoiDoesNot() {
+        var papers = List.of(
+            Map.<String,Object>of("id", "a", "title", "Graph networks for scientific discovery", "doi", "10.1/a"),
+            Map.<String,Object>of("id", "b", "title", "Follow up", "references", List.of(Map.of("raw", "Smith. Graph networks for scientific discovery. 2020."))),
+            Map.<String,Object>of("id", "c", "title", "Different", "references", List.of(Map.of("doi", "10.1/conflicting", "title", "Graph networks for scientific discovery", "raw", "Graph networks for scientific discovery"))));
+        assertEquals(1, ((List<?>)CitationGraph.build(papers).get("edges")).size());
+    }
 }

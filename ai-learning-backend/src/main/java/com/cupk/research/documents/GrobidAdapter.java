@@ -29,7 +29,7 @@ public class GrobidAdapter {
         options.put("includeRawCitations","1");options.put("segmentSentences","1");options.put("start",String.valueOf(startPage));options.put("end",String.valueOf(endPage));
         options.put("consolidateHeader","0");options.put("consolidateCitations","0");
         options.forEach((key,value)->suffix.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"").append(key).append("\"\r\n\r\n").append(value).append("\r\n"));
-        for(String element:List.of("p","head","ref","biblStruct","formula","figure","title","affiliation"))
+        for(String element:List.of("p","head","ref","biblStruct","formula","figure","title","affiliation","persName"))
             suffix.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"teiCoordinates\"\r\n\r\n").append(element).append("\r\n");
         suffix.append("--").append(boundary).append("--\r\n");
         var body=HttpRequest.BodyPublishers.concat(HttpRequest.BodyPublishers.ofString(fields),HttpRequest.BodyPublishers.ofFile(pdf),HttpRequest.BodyPublishers.ofString(suffix.toString()));
@@ -57,7 +57,7 @@ public class GrobidAdapter {
         for(int i=0;i<authorNodes.getLength();i++) {
             var author=(Element)authorNodes.item(i);
             if(hasAncestor(author,"listBibl"))continue;
-            String name=text(author,"persName");if(name.isBlank())continue;
+            String name=personName(author);if(name.isBlank())continue;
             authors.add(Map.of("name",name,"affiliation",text(author,"affiliation")));
         }
         metadata.put("authors",authors);
@@ -67,7 +67,7 @@ public class GrobidAdapter {
         for(int i=0;i<refs.getLength();i++) {
             var ref=(Element)refs.item(i);if(!hasAncestor(ref,"listBibl"))continue;
             var item=new LinkedHashMap<String,Object>();item.put("id",ref.getAttribute("xml:id"));item.put("label",String.valueOf(references.size()+1));
-            item.put("title",text(ref,"title"));item.put("raw",ref.getTextContent().replaceAll("\\s+"," ").strip());
+            item.put("title",text(ref,"title"));item.put("raw",rawReference(ref));
             var identifiers=ref.getElementsByTagName("idno");for(int j=0;j<identifiers.getLength();j++) {
                 var identifier=(Element)identifiers.item(j);if("DOI".equalsIgnoreCase(identifier.getAttribute("type")))item.put("doi",identifier.getTextContent().strip());
             }
@@ -77,7 +77,7 @@ public class GrobidAdapter {
         var headings=new ArrayList<Map<String,Object>>();var nodes=document.getElementsByTagName("head");
         for(int i=0;i<nodes.getLength();i++) {
             var node=(Element)nodes.item(i);if(!hasAncestor(node,"body"))continue;
-            headings.add(Map.of("title",node.getTextContent().strip(),"number",node.getAttribute("n"),"coords",node.getAttribute("coords")));
+            headings.add(element(node,"heading"));
         }
         result.put("headings",headings);
         var markers=new ArrayList<Map<String,Object>>();nodes=document.getElementsByTagName("ref");
@@ -85,7 +85,57 @@ public class GrobidAdapter {
             var node=(Element)nodes.item(i);
             if("bibr".equals(node.getAttribute("type")))markers.add(Map.of("text",node.getTextContent(),"target",node.getAttribute("target").replace("#",""),"coords",node.getAttribute("coords")));
         }
-        result.put("citationMarkers",markers);return result;
+        result.put("citationMarkers",markers);
+        var elements=new ArrayList<Map<String,Object>>();
+        nodes=document.getElementsByTagName("*");
+        for(int i=0;i<nodes.getLength();i++) {
+            var node=(Element)nodes.item(i);
+            boolean body=hasAncestor(node,"body");
+            boolean header=hasAncestor(node,"teiHeader") && !hasAncestor(node,"listBibl");
+            String type=switch(node.getTagName()) {
+                case "head" -> body?"heading":"";
+                case "p" -> body?"paragraph":hasAncestor(node,"abstract")?"abstract":"";
+                case "title" -> hasAncestor(node,"titleStmt")?"title":"";
+                case "persName" -> header?"author":"";
+                case "affiliation" -> header?"affiliation":"";
+                case "formula" -> body?"formula":"";
+                case "figure" -> body?("table".equals(node.getAttribute("type"))?"table":"figure"):"";
+                default -> "";
+            };
+            if(type.isEmpty() || hasAncestor(node,"figure") || hasAncestor(node,"formula"))continue;
+            var value=element(node,type);
+            if("author".equals(type))value.put("text",personName((Element)node.getParentNode()));
+            value.put("order",elements.size());elements.add(value);
+        }
+        result.put("elements",elements);return result;
+    }
+    private static Map<String,Object> element(Element node,String type) {
+        var value=new LinkedHashMap<String,Object>();
+        value.put("type",type);value.put("text",node.getTextContent().replaceAll("\\s+"," ").strip());
+        value.put("title",value.get("text"));value.put("coords",node.getAttribute("coords"));
+        value.put("xmlId",node.getAttribute("xml:id"));value.put("number",node.getAttribute("n"));
+        int depth=0;Node parent=node.getParentNode();
+        while(parent!=null) {if("div".equals(parent.getNodeName()))depth++;parent=parent.getParentNode();}
+        String number=node.getAttribute("n");
+        value.put("level",number.matches("\\d+(?:\\.\\d+){0,2}")?number.split("\\.").length:Math.max(1,Math.min(3,depth)));
+        value.put("levelBasis",number.isBlank()?"TEI_DIV_NESTING":"SOURCE_NUMBERING");
+        return value;
+    }
+    private static String personName(Element author) {
+        var parts=new ArrayList<String>();
+        for(String tag:List.of("forename","surname")) {
+            var nodes=author.getElementsByTagName(tag);
+            for(int i=0;i<nodes.getLength();i++)parts.add(nodes.item(i).getTextContent().strip());
+        }
+        return parts.isEmpty()?text(author,"persName"):String.join(" ",parts);
+    }
+    private static String rawReference(Element ref) {
+        var notes=ref.getElementsByTagName("note");
+        for(int i=0;i<notes.getLength();i++) {
+            var note=(Element)notes.item(i);
+            if("raw_reference".equals(note.getAttribute("type")))return note.getTextContent().replaceAll("\\s+"," ").strip();
+        }
+        return ref.getTextContent().replaceAll("\\s+"," ").strip();
     }
     private static boolean hasAncestor(Element node,String name) {
         Node parent=node.getParentNode();while(parent!=null){if(name.equals(parent.getNodeName()))return true;parent=parent.getParentNode();}return false;

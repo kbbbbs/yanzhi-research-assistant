@@ -1,0 +1,361 @@
+import { test, expect } from "@playwright/test";
+
+const project = { id: "p1", title: "Attention literature" };
+const paper = {
+  id: "paper-a",
+  title: "Attention Is All You Need",
+  filename: "attention.pdf",
+  fileRef: "file-a",
+  status: "READY",
+  pageCount: 1,
+  sourceVersion: "v7",
+  documentVersion: 1,
+  metadata: { authors: ["A. Researcher"], year: 2017 },
+};
+const blocks = [
+  {
+    id: "paragraph-a",
+    page: 1,
+    type: "paragraph",
+    text: "Attention uses queries, keys and values.",
+    bbox: [40, 50, 220, 20],
+  },
+  {
+    id: "reference-a",
+    page: 1,
+    type: "reference",
+    text: "A related paper.",
+    bbox: [40, 100, 220, 20],
+  },
+];
+
+function pdfBuffer() {
+  const pieces = ["%PDF-1.4\n"],
+    offsets = [0];
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Length 91 >>\nstream\nBT /F1 12 Tf 40 450 Td (Attention uses queries, keys and values.) Tj 0 -50 Td (References) Tj ET\nendstream",
+  ];
+  for (let i = 0; i < objects.length; i++) {
+    offsets.push(Buffer.byteLength(pieces.join("")));
+    pieces.push(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`);
+  }
+  const xref = Buffer.byteLength(pieces.join(""));
+  pieces.push(
+    `xref\n0 6\n0000000000 65535 f \n${offsets
+      .slice(1)
+      .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+      .join("")}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`,
+  );
+  return Buffer.from(pieces.join(""));
+}
+
+async function setup(page, { artifacts = [], authenticated = true } = {}) {
+  let tasks = [];
+  if (authenticated)
+    await page.addInitScript(() => {
+      sessionStorage.setItem("research-token", "test-token");
+      sessionStorage.setItem(
+        "research-user",
+        JSON.stringify({ id: 1, username: "teacher", role: "teacher" }),
+      );
+      sessionStorage.setItem("research-project", "p1");
+    });
+  await page.route("**/api/research/**", async (route) => {
+    const request = route.request(),
+      path = new URL(request.url()).pathname.replace("/api/research", ""),
+      method = request.method();
+    let body = {};
+    if (path === "/auth/login")
+      body = {
+        token: "test-token",
+        user: { id: 1, username: "teacher", role: "teacher" },
+      };
+    else if (path === "/projects") body = [project];
+    else if (path === "/projects/p1/papers") body = [paper];
+    else if (path === "/projects/p1/tasks") body = tasks;
+    else if (path === "/projects/p1/artifacts") body = artifacts;
+    else if (
+      path === "/projects/p1/subscriptions" ||
+      path === "/projects/p1/recommendations"
+    )
+      body = [];
+    else if (path === "/projects/p1/papers/paper-a/structure")
+      body = {
+        blocks,
+        sections: [
+          {
+            id: "section-a",
+            title: "Introduction",
+            blockId: "paragraph-a",
+            level: 1,
+            page: 1,
+          },
+        ],
+        references: [
+          {
+            id: "ref-a",
+            title: "Related work",
+            label: "1",
+            blockId: "reference-a",
+            page: 1,
+          },
+        ],
+      };
+    else if (path === "/projects/p1/papers/paper-a/file") {
+      expect(request.headers().authorization).toBe("Bearer test-token");
+      await route.fulfill({
+        contentType: "application/pdf",
+        body: pdfBuffer(),
+      });
+      return;
+    } else if (path === "/projects/p1/ask") {
+      const input = request.postDataJSON();
+      expect(input.paperIds).toEqual(["paper-a"]);
+      body = {
+        id: "task-a",
+        type: "ASK",
+        status: "QUEUED",
+        input,
+        progress: 0,
+      };
+      tasks = [
+        {
+          ...body,
+          status: "SUCCEEDED",
+          progress: 100,
+          result: {
+            answer: "The paper uses attention [1].",
+            status: "ANSWERED",
+            citations: [
+              {
+                paperId: "paper-a",
+                blockId: "paragraph-a",
+                page: 1,
+                quote: blocks[0].text,
+                title: paper.title,
+              },
+            ],
+          },
+        },
+      ];
+    } else if (path === "/projects/p1/import-references") {
+      const input = request.postDataJSON();
+      expect(input).toEqual({
+        paperId: "paper-a",
+        maxPapers: 5,
+        confirmed: true,
+      });
+      body = {
+        id: "reference-a",
+        type: "reference_import",
+        status: "QUEUED",
+        input,
+        progress: 0,
+      };
+      tasks = [body];
+    } else if (path === "/projects/p1/runs") {
+      const input = request.postDataJSON();
+      expect(input.autoPlan).toBe(true);
+      expect(input.confirmed).toBe(true);
+      body = { id: "run-a", type: "run", status: "QUEUED", input, progress: 0 };
+      tasks = [body];
+    } else if (path === "/projects/p1/search") {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "arXiv暂时不可达", code: "UPSTREAM" }),
+      });
+      return;
+    } else if (path.startsWith("/projects/p1/artifacts/") && method === "PUT") {
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "Version conflict", code: "CONFLICT" }),
+      });
+      return;
+    } else if (path.endsWith("/translate-selection"))
+      body = { translation: "注意力使用查询、键和值。" };
+    else body = [];
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify(body),
+    });
+  });
+}
+
+test("login, library and a scoped answer link back to authenticated PDF", async ({
+  page,
+}) => {
+  await setup(page, { authenticated: false });
+  await page.goto("/");
+  await page.getByPlaceholder("请输入用户名").fill("teacher");
+  await page.getByPlaceholder("请输入密码").fill("test-password");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: paper.title, exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "问答与对比", exact: true }).click();
+  await page.locator(".question-card .el-select").click();
+  await page.getByRole("option", { name: paper.title }).click();
+  await page.keyboard.press("Escape");
+  await page
+    .getByPlaceholder("例如，对比所选论文的模型结构、训练设置和实验结果。")
+    .fill("What method does it use?");
+  await page.getByRole("button", { name: "基于所选论文提问" }).click();
+  await expect(page.getByText("The paper uses attention [1].")).toBeVisible({
+    timeout: 10000,
+  });
+  await page.locator(".source-card").click();
+  await expect(page.locator(".pdf-frame canvas")).toBeVisible();
+  await expect(page.locator(".textLayer")).toContainText(
+    "Attention uses queries",
+  );
+  await page.screenshot({
+    path: "test-results/reader-desktop.png",
+    fullPage: true,
+  });
+});
+
+test("external search errors remain visible and never become successful empty results", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "检索与追踪", exact: true }).click();
+  await page
+    .getByPlaceholder("输入论文标题、关键词或研究问题")
+    .fill("transformer");
+  await page.getByRole("button", { name: "检索", exact: true }).click();
+  await expect(page.getByText("arXiv暂时不可达")).toBeVisible();
+});
+
+test("draft conflict keeps user text and recovers it after navigation", async ({
+  page,
+}) => {
+  const artifact = {
+    id: "writing-a",
+    type: "WRITING",
+    title: "A research draft",
+    content: "# Original draft",
+    revision: 1,
+  };
+  await setup(page, { artifacts: [artifact] });
+  await page.goto("/");
+  await page.getByRole("button", { name: "学术写作", exact: true }).click();
+  await page.getByRole("button", { name: "A research draft" }).click();
+  await page.getByRole("button", { name: "编辑草稿" }).click();
+  await page
+    .getByRole("textbox", { name: "编辑科研草稿" })
+    .fill("# User edited draft");
+  await expect(
+    page.getByText(
+      "草稿已有新版本。本地编辑已保留，请重新打开服务端版本后比较保存。",
+    ),
+  ).toBeVisible({ timeout: 5000 });
+  await page.reload();
+  await page.getByRole("button", { name: "学术写作", exact: true }).click();
+  await page.getByRole("button", { name: "A research draft" }).click();
+  await expect(page.getByRole("textbox", { name: "编辑科研草稿" })).toHaveValue(
+    "# User edited draft",
+  );
+});
+
+test("continuous research task sends the confirmed automatic planning choice", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "科研任务", exact: true }).click();
+  await page.getByRole("button", { name: "发起连续任务", exact: true }).click();
+  await page
+    .getByPlaceholder("说明希望理解的问题和需要的成果")
+    .fill("Compare transformer methods");
+  await page.getByText("根据研究目标自动规划步骤", { exact: true }).click();
+  await expect(
+    page.getByRole("checkbox", { name: "根据研究目标自动规划步骤" }),
+  ).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { name: "多篇比较", exact: true }),
+  ).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "确认范围并执行", exact: true })
+    .click();
+  await expect(page.locator(".task-card")).toContainText(
+    "Compare transformer methods",
+  );
+});
+
+test("reference import confirms the bounded download scope before submission", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await expect(
+    page.getByRole("menuitem", { name: "导入参考文献全文", exact: true }),
+  ).toBeVisible({ timeout: 3000 });
+  await page
+    .getByRole("menuitem", { name: "导入参考文献全文", exact: true })
+    .click();
+  await page.getByRole("button", { name: "确认导入", exact: true }).click();
+  await expect(page.locator(".task-card")).toContainText("reference_import");
+});
+
+test("chart download links use authorized file refs and ignore filename-only arrays", async ({
+  page,
+}) => {
+  const artifact = {
+    id: "chart-a",
+    type: "chart",
+    title: "A real-data chart",
+    content: "Three rows.",
+    revision: 1,
+    data: { files: ["figure.png", "spec.json"], script: "print('reproduce')" },
+    files: [
+      { name: "spec.json", fileRef: "spec-file" },
+      { name: "figure.png", fileRef: "figure-file" },
+    ],
+  };
+  await setup(page, { artifacts: [artifact] });
+  await page.goto("/");
+  await page.getByRole("button", { name: "科研绘图", exact: true }).click();
+  await page.getByRole("button", { name: "A real-data chart" }).click();
+  await expect(
+    page.getByRole("button", { name: "下载 figure.png", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "下载 spec.json", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "下载 0", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "下载 1", exact: true }),
+  ).toHaveCount(0);
+});
+
+test("small-screen library retains upload and task controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page);
+  await page.goto("/");
+  await expect(
+    page.getByRole("button", { name: "上传论文", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "阅读", exact: true }),
+  ).toBeVisible();
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth + 2,
+  );
+  expect(overflow).toBeFalsy();
+  await page.screenshot({
+    path: "test-results/library-mobile.png",
+    fullPage: true,
+  });
+});

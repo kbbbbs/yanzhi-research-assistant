@@ -35,6 +35,15 @@ public final class CitationGraph {
                         break;
                     }
                 }
+                matches.removeIf(target -> !compatibleStrongIdentity(reference, papers.get(target)));
+                if (matches.isEmpty()) {
+                    String raw = normalizedTitle(text(reference, "raw"));
+                    for (int target = 0; target < papers.size(); target++) {
+                        String title = normalizedTitle(text(papers.get(target), "title"));
+                        if (title.length() >= 16 && raw.contains(title) && compatibleStrongIdentity(reference, papers.get(target))) matches.add(target);
+                    }
+                    if (!matches.isEmpty()) matchKind = "EXACT_TITLE_IN_REFERENCE";
+                }
                 if (matches.size() != 1) {
                     unresolved.add(Map.of("paperId", text(paper,"id"), "referenceId", text(reference,"id"), "raw", text(reference,"raw"), "reason", matches.isEmpty() ? "NOT_IN_SELECTED_CORPUS" : "AMBIGUOUS_IDENTITY"));
                     continue;
@@ -64,7 +73,7 @@ public final class CitationGraph {
             node.put("year", year == null ? "" : year);
             node.put("rank", rank[i]); node.put("betweenness", centrality[i]);
             node.put("inDegree", in[i]); node.put("outDegree", adjacency.get(i).size());
-            node.put("role", in[i] > 0 ? "FOUNDATION_CANDIDATE" : centrality[i] > 0 ? "BRIDGE" : "PERIPHERAL");
+            node.put("role", centrality[i] > 0 ? "BRIDGE" : in[i] > 0 ? "FOUNDATION_CANDIDATE" : "PERIPHERAL");
             nodes.add(node);
         }
         nodes.sort(Comparator.<Map<String,Object>>comparingDouble(n -> ((Number)n.get("rank")).doubleValue()).reversed().thenComparing(n -> n.get("id").toString()));
@@ -130,6 +139,20 @@ public final class CitationGraph {
         if (!arxiv.isBlank()) keys.add("arxiv:" + arxiv);
         if (!title.isBlank()) keys.add("title:" + title);
         return keys;
+    }
+
+    private static boolean compatibleStrongIdentity(Map<String,Object> reference, Map<String,Object> paper) {
+        var expected = keys(reference).stream().filter(key -> !key.startsWith("title:")).toList();
+        var actual = keys(paper).stream().filter(key -> !key.startsWith("title:")).toList();
+        for (String key : expected) {
+            String type = key.substring(0, key.indexOf(':') + 1);
+            if (actual.stream().anyMatch(candidate -> candidate.startsWith(type)) && !actual.contains(key)) return false;
+        }
+        return true;
+    }
+
+    private static String normalizedTitle(String value) {
+        return value.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
     }
 
     static String text(Map<String,Object> value, String key) { return Objects.toString(value.get(key), ""); }

@@ -64,7 +64,8 @@ class ResearchAnalysisTest {
         var model = mock(ResearchModel.class);
         when(store.get("p", "paper", "a")).thenReturn(Map.of("id", "a", "title", "A", "status", "READY", "documentVersion", 2,
                 "parseRevision", 3, "blocks", List.of(Map.of("id", "block", "page", 7, "text", "The measured speed is 12 samples per second."))));
-        when(model.generate(anyString(), anyString())).thenReturn("{\"content\":\"The speed is 12 samples per second. [P1B1]\",\"claims\":[{\"text\":\"The speed is 12 samples per second.\",\"evidenceIds\":[\"P1B1\"],\"quotes\":[\"12 samples per second\"]}]}");
+        when(model.generate(anyString(), anyString())).thenReturn("{\"content\":\"The speed is 12 samples per second. [P1B1]\",\"claims\":[{\"text\":\"The speed is 12 samples per second.\",\"evidenceIds\":[\"P1B1\"],\"quotes\":[\"12 samples per second\"]}]}",
+                "{\"claims\":[{\"index\":0,\"supported\":true}]}");
         when(store.put(eq("p"), eq("artifact"), isNull(), anyMap())).thenAnswer(call -> call.getArgument(3));
         var result = new ResearchAnalysis(store, model, "python", "../research-worker/chart_worker.py").review("p", List.of("a"), "speed");
         var evidence = (List<Map<String,Object>>) result.get("evidence");
@@ -99,5 +100,15 @@ class ResearchAnalysisTest {
         when(store.list("graphs", "feedback")).thenReturn(List.of(Map.of("paperKey", "g", "value", -1), Map.of("paperKey", "v", "value", 1)));
         var changed = (List<Map<String,Object>>) analysis.recommend("graphs", List.of(graphPaper, visionPaper)).get("papers");
         assertEquals("v", changed.getFirst().get("id"));
+    }
+
+    @Test void exactButIrrelevantQuoteCannotPassFailedSupportCheck() {
+        var store = mock(ResearchStore.class);
+        var model = mock(ResearchModel.class);
+        when(store.get("p", "paper", "a")).thenReturn(Map.of("id", "a", "title", "A", "status", "READY", "blocks", List.of(Map.of("id", "b", "page", 1, "text", "The experiment did not improve accuracy."))));
+        when(model.generate(anyString(), anyString())).thenReturn("{\"content\":\"Accuracy improved. [P1B1]\",\"claims\":[{\"text\":\"Accuracy improved.\",\"evidenceIds\":[\"P1B1\"],\"quotes\":[\"The experiment did not improve accuracy.\"]}]}",
+                "{\"claims\":[{\"index\":0,\"supported\":false}]}");
+        assertThrows(IllegalArgumentException.class, () -> new ResearchAnalysis(store, model, "python", "unused").review("p", List.of("a"), "accuracy"));
+        verify(store, never()).put(anyString(), eq("artifact"), any(), anyMap());
     }
 }

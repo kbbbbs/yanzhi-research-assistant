@@ -17,13 +17,14 @@ public class ResearchOperations {
     private final ResearchAnalysis analysis;
     private final ResearchDiscovery discovery;
     private final ResearchAuth auth;
+    private final ResearchPlanner planner;
 
-    public ResearchOperations(ResearchStore store, ResearchTasks tasks, ResearchDocuments documents, ResearchAnalysis analysis, ResearchDiscovery discovery, ResearchAuth auth) {
-        this.store = store; this.tasks = tasks; this.documents = documents; this.analysis = analysis; this.discovery = discovery; this.auth = auth;
+    public ResearchOperations(ResearchStore store, ResearchTasks tasks, ResearchDocuments documents, ResearchAnalysis analysis, ResearchDiscovery discovery, ResearchAuth auth, ResearchPlanner planner) {
+        this.store = store; this.tasks = tasks; this.documents = documents; this.analysis = analysis; this.discovery = discovery; this.auth = auth; this.planner = planner;
     }
 
     @PostConstruct void register() {
-        tasks.register("parse", (ctx, input) -> { ctx.checkpoint("逐页解析论文", 10); return documents.parse(ctx.projectId(), string(input, "paperId"), ctx); });
+        tasks.register("parse", (ctx, input) -> { ctx.checkpoint("逐页解析论文", 10); return summary(documents.parse(ctx.projectId(), string(input, "paperId"), ctx)); });
         tasks.register("translate", (ctx, input) -> documents.translate(ctx.projectId(), string(input, "paperId"), string(input, "targetLanguage"), ctx));
         tasks.register("ask", (ctx, input) -> documents.ask(ctx.projectId(), ids(input), string(input, "question")));
         tasks.register("graph", (ctx, input) -> analysis.graph(ctx.projectId(), ids(input)));
@@ -33,7 +34,25 @@ public class ResearchOperations {
         tasks.register("architecture", (ctx, input) -> analysis.architecture(ctx.projectId(), string(input, "idea")));
         tasks.register("chart", (ctx, input) -> analysis.chart(ctx.projectId(), string(input, "csvFileRef"), map(input, "spec")));
         tasks.register("import", this::importPaper);
+        tasks.register("reference_import", this::importReferences);
         tasks.register("run", this::run);
+    }
+
+    @SuppressWarnings("unchecked") private Map<String,Object> importReferences(ResearchTasks.TaskContext context, Map<String,Object> input) {
+        var paper = store.get(context.projectId(), "paper", string(input, "paperId"));
+        var references = records(paper.get("references"));
+        int max = Math.min(20, Math.max(1, input.get("maxPapers") instanceof Number n ? n.intValue() : 5));
+        var imported = new ArrayList<Map<String,Object>>(); var missing = new ArrayList<Map<String,Object>>();
+        for (var reference : references.subList(0, Math.min(max, references.size()))) {
+            context.checkpoint("追踪参考文献 " + (imported.size() + missing.size() + 1), 5 + 90 * (imported.size() + missing.size()) / max);
+            var request = new LinkedHashMap<>(reference);
+            if (!request.containsKey("title")) request.put("title", string(reference, "raw"));
+            try { imported.add(importPaper(context, request)); }
+            catch (java.util.concurrent.CancellationException failure) { throw failure; }
+            catch (Exception failure) { missing.add(Map.of("reference", reference, "reason", "未取得准确匹配的开放全文，请从检索结果确认或上传原件")); }
+        }
+        if (references.isEmpty()) throw new ResearchInputRequired("原文尚无可解析的References，请完成学术结构解析后重试");
+        return Map.of("status", missing.isEmpty() ? "SUCCEEDED" : "PARTIAL", "papers", imported, "missing", missing);
     }
 
     private Map<String,Object> importPaper(ResearchTasks.TaskContext context, Map<String,Object> input) {
@@ -42,10 +61,10 @@ public class ResearchOperations {
         if (url.isBlank()) {
             var search = discovery.search(string(input, "title"), "arxiv");
             var candidates = records(search.get("papers"));
-            if (candidates.isEmpty()) throw new IllegalArgumentException("未找到可下载的开放全文，请上传PDF");
+            if (candidates.isEmpty()) throw new ResearchInputRequired("未找到可下载的开放全文，请上传PDF后重新确认任务");
             String expected = normalize(string(input, "title"));
             var matching = candidates.stream().filter(p -> normalize(string(p, "title")).equals(expected)).findFirst();
-            if (matching.isEmpty()) throw new IllegalArgumentException("题名存在多个候选，请在检索结果中选择准确论文");
+            if (matching.isEmpty()) throw new ResearchInputRequired("题名存在多个候选，请在检索结果中选择准确论文");
             url = string(matching.get(), "pdfUrl");
         }
         // A retry reuses the paper already linked to this exact source URL.
@@ -62,7 +81,7 @@ public class ResearchOperations {
             paper = store.put(context.projectId(), "paper", paper.get("id").toString(), paper);
         } catch (Exception failure) { throw new IllegalStateException("全文下载失败，请检查开放全文地址或上传PDF", failure); }
         context.checkpoint("解析下载的论文", 20);
-        return documents.parse(context.projectId(), paper.get("id").toString(), context);
+        return summary(documents.parse(context.projectId(), paper.get("id").toString(), context));
     }
 
     private Map<String,Object> run(ResearchTasks.TaskContext context, Map<String,Object> input) {
@@ -70,14 +89,24 @@ public class ResearchOperations {
         var task = store.get(project, "task", context.taskId());
         var outputs = new LinkedHashMap<String,Object>(map(task, "outputs"));
         var selected = new ArrayList<>(ids(input));
+        if (input.get("sourceVersions") instanceof Map<?,?> versions) for (String paperId : selected) {
+            var paper = store.get(project, "paper", paperId);
+            if (!Objects.equals(versions.get(paperId), pin(paper))) throw new ResearchInputRequired("输入论文版本已变化，请重新确认科研任务范围");
+        }
         if (outputs.get("search") instanceof Map<?,?> found && found.get("importedPaperIds") instanceof List<?> imported)
             selected.addAll(imported.stream().map(Object::toString).filter(id -> !selected.contains(id)).toList());
-        var steps = input.containsKey("steps") ? stringList(input.get("steps")) : List.of("parse", "compare", "graph", "review");
+        List<String> steps;
+        if (task.get("plan") instanceof List<?> savedPlan) steps = savedPlan.stream().map(Object::toString).toList();
+        else {
+            context.checkpoint("规划科研步骤", 3);
+            steps = Boolean.TRUE.equals(input.get("autoPlan")) ? planner.plan(input) : input.containsKey("steps") ? stringList(input.get("steps")) : List.of("parse", "compare", "graph", "review");
+            tasks.update(project, context.taskId(), Map.of("plan", steps));
+        }
         var errors = new LinkedHashMap<String,String>();
         for (int i = 0; i < steps.size(); i++) {
             String step = steps.get(i);
             context.checkpoint("执行 " + step, 5 + 90 * i / Math.max(1, steps.size()));
-            if (outputs.containsKey(step)) continue;
+            if (outputs.get(step) instanceof Map<?,?> cached && !"PARTIAL".equals(cached.get("status"))) continue;
             try {
                 Map<String,Object> result = switch (step) {
                     case "search" -> {
@@ -96,15 +125,15 @@ public class ResearchOperations {
                             catch (Exception failure) { importErrors.add(string(candidate, "title") + "：全文获取未完成"); }
                         }
                         if (importedIds.isEmpty()) throw new IllegalStateException("检索成功，但开放全文未成功导入，请上传原件后续跑");
-                        yield Map.of("importedPaperIds", importedIds, "errors", importErrors);
+                        yield Map.of("importedPaperIds", importedIds, "errors", importErrors, "status", importErrors.isEmpty() ? "SUCCEEDED" : "PARTIAL");
                     }
                     case "parse" -> {
                         var parsed = new ArrayList<Map<String,Object>>();
                         for (String id : selected) {
                             context.checkpoint("解析论文 " + (parsed.size() + 1) + "/" + selected.size(), 10);
-                            parsed.add(documents.parse(project, id, context));
+                            parsed.add(summary(documents.parse(project, id, context)));
                         }
-                        yield Map.of("papers", parsed);
+                        yield Map.of("papers", parsed, "status", parsed.stream().anyMatch(p -> Set.of("PARTIAL", "FAILED").contains(p.get("status"))) ? "PARTIAL" : "SUCCEEDED");
                     }
                     case "compare" -> documents.ask(project, selected, string(input, "topic"));
                     case "graph" -> analysis.graph(project, selected);
@@ -114,6 +143,7 @@ public class ResearchOperations {
                     default -> throw new IllegalArgumentException("未知科研步骤 " + step);
                 };
                 outputs.put(step, result);
+                if ("PARTIAL".equals(result.get("status"))) errors.put(step, "本步骤有未完成内容，可补充处理后续跑");
                 tasks.update(project, context.taskId(), Map.of("outputs", outputs));
             } catch (java.util.concurrent.CancellationException failure) { throw failure; }
             catch (Exception failure) { errors.put(step, Objects.toString(failure.getMessage(), "执行失败")); }
@@ -140,10 +170,12 @@ public class ResearchOperations {
     @Scheduled(fixedDelay = 60000) void refreshDue() {
         for (var item : store.all("subscription")) {
             if (!Boolean.TRUE.equals(item.get("enabled"))) continue;
-            Instant previous = Instant.parse(Objects.toString(item.get("lastSuccessAt"), "1970-01-01T00:00:00Z"));
-            if (previous.plusSeconds(86400).isAfter(Instant.now())) continue;
             String project = item.get("projectId").toString();
-            try { refresh(project, ((Number) item.get("ownerId")).intValue(), item.get("id").toString()); }
+            try {
+                Instant previous = Instant.parse(Objects.toString(item.get("lastSuccessAt"), "1970-01-01T00:00:00Z"));
+                if (previous.plusSeconds(86400).isAfter(Instant.now())) continue;
+                refresh(project, ((Number) item.get("ownerId")).intValue(), item.get("id").toString());
+            }
             catch (Exception failure) { item.put("error", "订阅更新失败，保留上次成功结果"); store.put(project, "subscription", item.get("id").toString(), item); }
         }
     }
@@ -160,4 +192,15 @@ public class ResearchOperations {
     public static List<String> stringList(Object value) { return value instanceof List<?> values ? values.stream().map(Object::toString).toList() : List.of(); }
     @SuppressWarnings("unchecked") private static List<Map<String,Object>> records(Object value) { return value instanceof List<?> list ? (List<Map<String,Object>>) list : List.of(); }
     private String normalize(String value) { return value.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", ""); }
+    public static Map<String,Object> pin(Map<String,Object> paper) {
+        var result = new LinkedHashMap<String,Object>();
+        for (String field : List.of("sha256", "documentVersion", "parseRevision")) if (paper.containsKey(field)) result.put(field, paper.get(field));
+        return result;
+    }
+    private Map<String,Object> summary(Map<String,Object> paper) {
+        var result = new LinkedHashMap<String,Object>();
+        for (String field : List.of("id", "title", "status", "pageCount", "failedPages", "chunkCount", "actualMode", "warnings", "duplicateCandidates"))
+            if (paper.containsKey(field)) result.put(field, paper.get(field));
+        return result;
+    }
 }

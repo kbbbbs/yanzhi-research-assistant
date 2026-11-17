@@ -1,0 +1,399 @@
+<template>
+  <div class="artifact-view">
+    <div class="section-heading">
+      <div>
+        <span class="eyebrow">{{ typeLabel }}</span>
+        <h2>{{ artifact.title || "科研成果" }}</h2>
+      </div>
+      <div class="inline-actions">
+        <el-button
+          v-if="artifact.content"
+          size="small"
+          @click="
+            downloadText(artifact.content, `${artifact.title || '科研成果'}.md`)
+          "
+          >导出 Markdown</el-button
+        ><el-button v-if="editable" size="small" @click="editing = !editing">{{
+          editing ? "查看预览" : "编辑草稿"
+        }}</el-button>
+      </div>
+    </div>
+    <div
+      v-if="graphData"
+      ref="graphElement"
+      class="citation-graph"
+      aria-label="论文引用网络"
+    />
+    <div v-if="graphData" class="graph-details">
+      <span v-if="selectedNode"
+        >{{ selectedNode.label }} · PageRank
+        {{ Number(selectedNode.rank || 0).toFixed(4) }}</span
+      ><span v-else class="muted">点击论文节点查看排名和来源</span
+      ><el-button size="small" @click="fitGraph">适应画布</el-button>
+    </div>
+    <div v-if="figureUrl" class="figure-preview">
+      <img :src="figureUrl" alt="根据上传CSV生成的科研图表" />
+    </div>
+    <div v-if="tableData.length" class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th v-for="key in tableColumns" :key="key">{{ key }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(row, index) in tableData.slice(0, 100)" :key="index">
+            <td v-for="key in tableColumns" :key="key">{{ row[key] }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-if="mermaidSource" class="architecture-preview">
+      <div v-if="mermaidError" class="error-message">{{ mermaidError }}</div>
+      <div v-else v-html="mermaidSvg" />
+      <details>
+        <summary>查看架构图源码</summary>
+        <pre>{{ mermaidSource }}</pre>
+      </details>
+      <el-button
+        size="small"
+        @click="downloadText(mermaidSource, 'architecture.mmd')"
+        >下载 Mermaid</el-button
+      >
+    </div>
+    <div v-if="editing" class="draft-editor">
+      <textarea v-model="draft" aria-label="编辑科研草稿" @input="queueSave" />
+      <div class="draft-status">
+        <span>{{ saveStatus }}</span><el-button
+          size="small"
+          :disabled="saving"
+          @click="saveDraft"
+          >保存</el-button
+        >
+      </div>
+    </div>
+    <div
+      v-else-if="artifact.content"
+      class="markdown-content"
+      v-html="renderedContent"
+    />
+    <div v-if="scriptSource" class="script-output">
+      <details>
+        <summary>绘图脚本与参数</summary>
+        <pre>{{ scriptSource }}</pre>
+      </details>
+      <el-button size="small" @click="downloadText(scriptSource, 'figure.py')"
+        >下载绘图脚本</el-button
+      >
+    </div>
+    <div v-if="downloads.length" class="download-row">
+      <el-button
+        v-for="item in downloads"
+        :key="item.ref"
+        size="small"
+        @click="download(`/projects/${projectId}/files/${item.ref}`, item.name)"
+        >{{ item.label }}</el-button
+      >
+    </div>
+    <div v-if="evidence.length" class="artifact-evidence">
+      <p class="small-label">使用的来源</p>
+      <button
+        v-for="(source, index) in evidence"
+        :key="index"
+        @click="$emit('source', source)"
+      >
+        [{{ index + 1 }}]
+        {{ source.title || source.paperTitle || source.paperId }} · 第
+        {{ source.page || source.pageNo || "?" }} 页
+      </button>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import DOMPurify from "dompurify";
+import cytoscape from "cytoscape";
+import { authorizedBlob, download, downloadText, request } from "./api.js";
+import { conflictMessage, localKey, restoreDraft } from "./state.js";
+import { renderMarkdown } from "./markdown.js";
+
+const props = defineProps({
+  artifact: { type: Object, required: true },
+  projectId: String,
+  userId: [String, Number],
+});
+const emit = defineEmits(["saved", "source"]);
+const editing = ref(false),
+  draft = ref(""),
+  saveStatus = ref(""),
+  saving = ref(false),
+  graphElement = ref(null),
+  selectedNode = ref(null),
+  figureUrl = ref(""),
+  mermaidSvg = ref(""),
+  mermaidError = ref("");
+let graph = null,
+  saveTimer = null,
+  revision = null,
+  loadSequence = 0;
+const typeLabel = computed(
+  () =>
+    ({
+      GRAPH: "引用网络",
+      REVIEW: "文献综述",
+      FUTURE_WORK: "前沿探索",
+      WRITING: "论文草稿",
+      CHART: "科研绘图",
+      ARCHITECTURE: "架构图",
+      TRANSLATION: "译文",
+    })[String(props.artifact.type).toUpperCase()] ||
+    props.artifact.type ||
+    "成果",
+);
+const graphData = computed(() =>
+  props.artifact.data?.nodes
+    ? props.artifact.data
+    : props.artifact.data?.graph || null,
+);
+const tableData = computed(
+  () => props.artifact.data?.rows || props.artifact.data?.table?.rows || [],
+);
+const tableColumns = computed(() =>
+  tableData.value.length ? Object.keys(tableData.value[0]) : [],
+);
+const evidence = computed(
+  () => props.artifact.evidence || props.artifact.data?.evidence || [],
+);
+const editable = computed(
+  () => !["GRAPH", "CHART"].includes(String(props.artifact.type).toUpperCase()),
+);
+const renderedContent = computed(() => renderMarkdown(props.artifact.content));
+const mermaidSource = computed(
+  () =>
+    props.artifact.data?.mermaid ||
+    (props.artifact.data?.script?.startsWith?.("graph ") &&
+      props.artifact.data.script) ||
+    (String(props.artifact.type).toUpperCase() === "ARCHITECTURE"
+      ? props.artifact.content
+          ?.replace(/^```mermaid\s*/, "")
+          .replace(/```\s*$/, "")
+      : ""),
+);
+const scriptSource = computed(
+  () =>
+    props.artifact.data?.python ||
+    props.artifact.data?.script ||
+    props.artifact.script ||
+    "",
+);
+const downloads = computed(() => {
+  const data = props.artifact.data || {},
+    output = [];
+  for (const [key, label, name] of [
+    ["figureFileRef", "下载图表", "figure.png"],
+    ["svgFileRef", "下载 SVG", "figure.svg"],
+    ["pdfFileRef", "下载 PDF", "figure.pdf"],
+    ["scriptFileRef", "下载脚本", "figure.py"],
+    ["csvFileRef", "下载原数据", "data.csv"],
+  ]) {
+    const value = data[key] || props.artifact[key];
+    if (value) output.push({ ref: value, label, name });
+  }
+  if (data.files && !Array.isArray(data.files))
+    for (const [name, ref] of Object.entries(data.files))
+      if (typeof ref === "string")
+        output.push({ ref, label: `下载 ${name}`, name });
+  if (Array.isArray(props.artifact.files))
+    for (const file of props.artifact.files)
+      if (!output.some((item) => item.ref === file.fileRef))
+        output.push({
+          ref: file.fileRef,
+          label: `下载 ${file.name}`,
+          name: file.name,
+        });
+  return output;
+});
+function draftKey() {
+  return localKey(props.userId, props.projectId, props.artifact.id);
+}
+function queueSave() {
+  localStorage.setItem(
+    draftKey(),
+    JSON.stringify({ content: draft.value, revision }),
+  );
+  saveStatus.value = "本地已保存，正在同步…";
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveDraft, 900);
+}
+async function saveDraft() {
+  clearTimeout(saveTimer);
+  if (saving.value) return;
+  const artifactId = props.artifact.id,
+    content = draft.value,
+    currentRevision = revision,
+    key = draftKey();
+  saving.value = true;
+  try {
+    const saved = await request(
+      `/projects/${props.projectId}/artifacts/${artifactId}`,
+      { method: "PUT", body: { revision: currentRevision, content } },
+    );
+    revision = saved.revision;
+    saveStatus.value = "已保存";
+    if (draft.value === content) localStorage.removeItem(key);
+    emit("saved", saved);
+  } catch (failure) {
+    saveStatus.value = conflictMessage(failure.status);
+  } finally {
+    saving.value = false;
+  }
+}
+function fitGraph() {
+  graph?.fit(undefined, 40);
+}
+async function renderGraph() {
+  await nextTick();
+  graph?.destroy();
+  graph = null;
+  if (!graphData.value || !graphElement.value) return;
+  const nodes = graphData.value.nodes || [],
+    edges = graphData.value.edges || [];
+  graph = cytoscape({
+    container: graphElement.value,
+    elements: [
+      ...nodes.map((node) => ({
+        data: {
+          ...node,
+          id: String(node.id),
+          label: node.label || node.title || node.id,
+        },
+      })),
+      ...edges.map((edge, index) => ({
+        data: {
+          ...edge,
+          id: `edge-${index}`,
+          source: String(edge.source),
+          target: String(edge.target),
+        },
+      })),
+    ],
+    style: [
+      {
+        selector: "node",
+        style: {
+          label: "data(label)",
+          "text-wrap": "wrap",
+          "text-max-width": 140,
+          "font-size": 10,
+          "background-color": "#0c7369",
+          color: "#1c3330",
+          width: 28,
+          height: 28,
+          "text-valign": "bottom",
+          "text-margin-y": 8,
+        },
+      },
+      {
+        selector: "edge",
+        style: {
+          width: 1.4,
+          "line-color": "#b0c8c4",
+          "target-arrow-color": "#7aaca3",
+          "target-arrow-shape": "triangle",
+          "curve-style": "bezier",
+        },
+      },
+      {
+        selector: ":selected",
+        style: {
+          "background-color": "#c37b35",
+          "line-color": "#c37b35",
+          "target-arrow-color": "#c37b35",
+        },
+      },
+    ],
+    layout: { name: "cose", animate: false, nodeRepulsion: 8000, padding: 40 },
+  });
+  graph.on("tap", "node", (event) => {
+    selectedNode.value = event.target.data();
+  });
+  graph.on("tap", "edge", (event) => {
+    const source = event.target.data("evidence");
+    if (source) emit("source", Array.isArray(source) ? source[0] : source);
+  });
+}
+async function renderFigure() {
+  const sequence = ++loadSequence;
+  if (figureUrl.value) URL.revokeObjectURL(figureUrl.value);
+  figureUrl.value = "";
+  const data = props.artifact.data || {},
+    ref =
+      data.figureFileRef ||
+      data.pngFileRef ||
+      props.artifact.figureFileRef ||
+      props.artifact.imageFileRef ||
+      data.files?.["figure.png"];
+  if (!ref) return;
+  try {
+    const blob = await authorizedBlob(
+      `/projects/${props.projectId}/files/${ref}`,
+    );
+    if (sequence === loadSequence) figureUrl.value = URL.createObjectURL(blob);
+  } catch (failure) {
+    saveStatus.value = failure.message;
+  }
+}
+async function renderMermaid() {
+  mermaidSvg.value = "";
+  mermaidError.value = "";
+  if (!mermaidSource.value) return;
+  try {
+    const { default: mermaid } = await import("mermaid");
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: "neutral",
+    });
+    const { svg } = await mermaid.render(
+      `diagram-${Date.now()}`,
+      mermaidSource.value,
+    );
+    mermaidSvg.value = DOMPurify.sanitize(svg, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+    });
+  } catch {
+    mermaidError.value = "架构图脚本未通过渲染，请查看源码并修正。";
+  }
+}
+watch(
+  () => props.artifact.id,
+  () => {
+    clearTimeout(saveTimer);
+    editing.value = false;
+    revision = props.artifact.revision;
+    draft.value = props.artifact.content || "";
+    saveStatus.value = "";
+    try {
+      const local = JSON.parse(localStorage.getItem(draftKey()));
+      const recovered = restoreDraft(local, props.artifact);
+      if (recovered.recovered) {
+        draft.value = recovered.content;
+        revision = recovered.revision;
+        editing.value = true;
+        saveStatus.value = "已恢复本地编辑，请核对后保存。";
+      }
+    } catch {}
+    renderGraph();
+    renderFigure();
+    renderMermaid();
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  ++loadSequence;
+  clearTimeout(saveTimer);
+  graph?.destroy();
+  if (figureUrl.value) URL.revokeObjectURL(figureUrl.value);
+});
+</script>

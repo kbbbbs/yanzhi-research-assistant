@@ -84,6 +84,12 @@ public class ResearchController {
     @PostMapping("/projects/{project}/ask") public Map<String,Object> ask(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) { return tasks.submit(project, owner(request, project), "ask", input); }
     @GetMapping("/projects/{project}/search") public Map<String,Object> search(HttpServletRequest request, @PathVariable String project, @RequestParam String q, @RequestParam(defaultValue = "arxiv") String source) { owner(request, project); return discovery.search(q, source); }
     @PostMapping("/projects/{project}/import") public Map<String,Object> importPaper(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) { return tasks.submit(project, owner(request, project), "import", input); }
+    @PostMapping("/projects/{project}/import-references") public Map<String,Object> importReferences(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
+        int owner = owner(request, project);
+        if (!Boolean.TRUE.equals(input.get("confirmed"))) throw new IllegalArgumentException("请确认参考文献追踪范围");
+        store.get(project, "paper", string(input, "paperId"));
+        return tasks.submit(project, owner, "reference_import", input);
+    }
     @PostMapping("/projects/{project}/analysis/{type}") public Map<String,Object> analysis(HttpServletRequest request, @PathVariable String project, @PathVariable String type, @RequestBody Map<String,Object> input) {
         if (!Set.of("graph", "review", "future", "write", "architecture").contains(type)) throw new IllegalArgumentException("未知分析类型");
         return tasks.submit(project, owner(request, project), type, input);
@@ -137,12 +143,17 @@ public class ResearchController {
     }
     @PostMapping("/projects/{project}/runs") public Map<String,Object> run(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
         if (!Boolean.TRUE.equals(input.get("confirmed"))) throw new IllegalArgumentException("请先确认科研任务范围");
-        return tasks.submit(project, owner(request, project), "run", input);
+        int owner = owner(request, project);
+        var versions = new LinkedHashMap<String,Object>();
+        for (String id : ids(input)) versions.put(id, pin(store.get(project, "paper", id)));
+        input.put("sourceVersions", versions);
+        return tasks.submit(project, owner, "run", input);
     }
     @GetMapping("/projects/{project}/subscriptions") public List<Map<String,Object>> subscriptions(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "subscription"); }
     @PostMapping("/projects/{project}/subscriptions") public Map<String,Object> subscribe(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
-        int owner = owner(request, project); var data = new LinkedHashMap<>(input); data.put("ownerId", owner);
-        if (string(input, "query").isBlank()) throw new IllegalArgumentException("请输入订阅主题");
+        int owner = owner(request, project);
+        if (string(input, "query").isBlank() || string(input, "query").length() > 300) throw new IllegalArgumentException("请输入300字以内的订阅主题");
+        var data = new LinkedHashMap<String,Object>(); data.put("ownerId", owner); data.put("query", string(input, "query")); data.put("enabled", Boolean.TRUE.equals(input.get("enabled")));
         return store.put(project, "subscription", null, data);
     }
     @PostMapping("/projects/{project}/subscriptions/{id}/refresh") public Map<String,Object> refresh(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { return operations.refresh(project, owner(request, project), id); }

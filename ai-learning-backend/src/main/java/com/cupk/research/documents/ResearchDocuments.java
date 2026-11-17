@@ -12,6 +12,8 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -32,13 +34,20 @@ public class ResearchDocuments {
     private final RuntimeModelProperties properties;
     private final ObjectMapper json;
     private final GrobidAdapter grobid;
+    private final PdfTableExtractor tableExtractor;
+    @Value("${research.ocr.policy:auto}") private String ocrPolicy="auto";
     private final OcrModelClient ocr;
     private final OcrResultNormalizer normalizer=new OcrResultNormalizer();
     private final PdfPageRenderer renderer=new PdfPageRenderer();
     private final ScholarlyStructureParser structures=new ScholarlyStructureParser();
 
     public ResearchDocuments(ResearchStore store,ResearchModel model,RuntimeModelProperties properties,ObjectMapper json,GrobidAdapter grobid) {
+        this(store,model,properties,json,grobid,new PdfTableExtractor("python","../research-worker/pdf_tables.py",json));
+    }
+    @Autowired
+    public ResearchDocuments(ResearchStore store,ResearchModel model,RuntimeModelProperties properties,ObjectMapper json,GrobidAdapter grobid,PdfTableExtractor tableExtractor) {
         this.store=store;this.model=model;this.properties=properties;this.json=json;this.grobid=grobid;
+        this.tableExtractor=tableExtractor;
         this.ocr=new OcrModelClient(properties,json);
     }
 
@@ -86,7 +95,8 @@ public class ResearchDocuments {
                         Map<String,Object> page;
                         if(previous!=null && !"FAILED".equals(previous.get("status")) && previous.get("error")==null)page=previous;
                         else {
-                            page=extractPage(pdf,pageNo);
+                            boolean nativeFirst="native-first".equals(ocrPolicy) || (count>80 && "auto".equals(ocrPolicy));
+                            page=extractPage(pdf,pageNo,nativeFirst);
                             page.put("paperId",paperId);page.put("documentVersion",paper.get("documentVersion"));page.put("parseRevision",paper.get("parseRevision"));
                             page=store.put(projectId,"page",pageId,page);
                         }
@@ -109,15 +119,23 @@ public class ResearchDocuments {
                 }
                 paper.put("pageCount",pages.size());
             }
-            var structure=structures.fromPages(paperId,integer(paper.get("parseRevision"),1),pages);
+            Map<String,Object> structure=structures.fromPages(paperId,integer(paper.get("parseRevision"),1),pages);
+            if(paper.get("grobidResult") instanceof Map<?,?>)structure=GrobidStructureMerger.merge(paperId,integer(paper.get("parseRevision"),1),structure,pages,map(paper.remove("grobidResult")));
             if(!Objects.toString(structure.get("title"),"").isBlank() && map(paper.get("metadata")).get("title")==null)paper.put("title",structure.get("title"));
             for(String key:List.of("blocks","sections","references","citationMarkers","structureMethod","structureWarnings")) {
-                if("references".equals(key) && !list(paper.get("references")).isEmpty())continue;
-                if("citationMarkers".equals(key) && !list(paper.get("grobidCitationMarkers")).isEmpty())continue;
                 paper.put(key,structure.get(key));
             }
             var blocks=list(paper.get("blocks"));
             enrichGrobidAnchors(paper,blocks);
+            var tables=new ArrayList<Map<String,Object>>();
+            for(var page:pages)tables.addAll(PdfTableExtractor.ocrTables(Objects.toString(page.get("ocrRaw"),""),integer(page.get("page"),1)));
+            if(Objects.toString(paper.get("filename"),"").toLowerCase(Locale.ROOT).endsWith(".pdf") && pages.size()<=80) {
+                var regions=new ArrayList<Map<String,Object>>();
+                for(var block:blocks)if("table".equals(block.get("type")) && block.get("bbox")!=null)regions.add(Map.of("page",block.get("page"),"bbox",block.get("bbox")));
+                var extractedTables=tableExtractor.extract(source,regions);tables.addAll(list(extractedTables.get("tables")));
+                if(!list(extractedTables.get("errors")).isEmpty())paper.put("tableErrors",extractedTables.get("errors"));
+            }
+            paper.put("tables",tables);
             paper.put("textFingerprint",ScholarlyStructureParser.digest(ScholarlyStructureParser.normalized(text(blocks))));
             String detectedVersion=sourceVersion(text(blocks));
             if(!detectedVersion.isBlank())paper.put("sourceVersion",detectedVersion);
@@ -145,7 +163,7 @@ public class ResearchDocuments {
         }
     }
 
-    private Map<String,Object> extractPage(PDDocument pdf,int pageNo) {
+    private Map<String,Object> extractPage(PDDocument pdf,int pageNo,boolean nativeFirst) {
         var result=new LinkedHashMap<String,Object>();result.put("page",pageNo);result.put("method","PDF_TEXT");
         try {
             var stripper=new PositionedStripper();stripper.setStartPage(pageNo);stripper.setEndPage(pageNo);stripper.setSortByPosition(true);
@@ -155,7 +173,8 @@ public class ResearchDocuments {
             result.put("nativeText",nativeText);result.put("text",nativeText);result.put("lines",stripper.lines);
             result.put("width",box.getWidth());result.put("height",box.getHeight());
             boolean image=pdf.getPage(pageNo-1).getResources()!=null && pdf.getPage(pageNo-1).getResources().getXObjectNames().iterator().hasNext();
-            boolean needsOcr=nativeText.length()<80 || (image && nativeText.length()<250) || stripper.mathFont;
+            boolean needsOcr=nativeText.length()<80 || (!nativeFirst && ((image && nativeText.length()<250) || stripper.mathFont));
+            if(nativeFirst && (stripper.mathFont || image))result.put("enhancementStatus","NATIVE_FIRST_FORMULA_OR_IMAGE_REVIEW_AVAILABLE");
             if(needsOcr) {
                 byte[] rendered=renderer.render(pdf,pageNo);
                 if(nativeText.isBlank() && renderer.isVisuallyBlank(rendered))result.put("status","BLANK");
@@ -183,6 +202,7 @@ public class ResearchDocuments {
         String title=Objects.toString(map(extracted.get("metadata")).get("title"),"");if(!title.isBlank())paper.put("title",title);
         paper.put("references",extracted.get("references"));paper.put("grobidCitationMarkers",extracted.get("citationMarkers"));
         paper.put("grobidHeadings",extracted.get("headings"));
+        paper.put("grobidResult",extracted);
         String tei=Objects.toString(extracted.get("rawTei"),"");
         paper.put("teiFileRef",store.saveFile(project,new ByteArrayInputStream(tei.getBytes(StandardCharsets.UTF_8)),20*1024*1024));
         warnings.add("GROBID结构已保存；标题层级、表格单元格与复杂公式仍需原页核验");
@@ -496,7 +516,8 @@ public class ResearchDocuments {
                 double x=Double.MAX_VALUE,y=Double.MAX_VALUE,right=0,bottom=0;
                 for(var p:positions) {x=Math.min(x,p.getXDirAdj());y=Math.min(y,p.getYDirAdj()-p.getHeightDir());right=Math.max(right,p.getXDirAdj()+p.getWidthDirAdj());bottom=Math.max(bottom,p.getYDirAdj());
                     String font=p.getFont().getName().toLowerCase(Locale.ROOT);if(font.matches(".*(?:cambria.?math|cmsy|cmex|cmmi|stix).*"))mathFont=true;}
-                lines.add(Map.of("text",text,"bbox",List.of(Math.max(0,x/width),Math.max(0,y/height),Math.min(1,right/width),Math.min(1,bottom/height))));
+                double fontSize=positions.stream().mapToDouble(TextPosition::getFontSizeInPt).average().orElse(0);
+                lines.add(Map.of("text",text,"fontSize",fontSize,"bbox",List.of(Math.max(0,x/width),Math.max(0,y/height),Math.min(1,right/width),Math.min(1,bottom/height))));
             }
             super.writeString(text,positions);
         }
