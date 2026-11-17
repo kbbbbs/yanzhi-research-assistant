@@ -78,8 +78,22 @@ public class ResearchDocuments {
     public Map<String,Object> parse(String projectId,String paperId) { return parse(projectId,paperId,null); }
 
     public Map<String,Object> parse(String projectId,String paperId,ResearchTasks.TaskContext task) {
+        return parse(projectId,paperId,task,false);
+    }
+
+    public Map<String,Object> reparse(String projectId,String paperId,ResearchTasks.TaskContext task) {
+        return parse(projectId,paperId,task,true);
+    }
+
+    private static final String EXTRACTION_VERSION="pdfbox-positioned-v2";
+    private static String pagePipelineVersion() {
+        return EXTRACTION_VERSION+":"+PageLineNormalizer.VERSION+":"+ResearchOcrPageReplay.VERSION;
+    }
+
+    private Map<String,Object> parse(String projectId,String paperId,ResearchTasks.TaskContext task,boolean force) {
         var paper=store.get(projectId,"paper",paperId);
-        boolean parserChanged=!PARSER_VERSION.equals(paper.get("parserVersion"));
+        boolean parserChanged=force || !PARSER_VERSION.equals(paper.get("parserVersion"))
+                || !pagePipelineVersion().equals(paper.get("pagePipelineVersion"));
         if("READY".equals(paper.get("status")) && !parserChanged) {
             boolean embeddingChanged=model.embeddingConfigured() && (!"HYBRID".equals(paper.get("actualMode"))
                     || !embeddingFingerprint().equals(paper.get("embeddingFingerprint")));
@@ -102,6 +116,7 @@ public class ResearchDocuments {
             paper.remove("indexVersion");
         }
         paper.put("parserVersion",PARSER_VERSION);
+        paper.put("pagePipelineVersion",pagePipelineVersion());
         Path source=store.file(projectId,Objects.toString(paper.get("fileRef"),""));
         paper.put("status","PARSING");store.put(projectId,"paper",paperId,paper);
         var pages=new ArrayList<Map<String,Object>>();var warnings=new ArrayList<String>();
@@ -119,13 +134,18 @@ public class ResearchDocuments {
                         String pageId=pageId(paperId,pageNo);
                         Map<String,Object> previous=findPage(projectId,pageId);
                         Map<String,Object> page;
-                        if(previous!=null && !"FAILED".equals(previous.get("status")) && previous.get("error")==null)page=previous;
+                        if(previous!=null && !"FAILED".equals(previous.get("status")) && previous.get("error")==null
+                                && EXTRACTION_VERSION.equals(previous.get("extractionVersion")))page=new LinkedHashMap<>(previous);
                         else {
                             boolean nativeFirst="native-first".equals(ocrPolicy) || (count>80 && "auto".equals(ocrPolicy));
-                            page=extractPage(pdf,pageNo,nativeFirst);
-                            page.put("paperId",paperId);page.put("documentVersion",paper.get("documentVersion"));page.put("parseRevision",paper.get("parseRevision"));
-                            page=store.put(projectId,"page",pageId,page);
+                            page=extractPage(pdf,pageNo,nativeFirst,previous);
                         }
+                        if("DEEPSEEK_OCR".equals(page.get("method")) && !Objects.toString(page.get("ocrRaw"),"").isBlank()) {
+                            page=ResearchOcrPageReplay.replay(page);page.remove("lines");
+                        }
+                        page.put("extractionVersion",EXTRACTION_VERSION);page.put("readingOrderVersion",PageLineNormalizer.VERSION);
+                        page.put("paperId",paperId);page.put("documentVersion",paper.get("documentVersion"));page.put("parseRevision",paper.get("parseRevision"));
+                        page=store.put(projectId,"page",pageId,page);
                         pages.add(page);
                     }
                     String nativeVersion=sourceVersion(pages.stream().limit(3).map(page->Objects.toString(page.get("nativeText"),"")).reduce("",(a,b)->a+"\n"+b));
@@ -188,7 +208,7 @@ public class ResearchDocuments {
         }
     }
 
-    private Map<String,Object> extractPage(PDDocument pdf,int pageNo,boolean nativeFirst) {
+    private Map<String,Object> extractPage(PDDocument pdf,int pageNo,boolean nativeFirst,Map<String,Object> previous) {
         var result=new LinkedHashMap<String,Object>();result.put("page",pageNo);result.put("method","PDF_TEXT");
         try {
             var stripper=new PositionedStripper();stripper.setStartPage(pageNo);stripper.setEndPage(pageNo);stripper.setSortByPosition(true);
@@ -197,6 +217,14 @@ public class ResearchDocuments {
             if(nativeText.length()>MAX_PAGE_TEXT)throw new IllegalArgumentException("单页文字超过20万字符");
             result.put("nativeText",nativeText);result.put("text",nativeText);result.put("lines",stripper.lines);
             result.put("width",box.getWidth());result.put("height",box.getHeight());
+            if(previous!=null && "DEEPSEEK_OCR".equals(previous.get("method")) && previous.get("error")==null
+                    && !Objects.toString(previous.get("ocrRaw"),"").isBlank()) {
+                result.put("ocrRaw",previous.get("ocrRaw"));
+                if(previous.containsKey("ocrRegions"))result.put("ocrRegions",previous.get("ocrRegions"));
+                result.put("method","DEEPSEEK_OCR");result.put("status","OCR_READY");
+                result.put("needsReview",true);result.put("coordinateCoverage","PAGE_ONLY");
+                return ResearchOcrPageReplay.replay(result);
+            }
             boolean image=pdf.getPage(pageNo-1).getResources()!=null && pdf.getPage(pageNo-1).getResources().getXObjectNames().iterator().hasNext();
             boolean needsOcr=nativeText.length()<80 || (!nativeFirst && ((image && nativeText.length()<250) || stripper.mathFont));
             if(nativeFirst && (stripper.mathFont || image))result.put("enhancementStatus","NATIVE_FIRST_FORMULA_OR_IMAGE_REVIEW_AVAILABLE");

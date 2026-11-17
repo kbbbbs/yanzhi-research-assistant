@@ -4,6 +4,7 @@ import java.util.*;
 
 /** Reassembles positioned PDF callbacks using source baselines and real horizontal gaps. */
 final class PageLineNormalizer {
+    static final String VERSION="column-bands-v3";
     private static final double BASELINE_TOLERANCE=.003;
     private PageLineNormalizer() { }
 
@@ -24,7 +25,54 @@ final class PageLineNormalizer {
             }
             start=end;
         }
-        return lines;
+        return readingOrder(lines);
+    }
+
+    private static List<Map<String,Object>> readingOrder(List<Map<String,Object>> source) {
+        var headers=new ArrayList<Map<String,Object>>();var footers=new ArrayList<Map<String,Object>>();
+        var body=new ArrayList<Map<String,Object>>();
+        for(var original:source) {
+            var line=new LinkedHashMap<>(original);String text=Objects.toString(line.get("text"),"");
+            boolean runningName=text.matches("(?i)references|bibliography|参考文献");
+            if(box(line,1)<.16 && (runningName || text.matches("\\d+"))) {
+                line.put("sourceRole","header");headers.add(line);
+            } else if(box(line,1)>.88 && (text.matches("\\d+") || text.contains("Creative Commons") || text.contains("MIT Press"))) {
+                line.put("sourceRole","footer");footers.add(line);
+            } else body.add(line);
+        }
+        var gaps=new ArrayList<List<Double>>();
+        for(int index=1;index<body.size();index++) {
+            var left=body.get(index-1);var right=body.get(index);
+            if(Math.abs(box(left,3)-box(right,3))<=BASELINE_TOLERANCE
+                    && box(left,2)<box(right,0)-.012 && box(left,2)>.3 && box(right,0)<.7)
+                gaps.add(List.of(box(left,2),box(right,0)));
+        }
+        if(gaps.size()<2) {headers.addAll(body);headers.addAll(footers);return headers;}
+        var edges=new TreeSet<Double>();for(var gap:gaps)edges.addAll(gap);
+        var boundaries=new ArrayList<>(edges);int bestCount=0;double bestWidth=0,gutter=0;
+        for(int index=1;index<boundaries.size();index++) {
+            double left=boundaries.get(index-1),right=boundaries.get(index),candidate=(left+right)/2;
+            int count=(int)gaps.stream().filter(gap->gap.get(0)<=candidate && gap.get(1)>=candidate).count();
+            if(count>bestCount || (count==bestCount && right-left>bestWidth)) {
+                bestCount=count;bestWidth=right-left;gutter=candidate;
+            }
+        }
+        if(bestCount<2) {headers.addAll(body);headers.addAll(footers);return headers;}
+        var result=new ArrayList<Map<String,Object>>(headers);
+        var band=new ArrayList<Map<String,Object>>();
+        for(var line:body) {
+            if(box(line,0)<gutter && box(line,2)>gutter) {
+                appendColumns(result,band,gutter);band.clear();result.add(line);
+            } else band.add(line);
+        }
+        appendColumns(result,band,gutter);result.addAll(footers);return result;
+    }
+
+    private static void appendColumns(List<Map<String,Object>> result,List<Map<String,Object>> band,double gutter) {
+        for(int column=0;column<2;column++)for(var line:band) {
+            int actual=box(line,0)>=gutter?1:0;
+            if(actual==column) {line.put("column",column);result.add(line);}
+        }
     }
     private static boolean adjacent(Map<String,Object> left,Map<String,Object> right) {
         double gap=box(right,0)-box(left,2);
