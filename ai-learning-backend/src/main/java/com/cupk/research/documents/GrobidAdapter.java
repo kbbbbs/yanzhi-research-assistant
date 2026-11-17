@@ -53,14 +53,25 @@ public class GrobidAdapter {
         var result=new LinkedHashMap<String,Object>();var metadata=new LinkedHashMap<String,Object>();
         var title=document.getElementsByTagName("titleStmt");
         if(title.getLength()>0)metadata.put("title",text((Element)title.item(0),"title"));
-        var authors=new ArrayList<Map<String,Object>>();var authorNodes=document.getElementsByTagName("author");
+        var authors=new ArrayList<Map<String,Object>>();var institutions=new ArrayList<Map<String,Object>>();
+        var seenAuthors=new HashSet<String>();var authorNodes=document.getElementsByTagName("author");
         for(int i=0;i<authorNodes.getLength();i++) {
             var author=(Element)authorNodes.item(i);
             if(hasAncestor(author,"listBibl"))continue;
             String name=personName(author);if(name.isBlank())continue;
-            authors.add(Map.of("name",name,"affiliation",text(author,"affiliation")));
+            if(institutionLike(name)) {
+                institutions.add(Map.of("text",name,"status","INSTITUTION_LIKE_AUTHOR_REVIEW","source","GROBID"));continue;
+            }
+            if(!seenAuthors.add(name))continue;
+            var candidate=new LinkedHashMap<String,Object>();candidate.put("name",name);candidate.put("affiliation","");
+            candidate.put("affiliationCandidate",text(author,"affiliation"));candidate.put("affiliationStatus","UNVERIFIED");
+            var names=author.getElementsByTagName("persName");
+            if(names.getLength()>0)candidate.put("coords",((Element)names.item(0)).getAttribute("coords"));
+            candidate.put("source","GROBID_WITH_SOURCE_POSITION");authors.add(candidate);
         }
         metadata.put("authors",authors);
+        metadata.put("institutionCandidates",institutions);
+        metadata.put("issues",List.of("作者机构关联须按原页验证；GROBID候选关系不会自动认定为事实"));
         var abstractNodes=document.getElementsByTagName("abstract");
         if(abstractNodes.getLength()>0)metadata.put("abstract",abstractNodes.item(0).getTextContent().strip());
         var references=new ArrayList<Map<String,Object>>();var refs=document.getElementsByTagName("biblStruct");
@@ -104,7 +115,10 @@ public class GrobidAdapter {
             };
             if(type.isEmpty() || hasAncestor(node,"figure") || hasAncestor(node,"formula"))continue;
             var value=element(node,type);
-            if("author".equals(type))value.put("text",personName((Element)node.getParentNode()));
+            if("author".equals(type)) {
+                String name=personName((Element)node.getParentNode());value.put("text",name);
+                if(institutionLike(name))value.put("type","affiliation");
+            }
             value.put("order",elements.size());elements.add(value);
         }
         result.put("elements",elements);return result;
@@ -113,6 +127,9 @@ public class GrobidAdapter {
         var value=new LinkedHashMap<String,Object>();
         value.put("type",type);value.put("text",node.getTextContent().replaceAll("\\s+"," ").strip());
         value.put("title",value.get("text"));value.put("coords",node.getAttribute("coords"));
+        var tableBodies = node.getElementsByTagName("table");
+        if ("table".equals(type) && tableBodies.getLength() > 0 && !((Element)tableBodies.item(0)).getAttribute("coords").isBlank())
+            value.put("coords", ((Element)tableBodies.item(0)).getAttribute("coords"));
         value.put("xmlId",node.getAttribute("xml:id"));value.put("number",node.getAttribute("n"));
         int depth=0;Node parent=node.getParentNode();
         while(parent!=null) {if("div".equals(parent.getNodeName()))depth++;parent=parent.getParentNode();}
@@ -128,6 +145,9 @@ public class GrobidAdapter {
             for(int i=0;i<nodes.getLength();i++)parts.add(nodes.item(i).getTextContent().strip());
         }
         return parts.isEmpty()?text(author,"persName"):String.join(" ",parts);
+    }
+    private static boolean institutionLike(String name) {
+        return name.matches("(?i).*(?:university|institute|department|laborator|google|research|大学|研究院|学院).*" );
     }
     private static String rawReference(Element ref) {
         var notes=ref.getElementsByTagName("note");

@@ -935,6 +935,66 @@ details summary {
   border-radius: 8px;
   margin-bottom: 15px;
 }
+.model-status-panel {
+  margin-bottom: 24px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 22px;
+}
+.model-status-panel h2 {
+  font-size: 15px;
+}
+.model-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.model-status-card {
+  padding: 14px;
+  background: #f7faf5;
+  border: 1px solid #e5ece0;
+  border-radius: 6px;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 10px;
+}
+.model-status-card strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.model-status-card small {
+  font-size: 10px;
+  color: #7d8e73;
+  overflow-wrap: anywhere;
+}
+.paper-warnings {
+  margin-top: 8px;
+}
+.paper-warnings summary {
+  font-size: 10px;
+  color: #a58142;
+  margin: 6px 0;
+}
+.paper-warnings p {
+  font-size: 10px;
+  line-height: 1.9;
+  color: #93856a;
+}
+.comparison-source {
+  display: block;
+  max-width: 450px;
+  border: 0;
+  background: #f5f8f1;
+  color: #5a7450;
+  text-align: left;
+  padding: 9px;
+  margin: 8px 0;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.8;
+}
 .task-card h3 {
   margin-top: 7px;
 }

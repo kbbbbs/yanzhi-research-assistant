@@ -79,6 +79,27 @@ class ResearchDocumentsTest {
         var comparison=(List<Map<String,Object>>)answer.get("comparison");assertEquals(2,comparison.size());
         assertTrue(comparison.stream().allMatch(row->"EVIDENCE_FOUND".equals(row.get("status"))));
     }
+    @Test void spelledGpuCountInSourceSupportsEquivalentArabicCount() {
+        var paper=uploadText("gpu.txt","We trained our models on one machine with eight P100 GPUs. Training took 3.5 days.");
+        documents.parse(project,paper.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"训练使用8块P100 GPU\",\"citation\":1,\"quote\":\"We trained our models on one machine with eight P100 GPUs.\"}]}");
+        assertEquals("ANSWERED",documents.ask(project,List.of(paper.get("id").toString()),"Which GPUs were used for training?").get("status"));
+    }
+    @Test void chineseIntegerCountSupportsArabicCountWithoutAcceptingDifferentDecimal() {
+        var paper=uploadText("gpu.txt","训练使用八张P100显卡，学习率为0.8。");documents.parse(project,paper.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"使用8张P100显卡\",\"citation\":1,\"quote\":\"训练使用八张P100显卡，学习率为0.8。\"}]}");
+        assertEquals("ANSWERED",documents.ask(project,List.of(paper.get("id").toString()),"P100").get("status"));
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"学习率为8\",\"citation\":1,\"quote\":\"学习率为0.8。\"}]}");
+        assertEquals("NO_EVIDENCE",documents.ask(project,List.of(paper.get("id").toString()),"P100").get("status"));
+    }
+    @Test void cachedNativePageRestoresVersionAfterGrobidRemovedMarginMarker() {
+        var paper=uploadText("untrusted-name.txt","A source paragraph about attention and training.");documents.parse(project,paper.get("id").toString());
+        String id=paper.get("id").toString();var cached=store.get(project,"paper",id);cached.put("sourceVersion","");store.put(project,"paper",id,cached);
+        String pageId=UUID.nameUUIDFromBytes((id+":1").getBytes(StandardCharsets.UTF_8)).toString();
+        store.put(project,"page",pageId,Map.of("page",1,"nativeText","ar X i v : 1 7 0 6 . 0 3 7 6 2 v 7 [cs.CL] 2 Aug 2023","text","A normalized source paragraph.","status","TEXT_READY"));
+        assertEquals("1706.03762v7",documents.structure(project,id).get("sourceVersion"));
+        assertEquals("1706.03762v7",documents.parse(project,id).get("sourceVersion"));
+    }
     @Test void translationCachesSegmentsAndPreservesFormula() {
         var paper=uploadText("formula.md","The coefficient $\\beta_1=0.9$ is used in [11].");documents.parse(project,paper.get("id").toString());
         when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.getArgument(1));

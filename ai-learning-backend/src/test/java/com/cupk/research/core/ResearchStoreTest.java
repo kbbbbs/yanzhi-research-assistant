@@ -45,4 +45,14 @@ class ResearchStoreTest {
         assertThrows(ResponseStatusException.class, () -> store.saveFile(project, new ByteArrayInputStream(new byte[4]), 3));
         assertEquals(1, java.nio.file.Files.list(directory.resolve(project)).count());
     }
+
+    @Test void cancelledWorkCannotPublishAnArtifact() {
+        var store = store();
+        String project = store.createProject(1, "Cancelled").get("id").toString();
+        store.beginWork(() -> true);
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class, () -> store.put(project, "artifact", null, Map.of("content", "late result")));
+        } finally { store.endWork(); }
+        assertTrue(store.list(project, "artifact").isEmpty());
+    }
 }

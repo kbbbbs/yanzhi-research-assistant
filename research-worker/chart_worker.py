@@ -12,6 +12,7 @@ import sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 
@@ -95,7 +96,9 @@ def render(csv_path, specification, output_dir, bundle=True):
         if any(number(row[column]) < 0 for row in rows for column in ys):
             raise ValueError("Radar radii must be non-negative")
     output.mkdir(parents=True, exist_ok=True)
-    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
+    available_fonts = {font.name for font in font_manager.fontManager.ttflist}
+    chart_font = next((name for name in ("Noto Sans CJK SC", "Microsoft YaHei", "SimHei", "DejaVu Sans") if name in available_fonts), "DejaVu Sans")
+    plt.rcParams.update({"font.family": chart_font, "font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
     figure = plt.figure(figsize=(8.4, 5.4), layout="constrained")
     title = str(specification.get("title", ""))[:240]
     xlabel = str(specification.get("xLabel", x))[:160]

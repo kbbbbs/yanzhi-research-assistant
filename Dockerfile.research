@@ -5,7 +5,7 @@ RUN mvn -q dependency:go-offline
 COPY ai-learning-backend/src ./src
 RUN mvn -q -DskipTests package
 FROM python:3.12-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends openjdk-21-jre-headless fonts-dejavu-core libharfbuzz0b && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends openjdk-21-jre-headless fonts-dejavu-core fonts-noto-cjk libharfbuzz0b && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY research-worker /app/research-worker
 RUN pip install --no-cache-dir -r research-worker/requirements.txt -r research-worker/table-requirements.txt

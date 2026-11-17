@@ -26,6 +26,14 @@ public class ResearchModel {
 
     public boolean embeddingConfigured() { return embeddings.isConfigured(); }
     public List<double[]> embed(List<String> text) { return embeddings.embed(text); }
+    public Map<String,Object> capabilities() {
+        var result = new java.util.LinkedHashMap<String,Object>();
+        for (String role : List.of("generation", "planning", "embedding", "ocr")) {
+            var endpoint = properties.endpoint(role);
+            result.put(role, Map.of("model", endpoint.getModel(), "status", RuntimeModelPolicy.status(endpoint)));
+        }
+        return result;
+    }
 
     public String generate(String instruction, String source) {
         return call(properties.getGeneration(), instruction, source);

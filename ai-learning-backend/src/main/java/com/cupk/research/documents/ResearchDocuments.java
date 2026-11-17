@@ -75,7 +75,7 @@ public class ResearchDocuments {
 
     public Map<String,Object> parse(String projectId,String paperId,ResearchTasks.TaskContext task) {
         var paper=store.get(projectId,"paper",paperId);
-        if("READY".equals(paper.get("status")))return paper;
+        if("READY".equals(paper.get("status")))return repairCachedVersion(projectId,paper);
         Path source=store.file(projectId,Objects.toString(paper.get("fileRef"),""));
         paper.put("status","PARSING");store.put(projectId,"paper",paperId,paper);
         var pages=new ArrayList<Map<String,Object>>();var warnings=new ArrayList<String>();
@@ -102,6 +102,8 @@ public class ResearchDocuments {
                         }
                         pages.add(page);
                     }
+                    String nativeVersion=sourceVersion(pages.stream().limit(3).map(page->Objects.toString(page.get("nativeText"),"")).reduce("",(a,b)->a+"\n"+b));
+                    if(!nativeVersion.isBlank()) {paper.put("sourceVersion",nativeVersion);paper.put("sourceVersionEvidence","ORIGINAL_PDF_NATIVE_TEXT");}
                     if(grobid.configured() && count<=80) {
                         checkpoint(task,"提取论文结构与参考文献",72);
                         try { mergeGrobid(projectId,paper,pages,warnings,grobid.extract(source,0,count-1)); }
@@ -138,7 +140,7 @@ public class ResearchDocuments {
             paper.put("tables",tables);
             paper.put("textFingerprint",ScholarlyStructureParser.digest(ScholarlyStructureParser.normalized(text(blocks))));
             String detectedVersion=sourceVersion(text(blocks));
-            if(!detectedVersion.isBlank())paper.put("sourceVersion",detectedVersion);
+            if(!detectedVersion.isBlank() && Objects.toString(paper.get("sourceVersion"),"").isBlank())paper.put("sourceVersion",detectedVersion);
             var pageStatus=new ArrayList<Map<String,Object>>();int failed=0;
             for(var page:pages) {
                 var status=new LinkedHashMap<String,Object>();status.put("page",page.get("page"));status.put("status",page.get("status"));status.put("method",page.get("method"));
@@ -241,7 +243,7 @@ public class ResearchDocuments {
         paper.put("indexVersion",indexVersion);paper.put("chunkCount",chunks.size());paper.put("actualMode",vectors?"HYBRID":"KEYWORD");
     }
 
-    public Map<String,Object> structure(String project,String paperId) { return store.get(project,"paper",paperId); }
+    public Map<String,Object> structure(String project,String paperId) { return repairCachedVersion(project,store.get(project,"paper",paperId)); }
 
     public Map<String,Object> resolveDuplicate(String project,String paperId,String decision) {
         if(!Set.of("KEEP_BOTH","PREFER_EXISTING","PREFER_NEW").contains(decision))throw new IllegalArgumentException("请选择保留策略");
@@ -260,6 +262,7 @@ public class ResearchDocuments {
         if(content.length()<200)return result;
         for(var other:store.list(project,"paper")) {
             if(Objects.equals(paper.get("id"),other.get("id")) || list(other.get("blocks")).isEmpty())continue;
+            restoreNativeVersion(project,other);
             double similarity=ScholarlyStructureParser.overlap(content,text(list(other.get("blocks"))));
             double vector=cosine(vector(paper.get("semanticVector")),other.get("semanticVector"));
             if(similarity<.65 && vector<.93)continue;
@@ -273,24 +276,68 @@ public class ResearchDocuments {
         return result;
     }
 
+    private Map<String,Object> repairCachedVersion(String project,Map<String,Object> paper) {
+        boolean changed=restoreNativeVersion(project,paper);
+        var candidates=new ArrayList<Map<String,Object>>();
+        for(var original:list(paper.get("duplicateCandidates"))) {
+            var candidate=new LinkedHashMap<>(original);
+            try {
+                var other=store.get(project,"paper",candidate.get("paperId").toString());restoreNativeVersion(project,other);
+                String current=Objects.toString(paper.get("sourceVersion"),""),existing=Objects.toString(other.get("sourceVersion"),"");
+                if(sameArxiv(current,existing) && versionNumber(existing)>versionNumber(current)) {
+                    String advice="库中已有较新的arXiv版本，建议保留已有版本";
+                    if(!advice.equals(candidate.get("recommendation"))) {candidate.put("recommendation",advice);changed=true;}
+                }
+            } catch(org.springframework.web.server.ResponseStatusException missing) { }
+            candidates.add(candidate);
+        }
+        if(!changed)return paper;
+        paper.put("duplicateCandidates",candidates);
+        return store.put(project,"paper",paper.get("id").toString(),paper);
+    }
+
+    private boolean restoreNativeVersion(String project,Map<String,Object> paper) {
+        if(!Objects.toString(paper.get("sourceVersion"),"").isBlank())return false;
+        StringBuilder raw=new StringBuilder();
+        for(int page=1;page<=3;page++) {
+            var cached=findPage(project,pageId(paper.get("id").toString(),page));
+            if(cached!=null)raw.append(Objects.toString(cached.get("nativeText"),"")).append('\n');
+        }
+        String version=sourceVersion(raw.toString());
+        if(version.isBlank())return false;
+        paper.put("sourceVersion",version);paper.put("sourceVersionEvidence","ORIGINAL_PDF_NATIVE_TEXT");
+        store.put(project,"paper",paper.get("id").toString(),paper);return true;
+    }
+
     public Map<String,Object> ask(String project,List<String> paperIds,String question) {
         if(question==null || question.isBlank() || question.length()>4000)throw new IllegalArgumentException("请输入4000字以内的问题");
         List<String> selected=selected(project,paperIds);
         var candidates=new ArrayList<Map<String,Object>>();var comparison=new ArrayList<Map<String,Object>>();
         var all=store.list(project,"chunk");boolean semantic=model.embeddingConfigured();double[] queryVector=null;
+        var scope=all.stream().filter(chunk->selected.contains(chunk.get("paperId"))).toList();
+        double[] scores=ScientificBm25.scores(question,scope.stream().map(chunk->Objects.toString(chunk.get("text"),"")).toList());
+        var lexicalScores=new HashMap<String,Double>();for(int i=0;i<scope.size();i++)lexicalScores.put(scope.get(i).get("id").toString(),scores[i]);
+        boolean bibliographic=question.toLowerCase(Locale.ROOT).matches(".*(?:reference|citation|doi|author|参考文献|引用信息|作者).*" );
         if(semantic)try{queryVector=model.embed(List.of(question)).getFirst();}catch(RuntimeException ignored){semantic=false;}
         for(String paperId:selected) {
             var paper=store.get(project,"paper",paperId);String current=Objects.toString(paper.get("indexVersion"),"");
             var hits=new ArrayList<Map<String,Object>>();
             for(var chunk:all) {
                 if(!paperId.equals(chunk.get("paperId")) || !current.equals(chunk.get("indexVersion")))continue;
-                String content=Objects.toString(chunk.get("text"),"");double lexical=lexical(question,content);double vector=queryVector==null?0:cosine(queryVector,chunk.get("vector"));
+                double lexical=lexicalScores.getOrDefault(chunk.get("id").toString(),0.0);double vector=queryVector==null?0:cosine(queryVector,chunk.get("vector"));
+                if(!bibliographic && "reference".equals(chunk.get("type"))) {lexical*=.1;vector*=.1;}
                 if(lexical<=0 && vector<.45)continue;
                 var hit=new LinkedHashMap<>(chunk);hit.put("score",lexical+Math.max(0,vector));hit.put("title",paper.get("title"));hit.put("sourceVersion",paper.get("sourceVersion"));hits.add(hit);
             }
             hits.sort(Comparator.comparingDouble(h->-((Number)h.get("score")).doubleValue()));
             var top=hits.subList(0,Math.min(4,hits.size()));candidates.addAll(top);
-            comparison.add(Map.of("paperId",paperId,"title",paper.get("title"),"status",top.isEmpty()?"NO_EVIDENCE":"EVIDENCE_FOUND","evidence",top));
+            var publicEvidence = new ArrayList<Map<String,Object>>();
+            for (var hit : top) {
+                var excerpt = new LinkedHashMap<String,Object>();
+                for (String key : List.of("paperId", "blockId", "id", "page", "bbox", "text")) if (hit.containsKey(key)) excerpt.put(key, hit.get(key));
+                publicEvidence.add(excerpt);
+            }
+            comparison.add(Map.of("paperId",paperId,"title",paper.get("title"),"status",top.isEmpty()?"NO_EVIDENCE":"EVIDENCE_FOUND","evidence",publicEvidence));
         }
         if(candidates.isEmpty())return Map.of("status","NO_EVIDENCE","answer","所选论文中没有找到足以回答该问题的证据。","citations",List.of(),"comparison",comparison,"actualMode",semantic?"HYBRID":"KEYWORD");
         var numbered=new ArrayList<Map<String,Object>>();StringBuilder source=new StringBuilder("问题："+question+"\n");
@@ -318,7 +365,7 @@ public class ResearchDocuments {
                 int index=claim.path("citation").asInt(0);String text=claim.path("text").asText("").strip(),quote=claim.path("quote").asText("").strip();
                 if(index<1 || index>sources.size() || text.isEmpty() || quote.length()<5)continue;
                 String source=Objects.toString(sources.get(index-1).get("text"),"");
-                if(!source.contains(quote) || !numbersCovered(text,quote))continue;
+                if(!source.contains(quote) || !ScientificNumbers.covered(text,quote))continue;
                 claims.add(text+" ["+index+"]\n> "+quote);
             }
         } catch(Exception ignored){return List.of();}
@@ -464,8 +511,10 @@ public class ResearchDocuments {
         } catch(Exception failure) { throw new IllegalStateException("无法校验原文件",failure); }
     }
     private static String sourceVersion(String text) {
-        var matcher=Pattern.compile("(?i)arxiv\\s*:?\\s*(\\d{4}\\.\\d{4,5}v\\d+)")
-                .matcher(text.substring(0,Math.min(12000,text.length())));
+        // Rotated PDF margin text can arrive as one glyph per line. The marker and identifier
+        // remain source-derived after whitespace normalization, independently of the filename.
+        String compact=text.substring(0,Math.min(24000,text.length())).replaceAll("\\s+","");
+        var matcher=Pattern.compile("(?i)arxiv:?(\\d{4}\\.\\d{4,5}v\\d+)").matcher(compact);
         return matcher.find()?matcher.group(1):"";
     }
     private static boolean sameArxiv(String first,String second) {
@@ -478,12 +527,6 @@ public class ResearchDocuments {
     private static List<String> differences(String current,String other) {
         var previous=new HashSet<>(Arrays.asList(other.split("\\R")));
         return Arrays.stream(current.split("\\R")).filter(line->line.length()>30&&!previous.contains(line)).limit(8).toList();
-    }
-    private static double lexical(String question,String content) {
-        var tokens=ScholarlyStructureParser.normalized(question).split("\\s+");
-        String normalized=ScholarlyStructureParser.normalized(content);double found=0;
-        for(String token:tokens) if(token.length()>1&&normalized.contains(token)) found++;
-        return found/Math.max(1,tokens.length);
     }
     private static double cosine(double[] query,Object vector) {
         if(!(vector instanceof List<?> values)||values.size()!=query.length) return 0;
@@ -501,11 +544,6 @@ public class ResearchDocuments {
         double[] result=new double[list.size()];
         for(int i=0;i<list.size();i++) if(list.get(i) instanceof Number number) result[i]=number.doubleValue();
         return result;
-    }
-    private static boolean numbersCovered(String claim,String quote) {
-        var numbers=Pattern.compile("\\d+(?:\\.\\d+)?").matcher(claim);
-        while(numbers.find()) if(!quote.contains(numbers.group())) return false;
-        return true;
     }
 
     private static final class PositionedStripper extends PDFTextStripper {

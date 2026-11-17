@@ -226,6 +226,27 @@
                 <p v-if="paper.error || paper.errorCode" class="error-message">
                   {{ paper.error || paper.errorCode }}
                 </p>
+                <details
+                  v-if="pageIssueCount(paper) || paper.warnings?.length"
+                  class="paper-warnings"
+                >
+                  <summary>
+                    {{
+                      pageIssueCount(paper)
+                        ? `${pageIssueCount(paper)}页处理异常`
+                        : "解析提示"
+                    }}
+                  </summary>
+                  <p v-if="pageIssueNumbers(paper).length">
+                    异常页 {{ pageIssueNumbers(paper).join("、") }}
+                  </p>
+                  <p
+                    v-for="(warning, index) in paper.warnings || []"
+                    :key="index"
+                  >
+                    {{ warning }}
+                  </p>
+                </details>
               </div>
               <div class="paper-actions">
                 <el-button size="small" @click="openPaper(paper)"
@@ -364,9 +385,50 @@
             />
             <div v-if="answer.comparison?.length" class="table-scroll">
               <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>论文</th>
+                    <th>检索状态</th>
+                    <th>证据</th>
+                  </tr>
+                </thead>
                 <tbody>
                   <tr v-for="(row, index) in answer.comparison" :key="index">
-                    <td v-for="(value, key) in row" :key="key">{{ value }}</td>
+                    <td>{{ row.title || row.paperId }}</td>
+                    <td>
+                      {{
+                        row.status === "EVIDENCE_FOUND"
+                          ? "有相关片段"
+                          : row.status === "NO_EVIDENCE"
+                            ? "资料不足"
+                            : row.status
+                      }}
+                    </td>
+                    <td>
+                      <span>{{ row.evidence?.length || 0 }}处来源</span>
+                      <details v-if="row.evidence?.length">
+                        <summary>查看原文摘录</summary>
+                        <button
+                          v-for="(source, sourceIndex) in row.evidence.slice(
+                            0,
+                            4,
+                          )"
+                          :key="sourceIndex"
+                          class="comparison-source"
+                          @click="openSource(source)"
+                        >
+                          第{{ source.page || source.pageNo || "?" }}页 ·
+                          {{
+                            String(
+                              source.quote ||
+                                source.text ||
+                                source.content ||
+                                "",
+                            ).slice(0, 400)
+                          }}
+                        </button>
+                      </details>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -832,6 +894,33 @@
               >发起连续任务</el-button
             >
           </div>
+          <section class="model-status-panel">
+            <div class="section-heading">
+              <h2>模型配置状态</h2>
+              <el-button size="small" text @click="loadModels"
+                >更新状态</el-button
+              >
+            </div>
+            <div class="model-status-grid">
+              <article
+                v-for="model in modelStates"
+                :key="model.role"
+                class="model-status-card"
+              >
+                <strong>{{ model.label }}</strong><small>{{
+                  model.model || "未指定模型"
+                }}</small
+                ><span
+                  :class="[
+                    'status-pill',
+                    { partial: model.status !== 'CONFIGURED_UNVERIFIED' },
+                  ]"
+                  >{{ modelStatusLabel(model.status) }}</span
+                >
+              </article>
+            </div>
+            <p v-if="modelError" class="error-message">{{ modelError }}</p>
+          </section>
           <div class="task-list">
             <article v-for="task in tasks" :key="task.id" class="task-card">
               <div class="section-heading">
@@ -887,16 +976,16 @@
                   >取消</el-button
                 ><el-button
                   v-if="
-                    [
-                      'FAILED',
-                      'PARTIAL',
-                      'CANCELLED',
-                      'WAITING_INPUT',
-                    ].includes(task.status)
+                    ['FAILED', 'PARTIAL', 'CANCELLED'].includes(task.status)
                   "
                   size="small"
                   @click="taskAction(task, 'retry')"
                   >重试未完成步骤</el-button
+                ><el-button
+                  v-if="task.status === 'WAITING_INPUT'"
+                  size="small"
+                  @click="resumeTask(task)"
+                  >补充后继续</el-button
                 ><el-button
                   v-if="task.result"
                   size="small"
@@ -904,8 +993,18 @@
                   >查看结果</el-button
                 >
                 <details v-if="task.result" class="task-result">
-                  <summary>结果详情</summary>
-                  <pre>{{ JSON.stringify(task.result, null, 2) }}</pre>
+                  <summary>结果摘要</summary>
+                  <pre>{{ taskResultSummary(task.result) }}</pre>
+                  <el-button
+                    size="small"
+                    @click="
+                      downloadText(
+                        JSON.stringify(task.result, null, 2),
+                        `task-${task.id}.json`,
+                      )
+                    "
+                    >下载技术详情</el-button
+                  >
                 </details>
               </div>
             </article>
@@ -1064,7 +1163,7 @@ const DocumentReader = defineAsyncComponent(
   () => import("./DocumentReader.vue"),
 );
 const ArtifactView = defineAsyncComponent(() => import("./ArtifactView.vue"));
-import { request, setToken, getToken, download } from "./api.js";
+import { request, setToken, getToken, download, downloadText } from "./api.js";
 import {
   normalizeList,
   formatStatus,
@@ -1109,6 +1208,39 @@ const projectDialog = ref(false),
   statusFilter = ref("ALL"),
   selectedPaperIds = ref([]),
   duplicatePaper = ref(null);
+const modelConfiguration = ref({}),
+  modelError = ref("");
+const modelStates = computed(() =>
+  [
+    { role: "generation", label: "回答生成" },
+    { role: "planning", label: "任务规划" },
+    { role: "embedding", label: "语义检索" },
+    { role: "ocr", label: "OCR识别" },
+  ].map((item) => ({
+    ...item,
+    ...(modelConfiguration.value[item.role] || { status: "UNKNOWN" }),
+  })),
+);
+function modelStatusLabel(status) {
+  return (
+    {
+      CONFIGURED_UNVERIFIED: "已配置，待验证",
+      MODEL_NOT_CONFIGURED: "未配置",
+      MODEL_DISABLED: "已停用",
+      MODEL_ENDPOINT_INVALID: "服务地址无效",
+      MODEL_BLOCKED: "模型不符合配置策略",
+      UNKNOWN: "状态待更新",
+    }[status] || status
+  );
+}
+async function loadModels() {
+  try {
+    modelConfiguration.value = await request("/models");
+    modelError.value = "";
+  } catch (failure) {
+    modelError.value = failure.message;
+  }
+}
 const readingPaperId = ref(""),
   readingStructure = ref(null),
   readingAnchor = ref(null),
@@ -1228,6 +1360,17 @@ function authorsText(paper) {
         .join(", ")
     : String(authors);
 }
+function pageIssueNumbers(paper) {
+  if (Array.isArray(paper.failedPages)) return paper.failedPages;
+  return (paper.pages || [])
+    .filter((item) => item.status === "FAILED" || item.error)
+    .map((item) => item.page);
+}
+function pageIssueCount(paper) {
+  return Array.isArray(paper.failedPages)
+    ? paper.failedPages.length
+    : Number(paper.failedPages || pageIssueNumbers(paper).length);
+}
 function paperKey(paper) {
   return String(
     paper.arxivId || paper.doi || paper.id || paper.url || paper.title,
@@ -1292,6 +1435,7 @@ function logout() {
   sessionStorage.removeItem("research-project");
 }
 async function loadProjects() {
+  await loadModels();
   const data = await request("/projects");
   projects.value = normalizeList(data, "projects");
   if (!projects.value.some((item) => item.id === projectId.value))
@@ -1703,6 +1847,43 @@ async function taskAction(task, action) {
     knownTasks.set(updated.id, updated.status);
     await refresh();
   });
+}
+function taskResultSummary(result) {
+  const lines = [];
+  if (result.status) lines.push(`状态 ${formatStatus(result.status)}`);
+  if (result.answer || result.content)
+    lines.push(String(result.answer || result.content).slice(0, 1200));
+  if (result.citations || result.evidence)
+    lines.push(`来源 ${(result.citations || result.evidence).length}处`);
+  if (result.artifacts) lines.push(`已保存成果 ${result.artifacts.length}项`);
+  if (result.actualMode) lines.push(`检索方式 ${result.actualMode}`);
+  if (result.title) lines.push(`标题 ${result.title}`);
+  return lines.join("\n") || "任务结果已保存，可查看对应成果或下载技术详情。";
+}
+async function resumeTask(task) {
+  const paperIds = selectedPaperIds.value.length
+    ? [...selectedPaperIds.value]
+    : task.input?.paperIds || [];
+  try {
+    await ElMessageBox.confirm(
+      paperIds.length
+        ? `使用已确认的${paperIds.length}篇论文继续该任务，已有成果将保留。`
+        : "使用原任务范围继续，已有成果将保留。",
+      "补充后继续",
+      { confirmButtonText: "确认继续", cancelButtonText: "取消" },
+    );
+    await perform(async () => {
+      const updated = await request(
+        `${projectPath()}/tasks/${task.id}/resume`,
+        {
+          method: "POST",
+          body: { confirmed: true, input: { ...task.input, paperIds } },
+        },
+      );
+      knownTasks.set(updated.id, updated.status);
+      await refresh();
+    });
+  } catch {}
 }
 function unauthorized() {
   logout();

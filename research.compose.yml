@@ -20,12 +20,18 @@ services:
       GROBID_URL: http://grobid:8070
       RESEARCH_STORAGE: /app/data/files
       RESEARCH_CHART_WORKER: /app/research-worker/chart_worker.py
+      RESEARCH_TABLE_WORKER: /app/research-worker/pdf_tables.py
+      RESEARCH_NEO4J_URI: bolt://neo4j:7687
+      RESEARCH_NEO4J_USER: neo4j
+      RESEARCH_NEO4J_PASSWORD: ${RESEARCH_NEO4J_PASSWORD:?Set RESEARCH_NEO4J_PASSWORD}
     volumes:
       - research_files:/app/data
     depends_on:
       mysql:
         condition: service_healthy
       grobid:
+        condition: service_started
+      neo4j:
         condition: service_started
   frontend:
     build:
@@ -51,6 +57,15 @@ services:
       retries: 20
   grobid:
     image: grobid/grobid:0.9.1-crf
+  neo4j:
+    image: neo4j:5.26.33-community
+    environment:
+      NEO4J_AUTH: neo4j/${RESEARCH_NEO4J_PASSWORD:?Set RESEARCH_NEO4J_PASSWORD}
+      NEO4J_server_memory_heap_max__size: 768m
+      NEO4J_server_memory_pagecache_size: 512m
+    volumes:
+      - research_graph:/data
 volumes:
   research_files:
   research_database:
+  research_graph:

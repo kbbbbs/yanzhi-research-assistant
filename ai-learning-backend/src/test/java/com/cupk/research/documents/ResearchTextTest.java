@@ -41,4 +41,14 @@ class ResearchTextTest {
         var sections=(List<Map<String,Object>>)structure.get("sections");
         assertTrue(sections.stream().anyMatch(s->"Encoder".equals(s.get("title")) && Integer.valueOf(2).equals(s.get("level"))));
     }
+    @Test void developmentGpuQueryRanksTrainedSourceAboveGenericModelAbstract() {
+        var scores=ScientificBm25.scores("Which GPUs were used during training?",List.of(
+                "Our model is a model for training sequence models. This model is useful.",
+                "We trained our models on one machine with eight NVIDIA P100 GPUs.",
+                "A reference about recurrent models and training in general."));
+        assertTrue(scores[1]>scores[0]);assertTrue(scores[1]>scores[2]);
+        assertTrue(ScientificNumbers.covered("使用8块P100 GPU","trained on eight P100 GPUs"));
+        assertTrue(ScientificNumbers.covered("使用8块P100 GPU","使用八块P100 GPU"));
+        assertFalse(ScientificNumbers.covered("8","0.8"));
+    }
 }

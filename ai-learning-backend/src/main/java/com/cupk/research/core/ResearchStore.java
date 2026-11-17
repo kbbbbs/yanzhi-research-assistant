@@ -141,6 +141,7 @@ public class ResearchStore {
             return path.getFileName().toString();
         } catch (Exception failure) {
             try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+            if (failure instanceof CancellationException cancelled) throw cancelled;
             if (failure instanceof ResponseStatusException response) throw response;
             throw new ResponseStatusException(INTERNAL_SERVER_ERROR, "文件保存失败");
         }

@@ -27,6 +27,7 @@ research:
   bootstrap-password: ${RESEARCH_BOOTSTRAP_PASSWORD:research-local-only}
   grobid-url: ${GROBID_URL:http://127.0.0.1:8070}
   chart-worker: ${RESEARCH_CHART_WORKER:../research-worker/chart_worker.py}
+  table-worker: ${RESEARCH_TABLE_WORKER:../research-worker/pdf_tables.py}
   python: ${RESEARCH_PYTHON:python}
   ocr:
     policy: ${RESEARCH_OCR_POLICY:auto}

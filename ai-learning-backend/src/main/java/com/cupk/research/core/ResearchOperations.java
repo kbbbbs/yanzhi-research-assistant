@@ -56,6 +56,10 @@ public class ResearchOperations {
     }
 
     private Map<String,Object> importPaper(ResearchTasks.TaskContext context, Map<String,Object> input) {
+        if (!ids(input).isEmpty()) {
+            if (ids(input).size() != 1) throw new ResearchInputRequired("请选择一篇已上传的论文作为本次导入的原件");
+            return summary(documents.parse(context.projectId(), ids(input).getFirst(), context));
+        }
         context.checkpoint("下载开放全文", 5);
         String url = string(input, "pdfUrl");
         if (url.isBlank()) {

@@ -53,8 +53,11 @@ function pdfBuffer() {
   return Buffer.from(pieces.join(""));
 }
 
-async function setup(page, { artifacts = [], authenticated = true } = {}) {
-  let tasks = [];
+async function setup(
+  page,
+  { artifacts = [], authenticated = true, initialTasks = [] } = {},
+) {
+  let tasks = initialTasks;
   if (authenticated)
     await page.addInitScript(() => {
       sessionStorage.setItem("research-token", "test-token");
@@ -73,6 +76,22 @@ async function setup(page, { artifacts = [], authenticated = true } = {}) {
       body = {
         token: "test-token",
         user: { id: 1, username: "teacher", role: "teacher" },
+      };
+    else if (path === "/models")
+      body = {
+        generation: {
+          model: "research-model",
+          status: "CONFIGURED_UNVERIFIED",
+        },
+        planning: { model: "research-model", status: "CONFIGURED_UNVERIFIED" },
+        embedding: {
+          model: "Qwen/Qwen3-VL-Embedding-8B",
+          status: "MODEL_NOT_CONFIGURED",
+        },
+        ocr: {
+          model: "deepseek-ai/DeepSeek-OCR",
+          status: "MODEL_NOT_CONFIGURED",
+        },
       };
     else if (path === "/projects") body = [project];
     else if (path === "/projects/p1/papers") body = [paper];
@@ -142,6 +161,12 @@ async function setup(page, { artifacts = [], authenticated = true } = {}) {
           },
         },
       ];
+    } else if (path === "/projects/p1/tasks/waiting-a/resume") {
+      const input = request.postDataJSON();
+      expect(input.confirmed).toBe(true);
+      expect(input.input.paperIds).toEqual(["paper-a"]);
+      body = { ...tasks[0], status: "QUEUED" };
+      tasks = [body];
     } else if (path === "/projects/p1/import-references") {
       const input = request.postDataJSON();
       expect(input).toEqual({
@@ -336,6 +361,47 @@ test("chart download links use authorized file refs and ignore filename-only arr
   await expect(
     page.getByRole("button", { name: "下载 1", exact: true }),
   ).toHaveCount(0);
+});
+
+test("task view exposes credential-free model configuration status", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "科研任务", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "模型配置状态", exact: true }),
+  ).toBeVisible({ timeout: 3000 });
+  await expect(
+    page.locator(".model-status-card").filter({ hasText: "OCR识别" }),
+  ).toContainText("未配置");
+  await expect(
+    page.locator(".model-status-card").filter({ hasText: "回答生成" }),
+  ).toContainText("已配置，待验证");
+});
+
+test("waiting task resumes after explicit range confirmation", async ({
+  page,
+}) => {
+  await setup(page, {
+    initialTasks: [
+      {
+        id: "waiting-a",
+        type: "run",
+        status: "WAITING_INPUT",
+        input: { topic: "Missing input follow-up", paperIds: ["paper-a"] },
+        progress: 0,
+      },
+    ],
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "科研任务", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "补充后继续", exact: true }),
+  ).toBeVisible({ timeout: 3000 });
+  await page.getByRole("button", { name: "补充后继续", exact: true }).click();
+  await page.getByRole("button", { name: "确认继续", exact: true }).click();
+  await expect(page.locator(".task-card .status-pill")).toHaveText("排队中");
 });
 
 test("small-screen library retains upload and task controls", async ({

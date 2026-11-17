@@ -26,8 +26,12 @@ def extract(source, regions=None):
                             bounds[2] * page.width, bounds[3] * page.height)
                 area = page.crop(absolute)
                 detected = area.find_tables()
-                if not detected and region.get("bbox"):
-                    detected = area.find_tables({"vertical_strategy": "text", "horizontal_strategy": "text"})
+                usable_lines = any(len(table.extract()) >= 2
+                                   and max(map(len, table.extract()), default=0) >= 2
+                                   and not table_problem(table.extract()) for table in detected)
+                if not usable_lines and region.get("bbox"):
+                    detected = area.find_tables({"vertical_strategy": "text", "horizontal_strategy": "text",
+                                                 "min_words_vertical": 2})
                 for table in detected:
                     rows = table.extract()
                     if len(rows) < 2 or max(map(len, rows), default=0) < 2:

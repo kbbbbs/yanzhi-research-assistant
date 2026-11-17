@@ -36,6 +36,7 @@ public class ResearchController {
     }
 
     @GetMapping("/health") public Map<String,Object> health() { return Map.of("status", "UP", "application", "research-assistant"); }
+    @GetMapping("/models") public Map<String,Object> capabilities(HttpServletRequest request) { auth.require(request); return model.capabilities(); }
     @PostMapping("/auth/login") public Map<String,Object> login(@RequestBody Map<String,Object> form) { return auth.login(string(form, "username"), string(form, "password")); }
     @GetMapping("/projects") public List<Map<String,Object>> projects(HttpServletRequest request) { return store.projects(auth.require(request)); }
     @PostMapping("/projects") public Map<String,Object> createProject(HttpServletRequest request, @RequestBody Map<String,Object> input) { return store.createProject(auth.require(request), string(input, "title")); }
@@ -125,6 +126,15 @@ public class ResearchController {
     @GetMapping("/projects/{project}/tasks/{id}") public Map<String,Object> task(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return store.get(project, "task", id); }
     @PostMapping("/projects/{project}/tasks/{id}/cancel") public Map<String,Object> cancel(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return tasks.cancel(project, id); }
     @PostMapping("/projects/{project}/tasks/{id}/retry") public Map<String,Object> retry(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return tasks.retry(project, id); }
+    @PostMapping("/projects/{project}/tasks/{id}/resume") public Map<String,Object> resume(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> body) {
+        owner(request, project);
+        if (!Boolean.TRUE.equals(body.get("confirmed"))) throw new IllegalArgumentException("请先确认补充后的任务范围");
+        var input = new LinkedHashMap<>(map(body, "input"));
+        var versions = new LinkedHashMap<String,Object>();
+        for (String paperId : ids(input)) versions.put(paperId, pin(store.get(project, "paper", paperId)));
+        input.put("sourceVersions", versions);
+        return tasks.resume(project, id, input);
+    }
     @GetMapping("/projects/{project}/tasks/{id}/events") public SseEmitter events(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
         int owner = owner(request, project); store.get(project, "task", id);
         var emitter = new SseEmitter(600000L);

@@ -42,4 +42,18 @@ class GrobidAdapterTest {
         assertEquals("b0",finalMarkers.getFirst().get("targetReferenceId"));
         assertEquals(2,((List<Map<String,Object>>)unified.get("sections")).get(1).get("level"));
     }
+    @Test void citationInSecondParagraphRegionMapsToSourceBlock() throws Exception {
+        String xml="<TEI><text><body><p coords='1,20,100,200,10;1,20,120,200,10'>A paragraph extends across lines <ref type='bibr' target='#b0' coords='1,120,120,12,10'>[1]</ref>.</p></body><back><listBibl><biblStruct xml:id='b0' coords='2,20,30,200,12'><title>A reference</title></biblStruct></listBibl></back></text></TEI>";
+        var parsed=new GrobidAdapter("").parseTei(xml);
+        var unified=GrobidStructureMerger.merge("p",1,Map.of("blocks",List.of(),"sections",List.of()),List.of(Map.of("page",1,"width",500,"height",700),Map.of("page",2,"width",500,"height",700)),parsed);
+        var markers=(List<Map<String,Object>>)unified.get("citationMarkers");
+        assertNotNull(markers.getFirst().get("blockId"));
+        assertEquals(2,((List<?>)((List<Map<String,Object>>)unified.get("blocks")).getFirst().get("regions")).size());
+    }
+    @Test void citationExcludedFromParagraphGlyphRegionsStillUsesItsSourceParagraph() throws Exception {
+        String xml="<TEI><text><body><p coords='1,20,100,90,10;1,140,100,80,10'>A source paragraph <ref type='bibr' target='#b0' coords='1,120,100,12,10'>[1]</ref> after citation.</p></body></text></TEI>";
+        var parsed=new GrobidAdapter("").parseTei(xml);
+        var unified=GrobidStructureMerger.merge("p",1,Map.of("blocks",List.of(),"sections",List.of()),List.of(Map.of("page",1,"width",500,"height",700)),parsed);
+        assertNotNull(((List<Map<String,Object>>)unified.get("citationMarkers")).getFirst().get("blockId"));
+    }
 }

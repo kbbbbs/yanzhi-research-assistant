@@ -104,6 +104,16 @@ public class ResearchTasks {
         return store.put(project, "task", id, task);
     }
 
+    public synchronized Map<String,Object> resume(String project, String id, Map<String,Object> input) {
+        if (active.contains(id)) throw new IllegalArgumentException("上次执行正在停止，请稍后继续");
+        var task = store.get(project, "task", id);
+        if (!"WAITING_INPUT".equals(task.get("status"))) throw new IllegalArgumentException("该任务当前未等待补充输入");
+        if (task.containsKey("outputs")) task.put("previousOutputs", task.get("outputs"));
+        task.remove("outputs"); task.remove("plan"); task.remove("error"); task.remove("result");
+        task.put("input", new LinkedHashMap<>(input)); task.put("status", "QUEUED"); task.put("step", "已确认新范围，等待继续");
+        return store.put(project, "task", id, task);
+    }
+
     @PreDestroy public void close() { worker.shutdownNow(); }
 
     public final class TaskContext {

@@ -56,16 +56,25 @@ final class GrobidStructureMerger {
     private static void locate(Map<String,Object> target,Map<String,Object> source,List<Map<String,Object>> pages,List<Map<String,Object>> fallback) {
         String coords=Objects.toString(source.get("coords"),"");
         try {
-            String[] parts=coords.split(";")[0].split(",");
-            if(parts.length>=5) {
+            var regions=new ArrayList<Map<String,Object>>();
+            for(String region:coords.split(";")) {
+                String[] parts=region.split(",");if(parts.length<5)continue;
                 int page=Integer.parseInt(parts[0]);var dimensions=pages.stream().filter(p->Integer.valueOf(page).equals(p.get("page"))).findFirst().orElse(Map.of());
                 double width=((Number)dimensions.getOrDefault("width",0)).doubleValue(),height=((Number)dimensions.getOrDefault("height",0)).doubleValue();
-                target.put("page",page);
-                if(width>0&&height>0) {
-                    double x=Double.parseDouble(parts[1]),y=Double.parseDouble(parts[2]),w=Double.parseDouble(parts[3]),h=Double.parseDouble(parts[4]);
-                    target.put("bbox",List.of(clamp(x/width),clamp(y/height),clamp((x+w)/width),clamp((y+h)/height)));
+                target.putIfAbsent("page",page);
+                if(width<=0||height<=0)continue;
+                double x=Double.parseDouble(parts[1]),y=Double.parseDouble(parts[2]),w=Double.parseDouble(parts[3]),h=Double.parseDouble(parts[4]);
+                regions.add(Map.of("page",page,"bbox",List.of(clamp(x/width),clamp(y/height),clamp((x+w)/width),clamp((y+h)/height))));
+            }
+            if(!regions.isEmpty()) {
+                target.put("regions",regions);
+                double x0=1,y0=1,x1=0,y1=0;
+                for(var region:regions) {
+                    if(!Objects.equals(region.get("page"),target.get("page")))continue;
+                    @SuppressWarnings("unchecked") var box=(List<Double>)region.get("bbox");
+                    x0=Math.min(x0,box.get(0));y0=Math.min(y0,box.get(1));x1=Math.max(x1,box.get(2));y1=Math.max(y1,box.get(3));
                 }
-                return;
+                target.put("bbox",List.of(x0,y0,x1,y1));return;
             }
         } catch(NumberFormatException ignored) { }
         String normalized=ScholarlyStructureParser.normalized(Objects.toString(source.getOrDefault("text",source.getOrDefault("raw","")),""));
@@ -81,9 +90,20 @@ final class GrobidStructureMerger {
         if(!(marker.get("bbox") instanceof List<?>))return null;
         var point=(List<Number>)marker.get("bbox");double x=(point.get(0).doubleValue()+point.get(2).doubleValue())/2,y=(point.get(1).doubleValue()+point.get(3).doubleValue())/2;
         for(var block:blocks) {
-            if(!Objects.equals(marker.get("page"),block.get("page")) || !(block.get("bbox") instanceof List<?>) || "reference".equals(block.get("type")))continue;
-            var box=(List<Number>)block.get("bbox");
-            if(x>=box.get(0).doubleValue()&&x<=box.get(2).doubleValue()&&y>=box.get(1).doubleValue()&&y<=box.get(3).doubleValue())return block;
+            if("reference".equals(block.get("type")))continue;
+            var regions=(List<Map<String,Object>>)block.getOrDefault("regions",List.of(Map.of("page",block.get("page"),"bbox",block.getOrDefault("bbox",List.of()))));
+            double x0=1,y0=1,x1=0,y1=0;boolean foundPage=false;
+            for(var region:regions) {
+                if(!Objects.equals(marker.get("page"),region.get("page")))continue;
+                var box=(List<Number>)region.get("bbox");if(box.size()!=4)continue;
+                if(x>=box.get(0).doubleValue()&&x<=box.get(2).doubleValue()&&y>=box.get(1).doubleValue()&&y<=box.get(3).doubleValue())return block;
+                foundPage=true;x0=Math.min(x0,box.get(0).doubleValue());y0=Math.min(y0,box.get(1).doubleValue());x1=Math.max(x1,box.get(2).doubleValue());y1=Math.max(y1,box.get(3).doubleValue());
+            }
+            // GROBID paragraph boxes can explicitly omit inline citation glyphs. Use the same-page
+            // paragraph envelope only when its source text also contains this exact citation marker.
+            String label=Objects.toString(marker.get("text"),"");
+            if(foundPage && !label.isBlank() && Objects.toString(block.get("text"),"").contains(label)
+                    && x>=x0 && x<=x1 && y>=y0 && y<=y1)return block;
         }
         return null;
     }
