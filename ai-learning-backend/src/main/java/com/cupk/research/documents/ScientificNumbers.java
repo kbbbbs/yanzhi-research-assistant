@@ -18,6 +18,10 @@ final class ScientificNumbers {
     private ScientificNumbers() { }
 
     static boolean covered(String claim,String quote) {return unsupported(claim,quote).isEmpty();}
+    static String integerLiteral(String source) {
+        String normalized=normalizeNumbers(source.replaceAll("\\s+",""));
+        return normalized.matches("\\d+")?new java.math.BigInteger(normalized).toString():"";
+    }
     static Set<String> unsupported(String claim,String quote) {
         var unsupported=new TreeSet<>(values(claim));
         unsupported.removeAll(values(quote));

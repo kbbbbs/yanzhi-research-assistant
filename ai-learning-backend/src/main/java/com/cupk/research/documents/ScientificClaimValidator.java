@@ -11,6 +11,8 @@ final class ScientificClaimValidator {
     private static final Pattern PAGE = Pattern.compile("第\\s*(\\d+)\\s*页|\\bpage\\s+(\\d+)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern ARXIV = Pattern.compile("(?i)(?:arxiv\\s*:?\\s*)?\\d{4}\\.\\d{4,5}v\\d+");
     private static final Pattern SHORT_VERSION = Pattern.compile("(?i)(?<![a-z0-9])v\\d+(?![a-z0-9])");
+    private static final String ORDINAL = "[0-9零〇一二两三四五六七八九十百千万]+";
+    private static final Pattern ORDINAL_VERSION = Pattern.compile("第\\s*(" + ORDINAL + ")\\s*(?:个\\s*)?(?:版本|版)|版本\\s*(" + ORDINAL + ")");
 
     record Accepted(String text, int citation, String quote, String paperId) {
         String render() { return text + " [" + citation + "]\n> " + quote.replace("\n", "\n> "); }
@@ -122,7 +124,16 @@ final class ScientificClaimValidator {
             }
         }
         shortVersion.appendTail(scientific);
-        return scientific.toString();
+        var ordinal = ORDINAL_VERSION.matcher(scientific);
+        var withoutVersions = new StringBuilder();
+        while (ordinal.find()) {
+            String value = ordinal.group(1) == null ? ordinal.group(2) : ordinal.group(1);
+            String number = ScientificNumbers.integerLiteral(value);
+            if (number.isEmpty() || !versionMatches("v" + number, known)) return null;
+            ordinal.appendReplacement(withoutVersions, "");
+        }
+        ordinal.appendTail(withoutVersions);
+        return withoutVersions.toString();
     }
 
     private static String normalizeVersion(String version) { return version.strip().toLowerCase(Locale.ROOT).replaceFirst("^arxiv\\s*:?\\s*", ""); }

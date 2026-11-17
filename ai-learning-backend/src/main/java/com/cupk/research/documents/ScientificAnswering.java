@@ -14,7 +14,8 @@ import java.util.function.LongSupplier;
 final class ScientificAnswering {
     private static final int MAX_GENERATIONS = 2;
     private static final String INSTRUCTION = "只根据提供的证据回答。逐篇回答本轮要求的文献，每条陈述只支持一篇文献，引用编号沿用资料原编号。"
-            + "text写科学事实，版本和页码由系统按可信引用元数据展示。返回严格JSON对象"
+            + "text只回答本次问题明确要求的字段。问题要求只回答作者时，不展开年份、题名、会议或其它背景。"
+            + "版本和页码由系统按可信引用元数据展示。quote复制足以支持陈述的完整原句，可以包含必要上下文。返回严格JSON对象"
             + "{\"claims\":[{\"text\":\"中文事实\",\"citation\":1,\"quote\":\"支持该陈述的完整原句\"}],\"missing\":[\"缺失信息\"]}。"
             + "quote复制对应证据原文并保留原有换行。科学数值、单位和指标必须有该引句支持。证据不足则claims为空，不用常识补充。";
 
@@ -126,8 +127,15 @@ final class ScientificAnswering {
         var content = new StringBuilder("问题：").append(question).append("\n本轮仅回答以下文献：").append(targets).append('\n');
         if (attempt > 1) {
             content.append("这是唯一一次补答。保留此前已核验的文献回答，只补本轮文献。上轮判定如下：\n");
-            for (var check : checks) if (!"ACCEPTED".equals(check.get("code")))
+            for (var check : checks) {
+                if ("ACCEPTED".equals(check.get("code"))) continue;
+                if (check.containsKey("paperId") && !targets.contains(check.get("paperId"))) continue;
                 content.append(check.get("code")).append(' ').append(check.get("message")).append('\n');
+                if (check.containsKey("text")) content.append("被拒陈述：").append(check.get("text")).append('\n');
+                if (check.containsKey("unsupportedNumbers")) content.append("引句未支持的数字：").append(check.get("unsupportedNumbers")).append('\n');
+                if (check.containsKey("unsupportedRoles")) content.append("引句未支持的指标或单位：").append(check.get("unsupportedRoles")).append('\n');
+            }
+            content.append("上述判定与被拒陈述用于修正，不能作为事实证据。删去问题未要求的背景信息，或复制能支持保留事实的完整原句。\n");
         }
         for (var source : sources) if (targets.contains(source.get("paperId").toString())) {
             content.append("\n[").append(source.get("label")).append("] paperId=").append(source.get("paperId"))
