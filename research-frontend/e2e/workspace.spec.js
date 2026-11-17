@@ -484,3 +484,87 @@ test("small-screen library retains upload and task controls", async ({
     fullPage: true,
   });
 });
+
+test("dense citation graph keeps labels apart and exposes complete titles without changing data", async ({
+  page,
+}) => {
+  const title =
+    "Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer";
+  const nodes = Array.from({ length: 20 }, (_, index) => ({
+    id: `citation-${index}`,
+    label: `${title} ${index + 1}`,
+    rank: (index + 1) / 197,
+  }));
+  const edges = Array.from({ length: 61 }, (_, index) => ({
+    source: nodes[index % 20].id,
+    target: nodes[(index + 1) % 20].id,
+  }));
+  await setup(page, {
+    artifacts: [
+      {
+        id: "dense-graph",
+        type: "GRAPH",
+        title: "Dense citation fixture",
+        data: { nodes, edges },
+      },
+    ],
+  });
+  await page.goto("/");
+  await page
+    .locator(".main-nav button")
+    .filter({ hasText: "引用与前沿" })
+    .click();
+  await page
+    .getByRole("button", { name: "Dense citation fixture", exact: true })
+    .click();
+  await expect(page.locator(".citation-graph canvas").first()).toBeVisible();
+  const geometry = await page.locator(".citation-graph").evaluate((element) => {
+    const graph = element._cyreg.cy;
+    return {
+      nodes: graph
+        .nodes()
+        .map((node) => ({
+          data: node.data(),
+          box: node.renderedBoundingBox({ includeLabels: true }),
+        })),
+      edges: graph
+        .edges()
+        .map((edge) => [edge.data("source"), edge.data("target")]),
+    };
+  });
+  expect(geometry.nodes).toHaveLength(20);
+  expect(geometry.edges).toEqual(
+    edges.map((edge) => [edge.source, edge.target]),
+  );
+  for (const [index, node] of geometry.nodes.entries()) {
+    for (const other of geometry.nodes.slice(index + 1)) {
+      const a = node.box,
+        b = other.box;
+      expect(
+        a.x2 <= b.x1 || b.x2 <= a.x1 || a.y2 <= b.y1 || b.y2 <= a.y1,
+      ).toBeTruthy();
+    }
+    expect(node.data.fullTitle).toBe(nodes[index].label);
+    expect(node.data.rank).toBe(nodes[index].rank);
+    expect(node.data.displayLabel.split("\n").length).toBeLessThanOrEqual(3);
+  }
+  const position = await page
+    .locator(".citation-graph")
+    .evaluate((element) => element._cyreg.cy.nodes()[0].renderedPosition());
+  const canvas = await page.locator(".citation-graph").boundingBox();
+  await page.mouse.move(canvas.x + position.x, canvas.y + position.y);
+  await expect(page.locator(".graph-tooltip")).toHaveText(nodes[0].label);
+  await page.mouse.click(canvas.x + position.x, canvas.y + position.y);
+  await expect(page.locator(".graph-node-title")).toHaveText(nodes[0].label);
+  await expect(page.locator(".graph-details")).toContainText("PageRank 0.0051");
+  const focus = await page
+    .locator(".citation-graph")
+    .evaluate((element) => element._cyreg.cy.elements(".graph-muted").length);
+  expect(focus).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "显示全部关系", exact: true }).click();
+  await expect(page.locator(".graph-node-title")).toHaveCount(0);
+  await page.screenshot({
+    path: "test-results/citation-graph-dense.png",
+    fullPage: true,
+  });
+});

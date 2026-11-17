@@ -18,19 +18,61 @@
         }}</el-button>
       </div>
     </div>
-    <div
-      v-if="graphData"
-      ref="graphElement"
-      class="citation-graph"
-      aria-label="论文引用网络"
-    />
-    <div v-if="graphData" class="graph-details">
-      <span v-if="selectedNode"
-        >{{ selectedNode.label }} · PageRank
-        {{ Number(selectedNode.rank || 0).toFixed(4) }}</span
-      ><span v-else class="muted">点击论文节点查看排名和来源</span
-      ><el-button size="small" @click="fitGraph">适应画布</el-button>
-    </div>
+    <template v-if="graphData">
+      <div class="graph-toolbar">
+        <span
+          >{{ graphData.nodes?.length || 0 }} 篇论文 ·
+          {{ graphData.edges?.length || 0 }} 条引用</span
+        >
+        <div class="inline-actions">
+          <el-button
+            size="small"
+            aria-label="放大引用图"
+            @click="zoomGraph(1.25)"
+            >放大</el-button
+          >
+          <el-button
+            size="small"
+            aria-label="缩小引用图"
+            @click="zoomGraph(0.8)"
+            >缩小</el-button
+          >
+          <el-button size="small" @click="fitGraph">适应画布</el-button>
+          <el-button
+            v-if="selectedNode"
+            size="small"
+            @click="clearGraphSelection"
+            >显示全部关系</el-button
+          >
+        </div>
+      </div>
+      <div class="graph-stage">
+        <div
+          ref="graphElement"
+          class="citation-graph"
+          aria-label="论文引用网络"
+        />
+        <div
+          v-if="hoveredNode"
+          role="tooltip"
+          class="graph-tooltip"
+          :style="{ left: `${hoveredNode.x}px`, top: `${hoveredNode.y}px` }"
+        >
+          {{ hoveredNode.title }}
+        </div>
+      </div>
+      <div class="graph-details">
+        <div v-if="selectedNode">
+          <strong class="graph-node-title">{{ selectedNode.fullTitle }}</strong>
+          <span class="muted"
+            >PageRank {{ Number(selectedNode.rank || 0).toFixed(4) }}</span
+          >
+        </div>
+        <span v-else class="muted"
+          >悬停查看完整题名，点击节点聚焦相邻引用。可拖动画布和缩放。</span
+        >
+      </div>
+    </template>
     <div v-if="figureUrl" class="figure-preview">
       <img :src="figureUrl" alt="根据上传CSV生成的科研图表" />
     </div>
@@ -117,6 +159,11 @@ import cytoscape from "cytoscape";
 import { authorizedBlob, download, downloadText, request } from "./api.js";
 import { conflictMessage, localKey, restoreDraft } from "./state.js";
 import { renderMarkdown } from "./markdown.js";
+import {
+  citationElements,
+  citationLayout,
+  citationStyles,
+} from "./citationGraph.js";
 
 const props = defineProps({
   artifact: { type: Object, required: true },
@@ -130,6 +177,7 @@ const editing = ref(false),
   saving = ref(false),
   graphElement = ref(null),
   selectedNode = ref(null),
+  hoveredNode = ref(null),
   figureUrl = ref(""),
   mermaidSvg = ref(""),
   mermaidError = ref("");
@@ -251,72 +299,65 @@ async function saveDraft() {
 }
 function fitGraph() {
   graph?.fit(undefined, 40);
+  if (graph?.zoom() > 1.2) graph.zoom(1.2).center();
+}
+function zoomGraph(factor) {
+  if (!graph) return;
+  graph.zoom({
+    level: Math.min(
+      graph.maxZoom(),
+      Math.max(graph.minZoom(), graph.zoom() * factor),
+    ),
+    renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 },
+  });
+}
+function clearGraphSelection() {
+  selectedNode.value = null;
+  graph?.elements().removeClass("graph-muted graph-connected").unselect();
 }
 async function renderGraph() {
   await nextTick();
   graph?.destroy();
   graph = null;
+  selectedNode.value = null;
+  hoveredNode.value = null;
   if (!graphData.value || !graphElement.value) return;
-  const nodes = graphData.value.nodes || [],
-    edges = graphData.value.edges || [];
   graph = cytoscape({
     container: graphElement.value,
-    elements: [
-      ...nodes.map((node) => ({
-        data: {
-          ...node,
-          id: String(node.id),
-          label: node.label || node.title || node.id,
-        },
-      })),
-      ...edges.map((edge, index) => ({
-        data: {
-          ...edge,
-          id: `edge-${index}`,
-          source: String(edge.source),
-          target: String(edge.target),
-        },
-      })),
-    ],
-    style: [
-      {
-        selector: "node",
-        style: {
-          label: "data(label)",
-          "text-wrap": "wrap",
-          "text-max-width": 140,
-          "font-size": 10,
-          "background-color": "#0c7369",
-          color: "#1c3330",
-          width: 28,
-          height: 28,
-          "text-valign": "bottom",
-          "text-margin-y": 8,
-        },
-      },
-      {
-        selector: "edge",
-        style: {
-          width: 1.4,
-          "line-color": "#b0c8c4",
-          "target-arrow-color": "#7aaca3",
-          "target-arrow-shape": "triangle",
-          "curve-style": "bezier",
-        },
-      },
-      {
-        selector: ":selected",
-        style: {
-          "background-color": "#c37b35",
-          "line-color": "#c37b35",
-          "target-arrow-color": "#c37b35",
-        },
-      },
-    ],
-    layout: { name: "cose", animate: false, nodeRepulsion: 8000, padding: 40 },
+    elements: citationElements(graphData.value),
+    style: citationStyles(),
+    layout: citationLayout(
+      graphData.value.nodes?.length || 0,
+      graphElement.value.clientWidth,
+      graphElement.value.clientHeight,
+    ),
+    minZoom: 0.25,
+    maxZoom: 3,
   });
+  fitGraph();
   graph.on("tap", "node", (event) => {
     selectedNode.value = event.target.data();
+    const neighborhood = event.target.closedNeighborhood();
+    graph.elements().removeClass("graph-muted graph-connected");
+    graph.elements().difference(neighborhood).addClass("graph-muted");
+    neighborhood.edges().addClass("graph-connected");
+  });
+  graph.on("tap", (event) => {
+    if (event.target === graph) clearGraphSelection();
+  });
+  graph.on("mouseover", "node", (event) => {
+    const position = event.target.renderedPosition();
+    hoveredNode.value = {
+      title: event.target.data("fullTitle"),
+      x: Math.max(8, Math.min(position.x + 16, graph.width() - 320)),
+      y: Math.max(8, position.y - 70),
+    };
+  });
+  graph.on("mouseout", "node", () => {
+    hoveredNode.value = null;
+  });
+  graph.on("pan zoom", () => {
+    hoveredNode.value = null;
   });
   graph.on("tap", "edge", (event) => {
     const source = event.target.data("evidence");

@@ -819,10 +819,41 @@ pre {
   margin-top: 7px;
 }
 .citation-graph {
-  height: 440px;
+  height: 620px;
   border: 1px solid #e4ebe0;
   border-radius: 7px;
   background: #fcfdf9;
+}
+.graph-stage {
+  position: relative;
+}
+.graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.graph-tooltip {
+  position: absolute;
+  z-index: 3;
+  max-width: min(300px, calc(100% - 24px));
+  padding: 10px 12px;
+  color: #fff;
+  background: #213d38;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  pointer-events: none;
+  box-shadow: 0 4px 14px #142c3020;
+}
+.graph-node-title {
+  display: block;
+  margin-bottom: 6px;
+  line-height: 1.5;
 }
 .graph-details {
   display: flex;
