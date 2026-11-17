@@ -22,12 +22,11 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.concurrent.CancellationException;
-import java.util.regex.Pattern;
 
 /** Scientific documents use project-private originals and immutable source anchors. */
 @Service
 public class ResearchDocuments {
-    public static final String PARSER_VERSION="source-lines-v4-ocr-markdown";
+    public static final String PARSER_VERSION="source-layout-v5-bibliography";
     public static final long MAX_BYTES=200L*1024*1024;
     public static final int MAX_PAGES=1000;
     private static final int MAX_PAGE_TEXT=200_000;
