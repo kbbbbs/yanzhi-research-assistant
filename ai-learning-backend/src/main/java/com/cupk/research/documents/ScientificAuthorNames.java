@@ -6,8 +6,7 @@ import java.util.regex.Pattern;
 
 /** Shared author-year source rules. All names and offsets are literal substrings of the input. */
 final class ScientificAuthorNames {
-    // Keep the same author and year syntax as ScholarlyReferences metadata extraction.
-    private static final Pattern YEAR = Pattern.compile("\\(((?:1[6-9]|20)\\d{2}[a-z]?)\\)");
+    static final Pattern YEAR = Pattern.compile("\\(((?:1[6-9]|20)\\d{2}[a-z]?)\\)");
     private static final Pattern AUTHOR_NAME = Pattern.compile("[\\p{Lu}][\\p{L}’'\\- ]{0,70},\\s*(?:\\p{Lu}\\.\\s*)+");
 
     record NameSpan(String text, int start, int end) { }

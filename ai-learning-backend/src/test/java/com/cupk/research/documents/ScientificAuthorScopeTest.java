@@ -69,6 +69,14 @@ class ScientificAuthorScopeTest {
         assertTrue(checks(result).stream().allMatch(check -> "AUTHOR_NAMES_UNAVAILABLE".equals(check.get("code"))));
     }
 
+    @Test void ordinaryTitlePageAuthorsKeepTheirExistingAnswerPath() throws Exception {
+        String quote = "Authors: Alice Smith and Bob Jones (2024)";
+        String text = "作者为Alice Smith和Bob Jones。";
+        var result = answer("这篇论文的作者是谁？只回答作者姓名并给出处。", text, quote);
+        assertEquals("ANSWERED", result.get("status"));
+        assertEquals(text, checks(result).getFirst().get("text"));
+    }
+
     private Map<String,Object> answer(String question, String text, String quote) throws Exception {
         var model = mock(ResearchModel.class);
         String response = json.writeValueAsString(Map.of("claims", List.of(Map.of("text", text, "citation", 1, "quote", quote))));

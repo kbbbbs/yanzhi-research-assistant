@@ -16,6 +16,7 @@ final class ScientificAnswering {
     private static final int MAX_GENERATIONS = 2;
     private static final Pattern AUTHOR_ONLY = Pattern.compile("(?s)(?:只|仅)(?:回答|列出|提供|输出|确认).{0,40}作者(?:信息|姓名|名单)?(?:并给出?出处|并引用原文|并给出?证据|及出处)?[。？！?!.\\s]*$");
     private static final Pattern AUTHOR_ROLE = Pattern.compile("(?i)第一作者|首位作者|通讯作者|通信作者|机构|单位|邮箱|电子邮件|\\bfirst\\s+author\\b|\\bcorresponding\\s+author\\b|affiliation|e-?mail");
+    private static final Pattern BIBLIOGRAPHIC = Pattern.compile("(?i)参考文献|书目|文献条目|合著|\\breferences?\\b|bibliograph");
     private static final String INSTRUCTION = "只根据提供的证据回答。逐篇回答本轮要求的文献，每条陈述只支持一篇文献，引用编号沿用资料原编号。"
             + "text只回答本次问题明确要求的字段。问题要求只回答作者时，不展开年份、题名、会议或其它背景。"
             + "版本和页码由系统按可信引用元数据展示。quote复制足以支持陈述的完整原句，可以包含必要上下文。返回严格JSON对象"
@@ -92,7 +93,9 @@ final class ScientificAnswering {
                 var acceptedChecks = validated.checks().stream().filter(check -> "ACCEPTED".equals(check.get("code"))).toList();
                 for (int index = 0; index < validated.accepted().size(); index++) {
                     var claim = validated.accepted().get(index);
-                    if (AUTHOR_ONLY.matcher(question).find() && !AUTHOR_ROLE.matcher(question).find()) {
+                    if (AUTHOR_ONLY.matcher(question).find() && !AUTHOR_ROLE.matcher(question).find()
+                            && (BIBLIOGRAPHIC.matcher(question + "\n" + claim.quote()).find()
+                                || !ScientificAuthorNames.fromReference(claim.quote()).isEmpty())) {
                         var check = acceptedChecks.get(index);
                         check.put("modelText", claim.text());
                         var spans = ScientificAuthorNames.spansFromReference(claim.quote());

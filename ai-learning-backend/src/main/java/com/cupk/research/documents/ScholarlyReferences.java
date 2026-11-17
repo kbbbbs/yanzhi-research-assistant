@@ -6,9 +6,8 @@ import java.util.regex.Pattern;
 /** Source-preserving reference assembly, including unnumbered author-year entries. */
 final class ScholarlyReferences {
     private static final Pattern NUMBERED=Pattern.compile("^\\[(\\d+)]\\s*(.+)$");
-    private static final Pattern YEAR=Pattern.compile("\\(((?:1[6-9]|20)\\d{2}[a-z]?)\\)");
+    private static final Pattern YEAR=ScientificAuthorNames.YEAR;
     private static final Pattern AUTHOR=Pattern.compile("^[\\p{Lu}][\\p{L}’'\\- ]{0,70},\\s*\\p{Lu}\\..*");
-    private static final Pattern AUTHOR_NAME=Pattern.compile("[\\p{Lu}][\\p{L}’'\\- ]{0,70},\\s*(?:\\p{Lu}\\.\\s*)+");
     private final List<Map<String,Object>> references=new ArrayList<>();
     private Map<String,Object> pending;
     private boolean active;
@@ -72,8 +71,7 @@ final class ScholarlyReferences {
         var year=YEAR.matcher(raw);
         if("AUTHOR_YEAR".equals(reference.get("style")) && year.find()) {
             reference.put("year",year.group(1));String authors=raw.substring(0,year.start()).strip();
-            reference.put("authorText",authors);var names=new ArrayList<String>();var name=AUTHOR_NAME.matcher(authors);
-            while(name.find())names.add(name.group().strip());
+            reference.put("authorText",authors);var names=new ArrayList<>(ScientificAuthorNames.fromReference(raw));
             reference.put("authors",names);reference.put("label",authors.split(",",2)[0]+" "+year.group(1));
             reference.put("metadataStatus","SOURCE_AUTHOR_YEAR_RULES_REVIEW");
             titleCandidate(reference,raw,year.end());
