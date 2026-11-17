@@ -53,6 +53,14 @@ class ResearchHttpTest {
                 .andExpect(jsonPath("$.ocrRaw").value("## References\n[1] Actual reference"));
         http.perform(get(route.replace("/pages/1", "/pages/0")).header("Authorization", "Bearer " + teacher))
                 .andExpect(status().isBadRequest());
+        http.perform(post(route + "/ocr-region").contentType("application/json").content("{\"bbox\":[0,0,999,999]}"))
+                .andExpect(status().isUnauthorized());
+        http.perform(post(route + "/ocr-region").header("Authorization", "Bearer " + admin)
+                        .contentType("application/json").content("{\"bbox\":[0,0,999,999]}"))
+                .andExpect(status().isNotFound());
+        http.perform(post(route + "/ocr-region").header("Authorization", "Bearer " + teacher)
+                        .contentType("application/json").content("{\"bbox\":[900,800,100,900]}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test void independentLoginAndEveryProjectResourceAreOwnerScoped() throws Exception {

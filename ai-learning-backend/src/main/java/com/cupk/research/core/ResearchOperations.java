@@ -1,6 +1,7 @@
 package com.cupk.research.core;
 
 import com.cupk.research.documents.ResearchDocuments;
+import com.cupk.research.documents.ResearchPageOcrRepair;
 import com.cupk.research.analysis.ResearchAnalysis;
 import com.cupk.research.analysis.CitationRelevance;
 import jakarta.annotation.PostConstruct;
@@ -19,15 +20,19 @@ public class ResearchOperations {
     private final ResearchDiscovery discovery;
     private final ResearchAuth auth;
     private final ResearchPlanner planner;
+    private final ResearchPageOcrRepair pageRepair;
 
-    public ResearchOperations(ResearchStore store, ResearchTasks tasks, ResearchDocuments documents, ResearchAnalysis analysis, ResearchDiscovery discovery, ResearchAuth auth, ResearchPlanner planner) {
+    public ResearchOperations(ResearchStore store, ResearchTasks tasks, ResearchDocuments documents, ResearchAnalysis analysis, ResearchDiscovery discovery, ResearchAuth auth, ResearchPlanner planner, ResearchPageOcrRepair pageRepair) {
         this.store = store; this.tasks = tasks; this.documents = documents; this.analysis = analysis; this.discovery = discovery; this.auth = auth; this.planner = planner;
+        this.pageRepair = pageRepair;
     }
 
     @PostConstruct void register() {
         tasks.register("parse", (ctx, input) -> { ctx.checkpoint("逐页解析论文", 10); return summary(documents.parse(ctx.projectId(), string(input, "paperId"), ctx)); });
         tasks.register("translate", (ctx, input) -> documents.translate(ctx.projectId(), string(input, "paperId"), string(input, "targetLanguage"), ctx));
-        tasks.register("ask", (ctx, input) -> documents.ask(ctx.projectId(), ids(input), string(input, "question")));
+        tasks.register("ask", (ctx, input) -> documents.ask(ctx.projectId(), ids(input), string(input, "question"), ctx));
+        tasks.register("ocr_region", (ctx, input) -> pageRepair.repair(ctx.projectId(), string(input, "paperId"),
+                ((Number) input.get("page")).intValue(), ResearchPageOcrRepair.bounds(input.get("bbox")), ctx));
         tasks.register("graph", (ctx, input) -> analysis.graph(ctx.projectId(), ids(input)));
         tasks.register("review", (ctx, input) -> analysis.review(ctx.projectId(), ids(input), string(input, "topic")));
         tasks.register("future", (ctx, input) -> analysis.futureWork(ctx.projectId(), ids(input), string(input, "topic")));
@@ -148,7 +153,7 @@ public class ResearchOperations {
                         tasks.update(project, context.taskId(), Map.of("resolvedSourceVersions", resolved));
                         yield Map.of("papers", parsed, "status", parsed.stream().anyMatch(p -> Set.of("PARTIAL", "FAILED").contains(p.get("status"))) ? "PARTIAL" : "SUCCEEDED");
                     }
-                    case "compare" -> documents.ask(project, selected, string(input, "topic"));
+                    case "compare" -> documents.ask(project, selected, string(input, "topic"), context);
                     case "graph" -> analysis.graph(project, selected);
                     case "review" -> analysis.review(project, selected, string(input, "topic"));
                     case "future" -> analysis.futureWork(project, selected, string(input, "topic"));

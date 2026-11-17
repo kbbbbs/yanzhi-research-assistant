@@ -44,7 +44,7 @@ class ResearchResumeTest {
         var analysis = mock(ResearchAnalysis.class);
         try {
             String project = store.createProject(1, "Imported versions").get("id").toString();
-            var operations = new ResearchOperations(store, tasks, documents, analysis, mock(ResearchDiscovery.class), auth, mock(ResearchPlanner.class));
+            var operations = new ResearchOperations(store, tasks, documents, analysis, mock(ResearchDiscovery.class), auth, mock(ResearchPlanner.class), mock(com.cupk.research.documents.ResearchPageOcrRepair.class));
             operations.register();
             var paper = store.put(project, "paper", null, Map.of("sha256", "source", "parseRevision", 1));
             String paperId = paper.get("id").toString();

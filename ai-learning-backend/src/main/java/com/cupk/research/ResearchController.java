@@ -2,6 +2,7 @@ package com.cupk.research;
 
 import com.cupk.research.core.*;
 import com.cupk.research.documents.ResearchDocuments;
+import com.cupk.research.documents.ResearchPageOcrRepair;
 import com.cupk.research.analysis.CitationRelevance;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.FileSystemResource;
@@ -81,6 +82,14 @@ public class ResearchController {
     @GetMapping("/projects/{project}/papers/{id}/pages/{page}") public ResponseEntity<Map<String,Object>> page(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @PathVariable int page) {
         owner(request, project);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(documents.page(project, id, page));
+    }
+    @PostMapping("/projects/{project}/papers/{id}/pages/{page}/ocr-region") public Map<String,Object> repairOcrRegion(
+            HttpServletRequest request, @PathVariable String project, @PathVariable String id,
+            @PathVariable int page, @RequestBody Map<String,Object> input) {
+        int owner = owner(request, project);
+        documents.page(project, id, page);
+        var bbox = ResearchPageOcrRepair.bounds(input.get("bbox"));
+        return tasks.submit(project, owner, "ocr_region", Map.of("paperId", id, "page", page, "bbox", bbox));
     }
     @PostMapping("/projects/{project}/papers/{id}/parse") public Map<String,Object> parse(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { int owner = owner(request, project); store.get(project, "paper", id); return tasks.submit(project, owner, "parse", Map.of("paperId", id)); }
     @PostMapping("/projects/{project}/papers/{id}/duplicate") public Map<String,Object> duplicate(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) { owner(request, project); return documents.resolveDuplicate(project, id, string(input, "decision")); }
