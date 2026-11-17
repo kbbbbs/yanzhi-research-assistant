@@ -104,6 +104,14 @@ class ScientificClaimValidatorTest {
         assertEquals("NUMBER_UNSUPPORTED", result.checks().getFirst().get("code"));
     }
 
+    @Test void explicitOneToOneRelationshipsDoNotBecomeTheIntegerEleven() {
+        assertTrue(ScientificNumbers.covered("正反映射一一对应", "a one-to-one correspondence"));
+        assertTrue(ScientificNumbers.covered("建立一一映射", "a one-to-one mapping"));
+        assertTrue(ScientificNumbers.covered("2026年", "二〇二六年"));
+        assertFalse(ScientificNumbers.covered("2016年", "二〇二六年"));
+        assertFalse(ScientificNumbers.covered("11", "a one-to-one correspondence"));
+    }
+
     private ScientificClaimValidator.Result validate(String text, String quote) throws Exception {
         String response = json.writeValueAsString(Map.of("claims", List.of(Map.of("text", text, "quote", quote, "citation", 1))));
         return validator.validate(response, List.of(source(quote)), Set.of("paper"), 1);
