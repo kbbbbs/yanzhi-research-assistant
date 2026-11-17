@@ -1,0 +1,56 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.research
+    environment:
+      RESEARCH_BIND: 0.0.0.0
+      RESEARCH_DB_URL: jdbc:mysql://mysql:3306/research?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
+      RESEARCH_DB_USER: research
+      RESEARCH_DB_PASSWORD: ${RESEARCH_DB_PASSWORD:?Set RESEARCH_DB_PASSWORD}
+      RESEARCH_JWT_SECRET: ${RESEARCH_JWT_SECRET:?Set RESEARCH_JWT_SECRET}
+      RESEARCH_BOOTSTRAP_PASSWORD: ${RESEARCH_BOOTSTRAP_PASSWORD:?Set RESEARCH_BOOTSTRAP_PASSWORD}
+      AI_GENERATION_BASE_URL: ${AI_GENERATION_BASE_URL:-}
+      AI_GENERATION_API_KEY: ${AI_GENERATION_API_KEY:-}
+      AI_GENERATION_MODEL: ${AI_GENERATION_MODEL:-}
+      AI_EMBEDDING_BASE_URL: ${AI_EMBEDDING_BASE_URL:-}
+      AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
+      AI_OCR_BASE_URL: ${AI_OCR_BASE_URL:-}
+      AI_OCR_API_KEY: ${AI_OCR_API_KEY:-}
+      GROBID_URL: http://grobid:8070
+      RESEARCH_STORAGE: /app/data/files
+      RESEARCH_CHART_WORKER: /app/research-worker/chart_worker.py
+    volumes:
+      - research_files:/app/data
+    depends_on:
+      mysql:
+        condition: service_healthy
+      grobid:
+        condition: service_started
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.research-frontend
+    ports:
+      - "${RESEARCH_WEB_BIND:-127.0.0.1}:${RESEARCH_WEB_PORT:-24680}:80"
+    depends_on:
+      - backend
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: research
+      MYSQL_USER: research
+      MYSQL_PASSWORD: ${RESEARCH_DB_PASSWORD:?Set RESEARCH_DB_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - research_database:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u research -p$$MYSQL_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+  grobid:
+    image: grobid/grobid:0.9.1-crf
+volumes:
+  research_files:
+  research_database:

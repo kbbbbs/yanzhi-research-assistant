@@ -1,0 +1,145 @@
+package com.cupk.research.core;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.*;
+
+import static org.springframework.http.HttpStatus.*;
+
+/** Versioned project records. Every HTTP caller authorizes the project before accessing a child. */
+@Repository
+public class ResearchStore {
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private final Path storage;
+
+    public ResearchStore(JdbcTemplate db, ObjectMapper json, @Value("${research.storage:./data/research/files}") String storage) {
+        this.db = db;
+        this.json = json;
+        this.storage = Path.of(storage).toAbsolutePath().normalize();
+    }
+
+    @PostConstruct public void initialize() {
+        db.execute("CREATE TABLE IF NOT EXISTS research_project(id VARCHAR(36) PRIMARY KEY, owner_id INTEGER NOT NULL, title VARCHAR(240) NOT NULL, created_at VARCHAR(40) NOT NULL)");
+        db.execute("CREATE TABLE IF NOT EXISTS research_record(id VARCHAR(36) PRIMARY KEY, project_id VARCHAR(36) NOT NULL, kind VARCHAR(40) NOT NULL, revision INTEGER NOT NULL, data_json LONGTEXT NOT NULL, created_at VARCHAR(40) NOT NULL, updated_at VARCHAR(40) NOT NULL)");
+        try { Files.createDirectories(storage); }
+        catch (Exception failure) { throw new IllegalStateException("Cannot initialize research storage", failure); }
+    }
+
+    public Map<String,Object> createProject(int ownerId, String title) {
+        if (ownerId < 1 || title == null || title.isBlank() || title.length() > 240) throw new ResponseStatusException(BAD_REQUEST, "请输入项目名称");
+        String id = UUID.randomUUID().toString();
+        db.update("INSERT INTO research_project(id,owner_id,title,created_at) VALUES(?,?,?,?)", id, ownerId, title.strip(), Instant.now().toString());
+        return requireProject(id, ownerId);
+    }
+
+    public List<Map<String,Object>> projects(int ownerId) {
+        return db.query("SELECT * FROM research_project WHERE owner_id=? ORDER BY created_at DESC", (rs, n) -> project(rs.getString("id"), rs.getInt("owner_id"), rs.getString("title"), rs.getString("created_at")), ownerId);
+    }
+
+    public Map<String,Object> requireProject(String projectId, int ownerId) {
+        var rows = db.query("SELECT * FROM research_project WHERE id=? AND owner_id=?", (rs,n) -> project(rs.getString("id"), rs.getInt("owner_id"), rs.getString("title"), rs.getString("created_at")), projectId, ownerId);
+        if (rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND, "项目不存在或无权访问");
+        return rows.getFirst();
+    }
+
+    private Map<String,Object> project(String id, int owner, String title, String created) {
+        return Map.of("id", id, "ownerId", owner, "title", title, "createdAt", created);
+    }
+
+    public synchronized Map<String,Object> put(String projectId, String kind, String id, Map<String,Object> data) {
+        if (kind == null || !kind.matches("[a-z_]{1,40}")) throw new IllegalArgumentException("Invalid record kind");
+        String recordId = id == null ? UUID.randomUUID().toString() : id;
+        var old = find(projectId, kind, recordId);
+        int revision = old == null ? 1 : ((Number) old.get("revision")).intValue() + 1;
+        String now = Instant.now().toString();
+        var record = new LinkedHashMap<>(data);
+        record.put("id", recordId); record.put("projectId", projectId); record.put("revision", revision);
+        record.put("createdAt", old == null ? now : old.get("createdAt")); record.put("updatedAt", now);
+        String encoded = encode(record);
+        if (old == null) db.update("INSERT INTO research_record(id,project_id,kind,revision,data_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", recordId, projectId, kind, revision, encoded, now, now);
+        else if (db.update("UPDATE research_record SET revision=?,data_json=?,updated_at=? WHERE id=? AND project_id=? AND kind=? AND revision=?", revision, encoded, now, recordId, projectId, kind, revision - 1) != 1)
+            throw new ResponseStatusException(CONFLICT, "内容已更新，请刷新后重试");
+        return record;
+    }
+
+    public synchronized Map<String,Object> editArtifact(String projectId, String id, int revision, String content) {
+        var record = get(projectId, "artifact", id);
+        if (((Number) record.get("revision")).intValue() != revision) throw new ResponseStatusException(CONFLICT, "草稿已有新版本，请先保留本地修改并刷新");
+        record.put("content", content);
+        return put(projectId, "artifact", id, record);
+    }
+
+    public Map<String,Object> get(String projectId, String kind, String id) {
+        var record = find(projectId, kind, id);
+        if (record == null) throw new ResponseStatusException(NOT_FOUND, "记录不存在");
+        return record;
+    }
+
+    private Map<String,Object> find(String projectId, String kind, String id) {
+        var rows = db.queryForList("SELECT data_json FROM research_record WHERE project_id=? AND kind=? AND id=?", String.class, projectId, kind, id);
+        return rows.isEmpty() ? null : decode(rows.getFirst());
+    }
+
+    public List<Map<String,Object>> list(String projectId, String kind) {
+        return db.queryForList("SELECT data_json FROM research_record WHERE project_id=? AND kind=? ORDER BY created_at", String.class, projectId, kind).stream().map(this::decode).toList();
+    }
+
+    public List<Map<String,Object>> all(String kind) {
+        return db.queryForList("SELECT data_json FROM research_record WHERE kind=? ORDER BY created_at", String.class, kind).stream().map(this::decode).toList();
+    }
+
+    public void delete(String projectId, String kind, String id) {
+        get(projectId, kind, id);
+        db.update("DELETE FROM research_record WHERE project_id=? AND kind=? AND id=?", projectId, kind, id);
+    }
+
+    public Path file(String projectId, String fileRef) {
+        if (projectId == null || !projectId.matches("[a-f0-9-]{36}") || fileRef == null || !fileRef.matches("[a-f0-9-]{36}")) throw new ResponseStatusException(BAD_REQUEST, "文件标识无效");
+        Path path = storage.resolve(projectId).resolve(fileRef).normalize();
+        if (!path.startsWith(storage) || !Files.isRegularFile(path)) throw new ResponseStatusException(NOT_FOUND, "文件不存在");
+        return path;
+    }
+
+    public String saveFile(String projectId, InputStream input, long maxBytes) {
+        if (projectId == null || !projectId.matches("[a-f0-9-]{36}")) throw new ResponseStatusException(BAD_REQUEST, "项目标识无效");
+        Path path = storage.resolve(projectId).resolve(UUID.randomUUID().toString());
+        try {
+            Files.createDirectories(path.getParent());
+            try (var stream = Files.newOutputStream(path)) {
+                byte[] buffer = new byte[65536]; long total = 0; int read;
+                while ((read = input.read(buffer)) >= 0) {
+                    total += read;
+                    if (total > maxBytes) throw new ResponseStatusException(PAYLOAD_TOO_LARGE, "文件超过容量上限");
+                    stream.write(buffer, 0, read);
+                }
+                if (total == 0) throw new ResponseStatusException(BAD_REQUEST, "文件为空");
+            }
+            return path.getFileName().toString();
+        } catch (Exception failure) {
+            try { Files.deleteIfExists(path); } catch (Exception ignored) { }
+            if (failure instanceof ResponseStatusException response) throw response;
+            throw new ResponseStatusException(INTERNAL_SERVER_ERROR, "文件保存失败");
+        }
+    }
+
+    private String encode(Map<String,Object> value) {
+        try { return json.writeValueAsString(value); }
+        catch (Exception failure) { throw new IllegalArgumentException("Invalid record", failure); }
+    }
+
+    private Map<String,Object> decode(String value) {
+        try { return json.readValue(value, new TypeReference<LinkedHashMap<String,Object>>() { }); }
+        catch (Exception failure) { throw new IllegalStateException("Stored record cannot be decoded", failure); }
+    }
+}

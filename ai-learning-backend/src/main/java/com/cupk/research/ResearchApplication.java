@@ -1,0 +1,18 @@
+package com.cupk.research;
+
+import com.cupk.aiacademy.model.RuntimeModelProperties;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@SpringBootApplication(scanBasePackages = "com.cupk.research")
+@EnableConfigurationProperties(RuntimeModelProperties.class)
+@EnableScheduling
+public class ResearchApplication {
+    public static void main(String[] args) {
+        var application = new SpringApplication(ResearchApplication.class);
+        application.setDefaultProperties(java.util.Map.of("spring.config.name", "application-research"));
+        application.run(args);
+    }
+}
