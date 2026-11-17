@@ -128,6 +128,18 @@ class ScientificAnsweringTest {
         verify(model, times(2)).generate(anyString(), anyString());
     }
 
+    @Test void generationScopeAndSupplementFeedbackPointAtTheSpecificRejectedClaim() throws Exception {
+        String unsupported = "在WMT 2014英语到德语翻译任务中，使用8块P100 GPU。";
+        when(model.generate(anyString(), anyString())).thenReturn(claim(unsupported, 1, FIRST));
+        answer(null, () -> true);
+        var invocations = mockingDetails(model).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals("generate") && call.getMethod().getParameterCount() == 2).toList();
+        assertTrue(invocations.getFirst().<String>getArgument(0).contains("只回答本次问题明确要求的字段"));
+        String supplement = invocations.get(1).getArgument(1);
+        assertTrue(supplement.contains(unsupported));
+        assertTrue(supplement.contains("未支持的数字：[2014]"));
+    }
+
     private Map<String,Object> answer(ResearchTasks.TaskContext task, java.util.function.BooleanSupplier unchanged) {
         return answering.answer("Compare GPU hardware", List.of("a", "b"), sources, comparison, "KEYWORD", task, unchanged);
     }

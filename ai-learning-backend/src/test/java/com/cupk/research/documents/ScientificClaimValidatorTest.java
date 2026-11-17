@@ -69,6 +69,41 @@ class ScientificClaimValidatorTest {
         assertEquals("NO_CLAIMS", validator.validate("{\"claims\":[]}", List.of(), Set.of(), 1).checks().getFirst().get("code"));
     }
 
+    @Test void realSeventhVersionClaimUsesTrustedSourceMetadata() throws Exception {
+        var result = validate("第七版报告同样表示big模型在8块P100 GPU上训练了3.5天。", "Training took 3.5 days on 8 P100 GPUs.");
+        assertEquals(1, result.accepted().size());
+        assertEquals("ACCEPTED", result.checks().getFirst().get("code"));
+    }
+
+    @Test void equivalentChineseAndArabicOrdinalVersionLabelsAreVerified() throws Exception {
+        for (String version : List.of("第7版", "第 七 版", "第七版本", "第7个版本", "版本7", "版本七")) {
+            var result = validate(version + "报告使用8块P100 GPU。", "Training took 3.5 days on 8 P100 GPUs.");
+            assertEquals(1, result.accepted().size(), version);
+        }
+    }
+
+    @Test void wrongOrdinalVersionsAreRejectedEvenWhenTheirDigitIsInTheGpuQuote() throws Exception {
+        for (String version : List.of("第六版", "第6版", "第八版", "第8版", "版本八")) {
+            var result = validate(version + "报告使用8块P100 GPU。", "Training took 3.5 days on 8 P100 GPUs.");
+            assertTrue(result.accepted().isEmpty(), version);
+            assertEquals("SOURCE_VERSION_MISMATCH", result.checks().getFirst().get("code"), version);
+        }
+    }
+
+    @Test void ordinalVersionExemptionDoesNotPermitAnUnquotedExperimentYear() throws Exception {
+        var result = validate("第七版在WMT 2014英语到德语翻译任务中，大型Transformer模型训练使用了8块P100 GPU，耗时3.5天。",
+                "Training took 3.5 days on 8 P100 GPUs.");
+        assertTrue(result.accepted().isEmpty());
+        assertEquals("NUMBER_UNSUPPORTED", result.checks().getFirst().get("code"));
+        assertEquals(Set.of("2014"), result.checks().getFirst().get("unsupportedNumbers"));
+    }
+
+    @Test void ordinaryExperimentOrdinalsKeepTheScientificNumberGuard() throws Exception {
+        var result = validate("第七次实验使用8块P100 GPU。", "Training took 3.5 days on 8 P100 GPUs.");
+        assertTrue(result.accepted().isEmpty());
+        assertEquals("NUMBER_UNSUPPORTED", result.checks().getFirst().get("code"));
+    }
+
     private ScientificClaimValidator.Result validate(String text, String quote) throws Exception {
         String response = json.writeValueAsString(Map.of("claims", List.of(Map.of("text", text, "quote", quote, "citation", 1))));
         return validator.validate(response, List.of(source(quote)), Set.of("paper"), 1);
