@@ -581,6 +581,12 @@ public class ResearchDocuments {
         return store.put(project,"artifact",artifactId,artifact);
     }
 
+    public Map<String,Object> page(String project,String paperId,int pageNo) {
+        var paper=store.get(project,"paper",paperId);
+        if(pageNo<1 || pageNo>integer(paper.get("pageCount"),0))throw new IllegalArgumentException("页码超出文档范围");
+        return store.get(project,"page",pageId(paperId,pageNo));
+    }
+
     public byte[] pageImage(String project,String paperId,int pageNo) {
         var paper=store.get(project,"paper",paperId);
         if(pageNo<1 || pageNo>integer(paper.get("pageCount"),0))throw new IllegalArgumentException("页码超出文档范围");

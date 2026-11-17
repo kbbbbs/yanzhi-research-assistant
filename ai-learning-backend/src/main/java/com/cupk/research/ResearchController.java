@@ -78,6 +78,10 @@ public class ResearchController {
         owner(request, project);
         return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore()).body(documents.pageImage(project, id, page));
     }
+    @GetMapping("/projects/{project}/papers/{id}/pages/{page}") public ResponseEntity<Map<String,Object>> page(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @PathVariable int page) {
+        owner(request, project);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(documents.page(project, id, page));
+    }
     @PostMapping("/projects/{project}/papers/{id}/parse") public Map<String,Object> parse(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { int owner = owner(request, project); store.get(project, "paper", id); return tasks.submit(project, owner, "parse", Map.of("paperId", id)); }
     @PostMapping("/projects/{project}/papers/{id}/duplicate") public Map<String,Object> duplicate(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) { owner(request, project); return documents.resolveDuplicate(project, id, string(input, "decision")); }
     @PostMapping("/projects/{project}/papers/{id}/translate") public Map<String,Object> translate(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) { int owner = owner(request, project); return tasks.submit(project, owner, "translate", Map.of("paperId", id, "targetLanguage", string(input, "targetLanguage"))); }
