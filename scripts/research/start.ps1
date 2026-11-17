@@ -1,4 +1,4 @@
-param([switch]$Build, [string]$PrivateConfig = '')
+param([switch]$Build, [string]$PrivateConfig = '', [string]$SharedModelConfig = '')
 $ErrorActionPreference = 'Stop'
 $researchRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 if ($PrivateConfig) {
@@ -7,6 +7,28 @@ if ($PrivateConfig) {
             $configName = $Matches[1]
             $configValue = $Matches[2].Trim().Trim('"').Trim("'")
             [Environment]::SetEnvironmentVariable($configName, $configValue, 'Process')
+        }
+    }
+}
+if ($SharedModelConfig) {
+    $researchShared = @{}
+    foreach ($line in Get-Content -LiteralPath $SharedModelConfig) {
+        if ($line -match '^\s*([A-Z][A-Z0-9_]*)\s*=(.*)$') {
+            $researchShared[$Matches[1]] = $Matches[2].Trim().Trim('"').Trim("'")
+        }
+    }
+    $researchRoleVariables = @{
+        AI_EMBEDDING_BASE_URL = @('AI_EMBEDDING_BASE_URL', 'RAG_EMBEDDING_BASE_URL')
+        AI_EMBEDDING_API_KEY = @('AI_EMBEDDING_API_KEY', 'RAG_EMBEDDING_API_KEY', 'RAG_EMBEDDING_APIKEY')
+        AI_OCR_BASE_URL = @('AI_OCR_BASE_URL', 'OCR_BASE_URL')
+        AI_OCR_API_KEY = @('AI_OCR_API_KEY', 'OCR_API_KEY', 'OCR_APIKEY')
+    }
+    foreach ($researchTarget in $researchRoleVariables.Keys) {
+        foreach ($researchSource in $researchRoleVariables[$researchTarget]) {
+            if ($researchShared.ContainsKey($researchSource) -and $researchShared[$researchSource]) {
+                [Environment]::SetEnvironmentVariable($researchTarget, $researchShared[$researchSource], 'Process')
+                break
+            }
         }
     }
 }
