@@ -1,8 +1,12 @@
 services:
   backend:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: Dockerfile.research
+      args:
+        RESEARCH_MAVEN_IMAGE: ${RESEARCH_MAVEN_IMAGE:-maven:3.9-eclipse-temurin-21}
+        RESEARCH_PYTHON_IMAGE: ${RESEARCH_PYTHON_IMAGE:-python:3.12-slim}
     environment:
       RESEARCH_BIND: 0.0.0.0
       RESEARCH_DB_URL: jdbc:mysql://mysql:3306/research?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC
@@ -13,6 +17,10 @@ services:
       AI_GENERATION_BASE_URL: ${AI_GENERATION_BASE_URL:-}
       AI_GENERATION_API_KEY: ${AI_GENERATION_API_KEY:-}
       AI_GENERATION_MODEL: ${AI_GENERATION_MODEL:-}
+      AI_PLANNING_BASE_URL: ${AI_PLANNING_BASE_URL:-${AI_GENERATION_BASE_URL:-}}
+      AI_PLANNING_API_KEY: ${AI_PLANNING_API_KEY:-${AI_GENERATION_API_KEY:-}}
+      AI_PLANNING_MODEL: ${AI_PLANNING_MODEL:-${AI_GENERATION_MODEL:-}}
+      RESEARCH_DEEPSEEK_THINKING: ${RESEARCH_DEEPSEEK_THINKING:-false}
       AI_EMBEDDING_BASE_URL: ${AI_EMBEDDING_BASE_URL:-}
       AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
       AI_OCR_BASE_URL: ${AI_OCR_BASE_URL:-}
@@ -37,6 +45,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.research-frontend
+      args:
+        RESEARCH_NODE_IMAGE: ${RESEARCH_NODE_IMAGE:-node:24-alpine}
+        RESEARCH_NGINX_IMAGE: ${RESEARCH_NGINX_IMAGE:-nginx:alpine}
     ports:
       - "${RESEARCH_WEB_BIND:-127.0.0.1}:${RESEARCH_WEB_PORT:-24680}:80"
     depends_on:

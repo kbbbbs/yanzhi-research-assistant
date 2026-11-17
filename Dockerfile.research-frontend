@@ -1,9 +1,11 @@
-FROM node:24-alpine AS build
+ARG RESEARCH_NODE_IMAGE=node:24-alpine
+ARG RESEARCH_NGINX_IMAGE=nginx:alpine
+FROM ${RESEARCH_NODE_IMAGE} AS build
 WORKDIR /build
 COPY research-frontend/package*.json ./
 RUN npm ci
 COPY research-frontend ./
 RUN npm run build
-FROM nginx:alpine
+FROM ${RESEARCH_NGINX_IMAGE}
 COPY --from=build /build/dist /usr/share/nginx/html
 COPY scripts/research/nginx.conf /etc/nginx/conf.d/default.conf

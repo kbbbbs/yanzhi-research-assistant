@@ -97,7 +97,13 @@ def render(csv_path, specification, output_dir, bundle=True):
             raise ValueError("Radar radii must be non-negative")
     output.mkdir(parents=True, exist_ok=True)
     available_fonts = {font.name for font in font_manager.fontManager.ttflist}
-    chart_font = next((name for name in ("Noto Sans CJK SC", "Microsoft YaHei", "SimHei", "DejaVu Sans") if name in available_fonts), "DejaVu Sans")
+    preferred_fonts = (
+        "Noto Sans CJK SC", "Microsoft YaHei", "SimHei",
+        "Noto Sans CJK JP", "Noto Sans CJK TC", "Noto Sans CJK HK", "Noto Sans CJK KR",
+        "Noto Serif CJK SC", "Noto Serif CJK JP", "Noto Serif CJK TC", "Noto Serif CJK KR",
+        "DejaVu Sans",
+    )
+    chart_font = next((name for name in preferred_fonts if name in available_fonts), "DejaVu Sans")
     plt.rcParams.update({"font.family": chart_font, "font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
     figure = plt.figure(figsize=(8.4, 5.4), layout="constrained")
     title = str(specification.get("title", ""))[:240]

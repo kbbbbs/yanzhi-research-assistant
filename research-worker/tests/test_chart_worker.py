@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 MODULE = Path(__file__).resolve().parents[1] / "chart_worker.py"
@@ -69,6 +70,26 @@ class ChartWorkerTest(unittest.TestCase):
         result = worker.render(self.csv, {"kind": "line", "x": "epoch", "y": ["loss"], "xUnit": "step", "yUnit": "a.u."}, self.root / "units")
         self.assertEqual("epoch (step)", result["axisLabels"]["x"])
         self.assertEqual("Value (a.u.)", result["axisLabels"]["y"])
+
+    def test_noto_collection_faces_are_cjk_fallbacks(self):
+        font_path = worker.font_manager.findfont("DejaVu Sans")
+        for name in ["Noto Sans CJK JP", "Noto Sans CJK TC", "Noto Sans CJK KR"]:
+            fonts = [worker.font_manager.FontEntry(fname=font_path, name=value) for value in [name, "DejaVu Sans"]]
+            with (
+                self.subTest(font=name),
+                worker.plt.rc_context(),
+                patch.object(worker.font_manager.fontManager, "ttflist", fonts),
+            ):
+                worker.render(self.csv, {"kind": "line", "x": "epoch", "y": ["loss"]}, self.root / name, bundle=False)
+                self.assertEqual([name], worker.plt.rcParams["font.family"])
+
+    def test_simplified_chinese_face_has_priority(self):
+        font_path = worker.font_manager.findfont("DejaVu Sans")
+        names = ["Noto Sans CJK JP", "Noto Sans CJK SC", "DejaVu Sans"]
+        fonts = [worker.font_manager.FontEntry(fname=font_path, name=name) for name in names]
+        with worker.plt.rc_context(), patch.object(worker.font_manager.fontManager, "ttflist", fonts):
+            worker.render(self.csv, {"kind": "line", "x": "epoch", "y": ["loss"]}, self.root / "preferred", bundle=False)
+            self.assertEqual(["Noto Sans CJK SC"], worker.plt.rcParams["font.family"])
 
 
 if __name__ == "__main__":
