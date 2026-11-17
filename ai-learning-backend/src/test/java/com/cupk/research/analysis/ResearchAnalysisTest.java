@@ -111,4 +111,25 @@ class ResearchAnalysisTest {
         assertThrows(IllegalArgumentException.class, () -> new ResearchAnalysis(store, model, "python", "unused").review("p", List.of("a"), "accuracy"));
         verify(store, never()).put(anyString(), eq("artifact"), any(), anyMap());
     }
+
+    @Test void groundedPromptDefinesExactClaimsAndPairedEvidenceArrays() {
+        var store = mock(ResearchStore.class);
+        var model = mock(ResearchModel.class);
+        when(store.get("p", "paper", "a")).thenReturn(Map.of("id", "a", "title", "A", "status", "READY", "blocks", List.of(Map.of("id", "b", "page", 1, "text", "Measured speed is twelve samples per second."))));
+        when(model.generate(anyString(), anyString())).thenReturn(
+                "{\"content\":\"Speed is twelve samples per second. [P1B1]\",\"claims\":[{\"text\":\"Speed is twelve samples per second.\",\"evidenceIds\":[\"P1B1\"],\"quotes\":[\"twelve samples per second\"]}]}",
+                "{\"claims\":[{\"index\":0,\"supported\":true}]}");
+        when(store.put(eq("p"), eq("artifact"), isNull(), anyMap())).thenAnswer(call -> call.getArgument(3));
+        new ResearchAnalysis(store, model, "python", "unused").review("p", List.of("a"), "speed");
+        var prompts = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(model, times(2)).generate(prompts.capture(), anyString());
+        String instruction = prompts.getAllValues().getFirst();
+        assertTrue(instruction.contains("逐字复制content中的完整事实句"));
+        assertTrue(instruction.contains("标点、Markdown和来源标签"));
+        assertTrue(instruction.contains("evidenceIds和quotes必须都是等长数组"));
+        assertTrue(instruction.contains("第i个quote"));
+        assertTrue(instruction.contains("禁止把数组写成字符串"));
+        assertTrue(instruction.contains("\"evidenceIds\":[\"P1B1\"]"));
+        assertTrue(instruction.contains("每条事实先使用1个最直接来源"));
+    }
 }
