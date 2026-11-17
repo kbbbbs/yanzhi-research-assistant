@@ -1,0 +1,96 @@
+package com.cupk.research.documents;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.w3c.dom.*;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.*;
+import java.net.URI;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.*;
+
+/** Optional local GROBID bridge. Raw TEI is retained privately for inspection. */
+@Component
+public class GrobidAdapter {
+    private final String url;
+    public GrobidAdapter(@Value("${research.grobid-url:}") String url) { this.url=url == null ? "" : url.strip().replaceAll("/+$",""); }
+    public boolean configured() { return !url.isBlank(); }
+
+    public Map<String,Object> extract(Path pdf,int startPage,int endPage) throws Exception {
+        if(!configured())throw new IllegalStateException("GROBID_NOT_CONFIGURED");
+        String boundary="Research"+UUID.randomUUID().toString().replace("-","");
+        String fields="--"+boundary+"\r\nContent-Disposition: form-data; name=\"input\"; filename=\"paper.pdf\"\r\nContent-Type: application/pdf\r\n\r\n";
+        StringBuilder suffix=new StringBuilder("\r\n");
+        Map<String,String> options=new LinkedHashMap<>();
+        options.put("includeRawCitations","1");options.put("segmentSentences","1");options.put("start",String.valueOf(startPage));options.put("end",String.valueOf(endPage));
+        options.put("consolidateHeader","0");options.put("consolidateCitations","0");
+        options.forEach((key,value)->suffix.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"").append(key).append("\"\r\n\r\n").append(value).append("\r\n"));
+        for(String element:List.of("p","head","ref","biblStruct","formula","figure","title","affiliation"))
+            suffix.append("--").append(boundary).append("\r\nContent-Disposition: form-data; name=\"teiCoordinates\"\r\n\r\n").append(element).append("\r\n");
+        suffix.append("--").append(boundary).append("--\r\n");
+        var body=HttpRequest.BodyPublishers.concat(HttpRequest.BodyPublishers.ofString(fields),HttpRequest.BodyPublishers.ofFile(pdf),HttpRequest.BodyPublishers.ofString(suffix.toString()));
+        var request=HttpRequest.newBuilder(URI.create(url+"/api/processFulltextDocument")).timeout(Duration.ofMinutes(4))
+                .header("Content-Type","multipart/form-data; boundary="+boundary).POST(body).build();
+        var response=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build().send(request,HttpResponse.BodyHandlers.ofInputStream());
+        try(var stream=response.body()) {
+            byte[] bytes=stream.readNBytes(20*1024*1024+1);
+            if(response.statusCode()!=200 || bytes.length>20*1024*1024)throw new IOException("GROBID_HTTP_"+response.statusCode());
+            return parseTei(new String(bytes,StandardCharsets.UTF_8));
+        }
+    }
+
+    public Map<String,Object> parseTei(String xml) throws Exception {
+        var factory=DocumentBuilderFactory.newInstance(); factory.setNamespaceAware(false);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);
+        factory.setFeature("http://xml.org/sax/features/external-general-entities",false);
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities",false);
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD,"");factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA,"");
+        var document=factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
+        var result=new LinkedHashMap<String,Object>();var metadata=new LinkedHashMap<String,Object>();
+        var title=document.getElementsByTagName("titleStmt");
+        if(title.getLength()>0)metadata.put("title",text((Element)title.item(0),"title"));
+        var authors=new ArrayList<Map<String,Object>>();var authorNodes=document.getElementsByTagName("author");
+        for(int i=0;i<authorNodes.getLength();i++) {
+            var author=(Element)authorNodes.item(i);
+            if(hasAncestor(author,"listBibl"))continue;
+            String name=text(author,"persName");if(name.isBlank())continue;
+            authors.add(Map.of("name",name,"affiliation",text(author,"affiliation")));
+        }
+        metadata.put("authors",authors);
+        var abstractNodes=document.getElementsByTagName("abstract");
+        if(abstractNodes.getLength()>0)metadata.put("abstract",abstractNodes.item(0).getTextContent().strip());
+        var references=new ArrayList<Map<String,Object>>();var refs=document.getElementsByTagName("biblStruct");
+        for(int i=0;i<refs.getLength();i++) {
+            var ref=(Element)refs.item(i);if(!hasAncestor(ref,"listBibl"))continue;
+            var item=new LinkedHashMap<String,Object>();item.put("id",ref.getAttribute("xml:id"));item.put("label",String.valueOf(references.size()+1));
+            item.put("title",text(ref,"title"));item.put("raw",ref.getTextContent().replaceAll("\\s+"," ").strip());
+            var identifiers=ref.getElementsByTagName("idno");for(int j=0;j<identifiers.getLength();j++) {
+                var identifier=(Element)identifiers.item(j);if("DOI".equalsIgnoreCase(identifier.getAttribute("type")))item.put("doi",identifier.getTextContent().strip());
+            }
+            item.put("coords",ref.getAttribute("coords"));references.add(item);
+        }
+        result.put("metadata",metadata);result.put("references",references);result.put("rawTei",xml);
+        var headings=new ArrayList<Map<String,Object>>();var nodes=document.getElementsByTagName("head");
+        for(int i=0;i<nodes.getLength();i++) {
+            var node=(Element)nodes.item(i);if(!hasAncestor(node,"body"))continue;
+            headings.add(Map.of("title",node.getTextContent().strip(),"number",node.getAttribute("n"),"coords",node.getAttribute("coords")));
+        }
+        result.put("headings",headings);
+        var markers=new ArrayList<Map<String,Object>>();nodes=document.getElementsByTagName("ref");
+        for(int i=0;i<nodes.getLength();i++) {
+            var node=(Element)nodes.item(i);
+            if("bibr".equals(node.getAttribute("type")))markers.add(Map.of("text",node.getTextContent(),"target",node.getAttribute("target").replace("#",""),"coords",node.getAttribute("coords")));
+        }
+        result.put("citationMarkers",markers);return result;
+    }
+    private static boolean hasAncestor(Element node,String name) {
+        Node parent=node.getParentNode();while(parent!=null){if(name.equals(parent.getNodeName()))return true;parent=parent.getParentNode();}return false;
+    }
+    private static String text(Element parent,String tag) {
+        var found=parent.getElementsByTagName(tag);return found.getLength()==0?"":found.item(0).getTextContent().replaceAll("\\s+"," ").strip();
+    }
+}

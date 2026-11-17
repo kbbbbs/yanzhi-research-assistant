@@ -1,0 +1,112 @@
+package com.cupk.research.documents;
+
+import com.cupk.research.core.*;
+import com.cupk.aiacademy.model.RuntimeModelProperties;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.pdfbox.pdmodel.*;
+import org.apache.pdfbox.pdmodel.font.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.web.server.ResponseStatusException;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class ResearchDocumentsTest {
+    @TempDir Path temp;
+    ResearchStore store;
+    ResearchDocuments documents;
+    ResearchModel model;
+    String project;
+
+    @BeforeEach void setup() {
+        var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
+        store=new ResearchStore(new JdbcTemplate(ds),new ObjectMapper(),temp.toString());store.initialize();
+        model=mock(ResearchModel.class);
+        documents=new ResearchDocuments(store,model,new RuntimeModelProperties(),new ObjectMapper(),new GrobidAdapter(""));
+        project=store.createProject(1,"test").get("id").toString();
+    }
+    @Test void real541PagePdfParsesAndResumeKeepsOneRecordPerPage() throws Exception {
+        try(var pdf=new PDDocument();var output=new ByteArrayOutputStream()) {
+            for(int i=0;i<541;i++) {
+                var page=new PDPage();pdf.addPage(page);
+                try(var stream=new PDPageContentStream(pdf,page)) {
+                    stream.beginText();stream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA),10);stream.newLineAtOffset(40,700);
+                    stream.showText("Page "+(i+1)+" describes attention training with beta1 equal to 0.9 and beta2 equal to 0.98 using a controlled experiment.");stream.endText();
+                }
+            }
+            pdf.save(output);
+            var paper=documents.upload(project,"long-book.pdf",new ByteArrayInputStream(output.toByteArray()));
+            var parsed=documents.parse(project,paper.get("id").toString());
+            assertEquals("READY",parsed.get("status"));assertEquals(541,parsed.get("pageCount"));assertEquals(541,store.list(project,"page").size());
+            assertEquals(541,store.list(project,"chunk").size());
+            documents.parse(project,paper.get("id").toString());assertEquals(541,store.list(project,"page").size());
+        }
+    }
+    @Test void changedFilenameAndFormattingYieldContentDuplicateAndVersionAdvice() {
+        String base="A transformer encodes token sequences using scaled dot product attention and an encoder decoder architecture. ".repeat(20);
+        var newer=uploadText("new-name.txt","arXiv:1706.03762v7\n"+base);
+        documents.parse(project,newer.get("id").toString());
+        var older=uploadText("unrelated-name.txt","arXiv:1706.03762v1\n"+base.replace(" ","  "));
+        var parsed=documents.parse(project,older.get("id").toString());
+        var duplicates=(List<Map<String,Object>>)parsed.get("duplicateCandidates");
+        assertEquals(1,duplicates.size());assertTrue(duplicates.getFirst().get("recommendation").toString().contains("较新"));
+        documents.resolveDuplicate(project,older.get("id").toString(),"PREFER_EXISTING");
+        assertEquals(false,store.get(project,"paper",older.get("id").toString()).get("preferred"));
+        assertNotNull(store.file(project,older.get("fileRef").toString()));
+    }
+    @Test void unrelatedQuestionRefusesWithoutCallingGenerator() {
+        var paper=uploadText("paper.txt","Attention mechanisms use query key and value projections for token sequences.");
+        documents.parse(project,paper.get("id").toString());
+        var answer=documents.ask(project,List.of(paper.get("id").toString()),"volcano chemistry mineral lava");
+        assertEquals("NO_EVIDENCE",answer.get("status"));verify(model,never()).generate(anyString(),anyString());
+    }
+    @Test void fakeQuotedNumberFailsClaimCheckAndMultiPaperEvidenceIsBalanced() {
+        var a=uploadText("a.txt","Attention training beta1 uses 0.9. The first model uses query projections.");
+        var b=uploadText("b.txt","Attention training beta1 uses 0.8. The second model uses key projections.");
+        documents.parse(project,a.get("id").toString());documents.parse(project,b.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"beta1为999\",\"citation\":1,\"quote\":\"Attention training beta1 uses 0.9.\"}]}");
+        var answer=documents.ask(project,List.of(a.get("id").toString(),b.get("id").toString()),"Compare attention beta1");
+        assertEquals("NO_EVIDENCE",answer.get("status"));
+        var comparison=(List<Map<String,Object>>)answer.get("comparison");assertEquals(2,comparison.size());
+        assertTrue(comparison.stream().allMatch(row->"EVIDENCE_FOUND".equals(row.get("status"))));
+    }
+    @Test void translationCachesSegmentsAndPreservesFormula() {
+        var paper=uploadText("formula.md","The coefficient $\\beta_1=0.9$ is used in [11].");documents.parse(project,paper.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.getArgument(1));
+        var first=documents.translate(project,paper.get("id").toString(),"zh");var second=documents.translate(project,paper.get("id").toString(),"zh");
+        assertTrue(first.get("content").toString().contains("$\\beta_1=0.9$"));assertEquals(first.get("id"),second.get("id"));verify(model,times(1)).generate(anyString(),anyString());
+    }
+    @Test void completedTranslationKeepsUserEditedDraft() {
+        var paper=uploadText("paper.txt","Attention is used in the model.");documents.parse(project,paper.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.getArgument(1));
+        var first=documents.translate(project,paper.get("id").toString(),"zh");
+        store.editArtifact(project,first.get("id").toString(),((Number)first.get("revision")).intValue(),"User revised translation");
+        var resumed=documents.translate(project,paper.get("id").toString(),"zh");
+        assertEquals("User revised translation",resumed.get("content"));verify(model,times(1)).generate(anyString(),anyString());
+    }
+    @Test void translationCancellationStopsBeforeNextModelCallAndKeepsCompletedSegment() {
+        var paper=uploadText("paper.txt","First paragraph with attention.\nSecond paragraph with projections.");
+        documents.parse(project,paper.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.getArgument(1));
+        var context=mock(ResearchTasks.TaskContext.class);
+        var calls=new AtomicInteger();
+        doAnswer(invocation->{if(calls.incrementAndGet()>1)throw new CancellationException();return null;})
+                .when(context).checkpoint(anyString(),anyInt());
+        assertThrows(CancellationException.class,()->documents.translate(project,paper.get("id").toString(),"zh",context));
+        verify(model,times(1)).generate(anyString(),anyString());assertEquals(1,store.list(project,"translation_segment").size());
+    }
+    @Test void privatePaperCannotBeFetchedThroughAnotherProject() {
+        var paper=uploadText("private.txt","Private attention paper.");String other=store.createProject(2,"other").get("id").toString();
+        assertThrows(ResponseStatusException.class,()->documents.structure(other,paper.get("id").toString()));
+    }
+    private Map<String,Object> uploadText(String filename,String text) {return documents.upload(project,filename,new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)));}
+}
