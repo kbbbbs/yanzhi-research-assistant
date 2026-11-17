@@ -115,15 +115,18 @@ public class ResearchDiscovery {
 
     public InputStream open(String url) throws Exception {
         URI uri = URI.create(url);
+        long deadline = System.nanoTime() + Duration.ofSeconds(120).toNanos();
         for (int redirects = 0; redirects < 5; redirects++) {
             validateRemote(uri);
-            var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60)).header("User-Agent", "ResearchAssistant/1.0 (academic literature reader)").GET().build();
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new SocketTimeoutException("开放全文下载超时，请重试或上传原件");
+            var request = HttpRequest.newBuilder(uri).timeout(Duration.ofNanos(Math.min(remaining, Duration.ofSeconds(60).toNanos()))).header("User-Agent", "ResearchAssistant/1.0 (academic literature reader)").GET().build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             if (response.statusCode() >= 300 && response.statusCode() < 400) {
                 response.body().close(); uri = uri.resolve(response.headers().firstValue("Location").orElseThrow()); continue;
             }
             if (response.statusCode() != 200) { response.body().close(); throw new IllegalStateException("论文来源返回HTTP " + response.statusCode()); }
-            return response.body();
+            return new ResearchDownloadStream(response.body(), Duration.ofNanos(Math.max(1, deadline - System.nanoTime())));
         }
         throw new IllegalStateException("论文下载重定向过多");
     }
