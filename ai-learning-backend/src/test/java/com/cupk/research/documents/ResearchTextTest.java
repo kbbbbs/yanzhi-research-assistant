@@ -76,4 +76,26 @@ class ResearchTextTest {
         var structure=new ScholarlyStructureParser().fromPages("book",1,List.of(page));
         assertEquals("深度学习",((List<Map<String,Object>>)structure.get("blocks")).getFirst().get("text"));
     }
+    @Test void ocrMarkdownHeadingsIdentifyReferencesAndRetainRawAnchorIdentity() {
+        var pages=List.of(
+                Map.<String,Object>of("page",1,"method","DEEPSEEK_OCR","text","# Actual paper title\n## Abstract\nOriginal abstract text."),
+                Map.<String,Object>of("page",10,"method","DEEPSEEK_OCR","text","## References\n[1] Jimmy Lei Ba. Adam: A Method for Stochastic Optimization.\n[2] A source citation. doi:10.1000/test"));
+        var structure=new ScholarlyStructureParser().fromPages("scan",1,pages);
+        assertEquals("Actual paper title",structure.get("title"));
+        var references=(List<Map<String,Object>>)structure.get("references");assertEquals(2,references.size());
+        assertEquals("10.1000/test",references.get(1).get("doi"));
+        var heading=((List<Map<String,Object>>)structure.get("blocks")).stream().filter(block->"## References".equals(block.get("text"))).findFirst().orElseThrow();
+        assertEquals("heading",heading.get("type"));
+        assertEquals("b-"+ScholarlyStructureParser.digest("scan:1:10:0:## References").substring(0,20),heading.get("id"));
+    }
+    @Test void markdownHashInsideCodeAndDisplayMathRemainsLiteral() {
+        String raw="# Real paper title\n```python\n## References\nprint('# marker')\n```\n$$\n# References\n\\newcommand{\\f}[1]{#1}\n$$\n## References\n[1] Genuine source reference.";
+        var structure=new ScholarlyStructureParser().fromPages("scan",1,List.of(Map.of("page",1,"method","DEEPSEEK_OCR","text",raw)));
+        var sections=(List<Map<String,Object>>)structure.get("sections");
+        assertEquals(1,sections.stream().filter(section->"References".equals(section.get("title"))).count());
+        var blocks=(List<Map<String,Object>>)structure.get("blocks");
+        assertTrue(blocks.stream().anyMatch(block->"print('# marker')".equals(block.get("text"))));
+        assertTrue(blocks.stream().anyMatch(block->"\\newcommand{\\f}[1]{#1}".equals(block.get("text"))));
+        assertEquals(1,((List<?>)structure.get("references")).size());
+    }
 }

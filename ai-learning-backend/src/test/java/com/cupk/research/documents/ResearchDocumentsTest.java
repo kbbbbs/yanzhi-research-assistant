@@ -71,6 +71,15 @@ class ResearchDocumentsTest {
         var answer=documents.ask(project,List.of(paper.get("id").toString()),"volcano chemistry mineral lava");
         assertEquals("NO_EVIDENCE",answer.get("status"));verify(model,never()).generate(anyString(),anyString());
     }
+    @Test void comparisonWithOnlyOneAnsweredPaperReportsPartialCoverage() {
+        var a=uploadText("a.txt","The experiment uses 8 GPUs for attention training.");
+        var b=uploadText("b.txt","The experiment uses 4 GPUs for attention training.");
+        documents.parse(project,a.get("id").toString());documents.parse(project,b.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"使用8张GPU\",\"citation\":1,\"quote\":\"The experiment uses 8 GPUs for attention training.\"}]}");
+        var answer=documents.ask(project,List.of(a.get("id").toString(),b.get("id").toString()),"Compare GPU hardware");
+        assertEquals("PARTIAL",answer.get("status"));
+        assertEquals(List.of(b.get("id")),answer.get("missingPaperIds"));
+    }
     @Test void fakeQuotedNumberFailsClaimCheckAndMultiPaperEvidenceIsBalanced() {
         var a=uploadText("a.txt","Attention training beta1 uses 0.9. The first model uses query projections.");
         var b=uploadText("b.txt","Attention training beta1 uses 0.8. The second model uses key projections.");
@@ -81,11 +90,49 @@ class ResearchDocumentsTest {
         var comparison=(List<Map<String,Object>>)answer.get("comparison");assertEquals(2,comparison.size());
         assertTrue(comparison.stream().allMatch(row->"EVIDENCE_FOUND".equals(row.get("status"))));
     }
+    @Test void compoundComparisonKeepsHardwareEvidenceForEverySelectedPaper() {
+        var ids=new ArrayList<String>();
+        for(String title:List.of("Version one","Version seven")) {
+            var paper=store.put(project,"paper",null,Map.of("title",title,"status","READY","indexVersion","active"));
+            String id=paper.get("id").toString();ids.add(id);
+            int page=1;
+            for(String detail:List.of("warmup schedule decay","momentum variance epsilon","gradient clipping batch","precision floating regularization","parameters steps rates")) {
+                store.put(project,"chunk",null,Map.of("paperId",id,"indexVersion","active","blockId","optimizer-"+page,"page",page++,"type","paragraph","text","Adam optimizer beta "+detail+" settings are described in this experiment."));
+            }
+            store.put(project,"chunk",null,Map.of("paperId",id,"indexVersion","active","blockId","hardware","page",7,"type","paragraph","text","We trained our models on one machine with 8 NVIDIA P100 GPUs."));
+        }
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[]}");
+        var answer=documents.ask(project,ids,"Compare Adam optimizer beta warmup schedule decay momentum variance epsilon gradient clipping batch precision floating regularization parameters steps rates and GPU hardware");
+        var comparison=(List<Map<String,Object>>)answer.get("comparison");
+        assertEquals(2,comparison.size());
+        for(var row:comparison) {
+            var evidence=(List<Map<String,Object>>)row.get("evidence");
+            assertTrue(evidence.size()<=4);
+            assertTrue(evidence.stream().anyMatch(hit->hit.get("text").toString().contains("NVIDIA P100")),"Requested hardware evidence must survive per-paper selection");
+            assertTrue(evidence.stream().anyMatch(hit->hit.get("text").toString().contains("Adam optimizer")));
+        }
+    }
+    @Test void unrelatedBetaDistributionQuestionPreservesOriginalRankedBudget() {
+        var hits=new ArrayList<Map<String,Object>>();
+        for(int index=0;index<4;index++)hits.add(Map.of("id","distribution-"+index,"score",10-index,"type","paragraph","text","A beta distribution represents an uncertain probability."));
+        hits.add(Map.of("id","optimizer","score",1,"type","paragraph","text","Adam optimizer learning rate settings."));
+        assertEquals(hits.subList(0,4),ScientificEvidenceSelector.select("What is the beta distribution in this study?",hits,4));
+    }
     @Test void spelledGpuCountInSourceSupportsEquivalentArabicCount() {
         var paper=uploadText("gpu.txt","We trained our models on one machine with eight P100 GPUs. Training took 3.5 days.");
         documents.parse(project,paper.get("id").toString());
         when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"训练使用8块P100 GPU\",\"citation\":1,\"quote\":\"We trained our models on one machine with eight P100 GPUs.\"}]}");
         assertEquals("ANSWERED",documents.ask(project,List.of(paper.get("id").toString()),"Which GPUs were used for training?").get("status"));
+    }
+    @Test void verifiedPageMetadataCanAccompanyAQuotedScientificNumber() {
+        var paper=uploadText("gpu.txt","The experiment uses 8 NVIDIA P100 GPUs.");documents.parse(project,paper.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"第1页说明实验使用8张GPU\",\"citation\":1,\"quote\":\"The experiment uses 8 NVIDIA P100 GPUs.\"}]}");
+        assertEquals("ANSWERED",documents.ask(project,List.of(paper.get("id").toString()),"What GPU hardware is used?").get("status"));
+    }
+    @Test void incorrectPageNumberCannotPassByMatchingAnExperimentalCount() {
+        var paper=uploadText("gpu.txt","The experiment uses 8 NVIDIA P100 GPUs.");documents.parse(project,paper.get("id").toString());
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"第8页说明实验使用8张GPU\",\"citation\":1,\"quote\":\"The experiment uses 8 NVIDIA P100 GPUs.\"}]}");
+        assertEquals("NO_EVIDENCE",documents.ask(project,List.of(paper.get("id").toString()),"What GPU hardware is used?").get("status"));
     }
     @Test void chineseIntegerCountSupportsArabicCountWithoutAcceptingDifferentDecimal() {
         var paper=uploadText("gpu.txt","训练使用八张P100显卡，学习率为0.8。");documents.parse(project,paper.get("id").toString());

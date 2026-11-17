@@ -20,13 +20,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.concurrent.CancellationException;
 import java.util.regex.Pattern;
 
 /** Scientific documents use project-private originals and immutable source anchors. */
 @Service
 public class ResearchDocuments {
-    public static final String PARSER_VERSION="source-lines-v3-grobid-inclusive";
+    private static final Pattern CLAIM_PAGE=Pattern.compile("第\\s*(\\d+)\\s*页|\\bpage\\s+(\\d+)\\b",Pattern.CASE_INSENSITIVE);
+    public static final String PARSER_VERSION="source-lines-v4-ocr-markdown";
     public static final long MAX_BYTES=200L*1024*1024;
     public static final int MAX_PAGES=1000;
     private static final int MAX_PAGE_TEXT=200_000;
@@ -201,7 +203,8 @@ public class ResearchDocuments {
             if(nativeFirst && (stripper.mathFont || image))result.put("enhancementStatus","NATIVE_FIRST_FORMULA_OR_IMAGE_REVIEW_AVAILABLE");
             if(needsOcr) {
                 byte[] rendered=renderer.render(pdf,pageNo);
-                if(nativeText.isBlank() && renderer.isVisuallyBlank(rendered))result.put("status","BLANK");
+                if(nativeText.isBlank() && (renderer.isVisuallyBlank(rendered)
+                        || ResearchBlankPageDetector.isCropMarkOnlyBlank(pdf.getPage(pageNo-1),rendered)))result.put("status","BLANK");
                 else {
                     var response=ocr.recognizeDocument(rendered,"image/png");
                     result.put("ocrRaw",response.rawText());
@@ -471,14 +474,14 @@ public class ResearchDocuments {
                 var hit=new LinkedHashMap<>(chunk);hit.put("score",lexical+Math.max(0,vector));hit.put("title",paper.get("title"));hit.put("sourceVersion",paper.get("sourceVersion"));hits.add(hit);
             }
             hits.sort(Comparator.comparingDouble(h->-((Number)h.get("score")).doubleValue()));
-            var top=hits.subList(0,Math.min(4,hits.size()));candidates.addAll(top);
+            var top=ScientificEvidenceSelector.select(question,hits,4);candidates.addAll(top);
             var publicEvidence = new ArrayList<Map<String,Object>>();
             for (var hit : top) {
                 var excerpt = new LinkedHashMap<String,Object>();
                 for (String key : List.of("paperId", "blockId", "id", "page", "bbox", "text")) if (hit.containsKey(key)) excerpt.put(key, hit.get(key));
                 publicEvidence.add(excerpt);
             }
-            comparison.add(Map.of("paperId",paperId,"title",paper.get("title"),"status",top.isEmpty()?"NO_EVIDENCE":"EVIDENCE_FOUND","evidence",publicEvidence));
+            comparison.add(new LinkedHashMap<>(Map.of("paperId",paperId,"title",paper.get("title"),"sourceVersion",Objects.toString(paper.get("sourceVersion"),"未标注"),"status",top.isEmpty()?"NO_EVIDENCE":"EVIDENCE_FOUND","evidence",publicEvidence)));
         }
         if(candidates.isEmpty())return Map.of("status","NO_EVIDENCE","answer","所选论文中没有找到足以回答该问题的证据。","citations",List.of(),"comparison",comparison,"actualMode",semantic?"HYBRID":"KEYWORD");
         var numbered=new ArrayList<Map<String,Object>>();StringBuilder source=new StringBuilder("问题："+question+"\n");
@@ -486,19 +489,29 @@ public class ResearchDocuments {
             var anchor=new LinkedHashMap<String,Object>();
             for(String key:List.of("paperId","title","sourceVersion","documentVersion","parseRevision","indexVersion","page","id","blockId","sourceBlockIds","bbox","text"))if(hit.get(key)!=null)anchor.put(key,hit.get(key));
             anchor.put("label",numbered.size()+1);numbered.add(anchor);
-            source.append("\n[").append(numbered.size()).append("] ").append(anchor.get("title")).append(" 第").append(anchor.get("page")).append("页\n").append(anchor.get("text"));
+            source.append("\n[").append(numbered.size()).append("] ").append(anchor.get("title")).append(" 源版本 ").append(Objects.toString(anchor.get("sourceVersion"),"未标注")).append(" 第").append(anchor.get("page")).append("页\n").append(anchor.get("text"));
         }
-        String instruction="只根据证据回答问题，跨论文比较必须逐篇给证据。返回严格JSON对象 {\"claims\":[{\"text\":\"中文事实陈述\",\"citation\":1,\"quote\":\"该编号资料中支持陈述的逐字原文\"}],\"missing\":[\"缺失信息\"]}。证据不足就claims空数组，不用常识补充。每条quote必须逐字存在于对应证据。";
+        String instruction="只根据证据回答问题，跨论文比较必须逐篇给证据，每篇分别输出有支持的claims，缺少证据写入missing。text写科学事实，版本和页码由系统按引用元数据分组展示。返回严格JSON对象 {\"claims\":[{\"text\":\"中文事实陈述\",\"citation\":1,\"quote\":\"该编号资料中支持陈述的逐字原文\"}],\"missing\":[\"缺失信息\"]}。证据不足就claims空数组，不用常识补充。每条quote必须逐字存在于对应证据。";
         String response=model.generate(instruction,source.toString());
-        var validated=validateClaims(response,numbered);
-        var result=new LinkedHashMap<String,Object>();result.put("status",validated.isEmpty()?"NO_EVIDENCE":"ANSWERED");
-        result.put("answer",validated.isEmpty()?"模型输出未通过逐字证据与数值核验，请查看原文证据。":String.join("\n\n",validated));
+        var answered=new LinkedHashMap<String,List<String>>();
+        var validated=validateClaims(response,numbered,answered);
+        var missing=selected.stream().filter(id->!answered.containsKey(id)).toList();
+        var paragraphs=new ArrayList<String>();
+        for(var row:comparison) {
+            String id=row.get("paperId").toString();
+            row.put("answerStatus",answered.containsKey(id)?"ANSWERED":"NO_SUPPORTED_CLAIM");
+            if(answered.containsKey(id))paragraphs.add((selected.size()>1?"### "+row.get("title")+"（"+row.get("sourceVersion")+"）\n\n":"")+String.join("\n\n",answered.get(id)));
+        }
+        if(!validated.isEmpty() && !missing.isEmpty())paragraphs.add("部分所选文献尚无通过原文与数值核验的回答，请查看各文献的回答状态。");
+        var result=new LinkedHashMap<String,Object>();result.put("status",validated.isEmpty()?"NO_EVIDENCE":missing.isEmpty()?"ANSWERED":"PARTIAL");
+        result.put("answer",validated.isEmpty()?"模型输出未通过逐字证据与数值核验，请查看原文证据。":String.join("\n\n",paragraphs));
+        result.put("missingPaperIds",missing);
         result.put("citations",numbered);result.put("comparison",comparison);result.put("actualMode",semantic?"HYBRID":"KEYWORD");
         result.put("verification","引用原文与数值已做机械核验，语义支持仍须核对原文");
         return result;
     }
 
-    private List<String> validateClaims(String generated,List<Map<String,Object>> sources) {
+    private List<String> validateClaims(String generated,List<Map<String,Object>> sources,Map<String,List<String>> answered) {
         var claims=new ArrayList<String>();
         try {
             var root=json.readTree(generated.replaceAll("^```(?:json)?\\s*|\\s*```$",""));
@@ -506,11 +519,26 @@ public class ResearchDocuments {
                 int index=claim.path("citation").asInt(0);String text=claim.path("text").asText("").strip(),quote=claim.path("quote").asText("").strip();
                 if(index<1 || index>sources.size() || text.isEmpty() || quote.length()<5)continue;
                 String source=Objects.toString(sources.get(index-1).get("text"),"");
-                if(!source.contains(quote) || !ScientificNumbers.covered(text,quote))continue;
-                claims.add(text+" ["+index+"]\n> "+quote);
+                if(!source.contains(quote) || !claimNumbersCovered(text,quote,sources.get(index-1)))continue;
+                String rendered=text+" ["+index+"]\n> "+quote;
+                claims.add(rendered);
+                answered.computeIfAbsent(sources.get(index-1).get("paperId").toString(),ignored->new ArrayList<>()).add(rendered);
             }
-        } catch(Exception ignored){return List.of();}
+        } catch(Exception ignored){answered.clear();return List.of();}
         return claims;
+    }
+
+    private boolean claimNumbersCovered(String claim,String quote,Map<String,Object> source) {
+        int page=integer(source.get("page"),0);
+        var references=CLAIM_PAGE.matcher(claim);
+        var scientificText=new StringBuilder();
+        while(references.find()) {
+            String citedPage=references.group(1)==null?references.group(2):references.group(1);
+            if(page<1 || !String.valueOf(page).equals(citedPage))return false;
+            references.appendReplacement(scientificText,"");
+        }
+        references.appendTail(scientificText);
+        return ScientificNumbers.covered(scientificText.toString(),quote);
     }
 
     public Map<String,Object> translate(String project,String paperId,String language) {

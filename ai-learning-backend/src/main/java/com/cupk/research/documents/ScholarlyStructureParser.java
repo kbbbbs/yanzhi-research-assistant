@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 /** Deterministic source-first structure. Missing metadata remains absent, and hierarchy uncertainty is explicit. */
 public final class ScholarlyStructureParser {
     private static final Pattern HEADING = Pattern.compile("^(\\d+(?:\\.\\d+){0,2})\\.?\\s+(.{2,140})$");
+    private static final Pattern MARKDOWN_HEADING = Pattern.compile("^(#{1,6})[\\t ]+(.+?)(?:[\\t ]+#+[\\t ]*)?$");
     private static final Pattern REFERENCE = Pattern.compile("^\\[(\\d+)]\\s*(.+)$");
     private static final Pattern DOI = Pattern.compile("(?i)10\\.\\d{4,9}/[^\\s<>\"}]+");
     private static final Pattern ARXIV = Pattern.compile("(?i)(?:arxiv\\s*:?\\s*)?(\\d{4}\\.\\d{4,5})(v\\d+)?");
@@ -25,9 +26,11 @@ public final class ScholarlyStructureParser {
         Map<String,Object> pendingReference=null;
         String visualTitle=visualTitle(pages);
         var fontLevels=fontLevels(pages,visualTitle);
+        var markdownState=new MarkdownState();
         for (var page : pages) {
             int pageNo=((Number)page.get("page")).intValue();
             List<Map<String,Object>> lines = lines(page);
+            boolean markdownSource=!page.containsKey("lines") || "DEEPSEEK_OCR".equals(page.get("method"));
             int lineNumber=0;
             for (var line : lines) {
                 String text=Objects.toString(line.get("text"),"").strip();
@@ -36,19 +39,24 @@ public final class ScholarlyStructureParser {
                 var block=new LinkedHashMap<String,Object>();
                 block.put("id",id); block.put("page",pageNo); block.put("text",text); block.put("type","paragraph");
                 if (line.containsKey("bbox")) block.put("bbox",line.get("bbox"));
-                if (title.isEmpty() && !text.matches("\\d+") && !text.toLowerCase(Locale.ROOT).startsWith("arxiv:") && text.length()>5) title=text;
-                var heading=HEADING.matcher(text);
-                boolean isUnnumbered=UNNUMBERED.contains(text.toLowerCase(Locale.ROOT));
-                int visualLevel=visualLevel(line,text,fontLevels,visualTitle);
-                if (heading.matches() || isUnnumbered || visualLevel>0) {
-                    int level=heading.matches()?heading.group(1).split("\\.").length:isUnnumbered?1:visualLevel;
+                boolean literal=markdownSource && markdownState.literal(text);
+                var markdown=MARKDOWN_HEADING.matcher(text);
+                boolean markdownHeading=markdownSource && !literal && markdown.matches();
+                // Normalize only the label used for structure. Source text and anchor hashing stay literal.
+                String label=markdownHeading?markdown.group(2):text;
+                if (!literal && title.isEmpty() && !label.matches("\\d+") && !label.toLowerCase(Locale.ROOT).startsWith("arxiv:") && label.length()>5) title=label;
+                var heading=HEADING.matcher(label);
+                boolean isUnnumbered=UNNUMBERED.contains(label.toLowerCase(Locale.ROOT));
+                int visualLevel=literal?0:visualLevel(line,label,fontLevels,visualTitle);
+                if (!literal && (heading.matches() || isUnnumbered || markdownHeading || visualLevel>0)) {
+                    int level=heading.matches()?heading.group(1).split("\\.").length:isUnnumbered?1:markdownHeading?Math.min(3,markdown.group(1).length()):visualLevel;
                     var section=new LinkedHashMap<String,Object>();
                     sectionId="s-"+id.substring(2);
-                    section.put("id",sectionId);section.put("title",text);section.put("level",level);section.put("page",pageNo);section.put("blockId",id);
-                    section.put("levelBasis",heading.matches()?"SOURCE_NUMBERING":isUnnumbered?"NAMED_SECTION":"SOURCE_FONT_SIZE");
+                    section.put("id",sectionId);section.put("title",label);section.put("level",level);section.put("page",pageNo);section.put("blockId",id);
+                    section.put("levelBasis",heading.matches()?"SOURCE_NUMBERING":markdownHeading?"MARKDOWN_ATX":isUnnumbered?"NAMED_SECTION":"SOURCE_FONT_SIZE");
                     if (level>1 && parents.containsKey(level-1)) section.put("parentId",parents.get(level-1));
                     parents.put(level,sectionId); sections.add(section);block.put("type","heading");
-                    inReferences=Set.of("references","bibliography","参考文献").contains(text.toLowerCase(Locale.ROOT));
+                    inReferences=Set.of("references","bibliography","参考文献").contains(label.toLowerCase(Locale.ROOT));
                     pendingReference=null;
                 }
                 block.put("sectionId",sectionId);
@@ -56,18 +64,18 @@ public final class ScholarlyStructureParser {
                     block.put("formulas",com.cupk.aiacademy.rag.formula.FormulaText.analyze(text).blocks());
                 }
                 var reference=REFERENCE.matcher(text);
-                if (inReferences && reference.matches()) {
+                if (!literal && inReferences && reference.matches()) {
                     pendingReference=reference(reference.group(1),reference.group(2),id,pageNo);
                     references.add(pendingReference);block.put("type","reference");
-                } else if (inReferences && pendingReference!=null && !"heading".equals(block.get("type"))) {
+                } else if (!literal && inReferences && pendingReference!=null && !"heading".equals(block.get("type"))) {
                     String raw=pendingReference.get("raw")+" "+text;
                     pendingReference.put("raw",raw); enrichReference(pendingReference,raw);block.put("type","reference");
-                } else if (!inReferences) {
+                } else if (!literal && !inReferences) {
                     var citation=Pattern.compile("\\[(\\d+(?:\\s*[,–—-]\\s*\\d+)*)]").matcher(text);
                     while (citation.find()) markers.add(Map.of("blockId",id,"page",pageNo,"label",citation.group(1),"text",citation.group()));
                 }
-                if (text.matches("(?i)^(figure|fig\\.|图)\\s*\\d+.*")) block.put("type","caption");
-                if (text.matches("(?i)^(table|表)\\s*\\d+.*")) block.put("type","table_caption");
+                if (!literal && text.matches("(?i)^(figure|fig\\.|图)\\s*\\d+.*")) block.put("type","caption");
+                if (!literal && text.matches("(?i)^(table|表)\\s*\\d+.*")) block.put("type","table_caption");
                 blocks.add(block);
             }
         }
@@ -76,6 +84,25 @@ public final class ScholarlyStructureParser {
         result.put("structureMethod","PDF_TEXT_RULES");
         result.put("structureWarnings",List.of("未编号标题层级、作者机构、表格单元格和数学内容须对照原页核验"));
         return result;
+    }
+
+    private static final class MarkdownState {
+        private String codeFence="",mathClose="";
+        boolean literal(String text) {
+            if(!codeFence.isEmpty()) {
+                if(text.startsWith(codeFence) && text.substring(codeFence.length()).chars().allMatch(c->c==codeFence.charAt(0)||Character.isWhitespace(c)))codeFence="";
+                return true;
+            }
+            var fence=Pattern.compile("^(`{3,}|~{3,}).*$").matcher(text);
+            if(fence.matches()) {codeFence=fence.group(1);return true;}
+            if(!mathClose.isEmpty()) {
+                if(text.contains(mathClose))mathClose="";
+                return true;
+            }
+            if(text.startsWith("$$")) {if(text.indexOf("$$",2)<0)mathClose="$$";return true;}
+            if(text.startsWith("\\[")) {if(!text.contains("\\]"))mathClose="\\]";return true;}
+            return false;
+        }
     }
 
     private List<Double> fontLevels(List<Map<String,Object>> pages,String title) {
