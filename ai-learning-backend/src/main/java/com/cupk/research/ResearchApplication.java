@@ -6,7 +6,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
-@SpringBootApplication(scanBasePackages = "com.cupk.research")
+@SpringBootApplication(scanBasePackages = "com.cupk.research", excludeName = {
+        "org.springframework.boot.autoconfigure.neo4j.Neo4jAutoConfiguration",
+        "org.springframework.ai.autoconfigure.openai.OpenAiAutoConfiguration"
+})
 @EnableConfigurationProperties(RuntimeModelProperties.class)
 @EnableScheduling
 public class ResearchApplication {

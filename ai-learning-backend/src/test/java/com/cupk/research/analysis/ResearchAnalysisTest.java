@@ -88,8 +88,8 @@ class ResearchAnalysisTest {
         var model = mock(ResearchModel.class);
         var graphPaper = Map.<String,Object>of("id", "g", "title", "graph learning", "year", 2025);
         var visionPaper = Map.<String,Object>of("id", "v", "title", "medical vision", "year", 2025);
-        when(store.list("graphs", "paper")).thenReturn(List.of(Map.of("title", "graph learning")));
-        when(store.list("vision", "paper")).thenReturn(List.of(Map.of("title", "medical vision")));
+        when(store.listPaperSummaries("graphs")).thenReturn(List.of(Map.of("title", "graph learning")));
+        when(store.listPaperSummaries("vision")).thenReturn(List.of(Map.of("title", "medical vision")));
         when(store.list("graphs", "feedback")).thenReturn(List.of());
         when(store.list("vision", "feedback")).thenReturn(List.of());
         var analysis = new ResearchAnalysis(store, model, "python", "unused");

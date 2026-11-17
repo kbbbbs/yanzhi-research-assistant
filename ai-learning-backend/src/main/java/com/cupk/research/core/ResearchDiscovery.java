@@ -28,7 +28,20 @@ public class ResearchDiscovery {
         if (query == null || query.isBlank()) throw new ResponseStatusException(BAD_REQUEST, "请输入论文题名或关键词");
         if (Set.of("openalex", "semantic_scholar").contains(source)) return externalSearch(query, source);
         if (!"arxiv".equals(source)) throw new ResponseStatusException(BAD_REQUEST, "请选择arXiv、OpenAlex或Semantic Scholar");
-        String url = "https://export.arxiv.org/api/query?search_query=" + URLEncoder.encode("all:" + query.strip(), StandardCharsets.UTF_8) + "&start=0&max_results=20&sortBy=submittedDate&sortOrder=descending";
+        return arxivSearch(query, false, false);
+    }
+
+    public Map<String,Object> searchExactTitle(String title) { return arxivSearch(title, true, false); }
+    public Map<String,Object> searchLatest(String query) { return arxivSearch(query, false, true); }
+
+    public URI queryUri(String query, boolean exactTitle, boolean latest) {
+        String clean = query.strip().replace("\"", "");
+        String expression = exactTitle ? "ti:\"" + clean + "\"" : String.join(" AND ", Arrays.stream(clean.split("\\s+")).map(term -> "all:\"" + term + "\"").toList());
+        return URI.create("https://export.arxiv.org/api/query?search_query=" + URLEncoder.encode(expression, StandardCharsets.UTF_8) + "&start=0&max_results=20&sortBy=" + (latest ? "submittedDate" : "relevance") + "&sortOrder=descending");
+    }
+
+    private Map<String,Object> arxivSearch(String query, boolean exactTitle, boolean latest) {
+        String url = queryUri(query, exactTitle, latest).toString();
         try (var body = open(url)) {
             byte[] xml = body.readNBytes(4 * 1024 * 1024 + 1);
             if (xml.length > 4 * 1024 * 1024) throw new IllegalStateException("检索响应过大");
@@ -76,7 +89,8 @@ public class ResearchDiscovery {
             paper.put("arxivId", identifier.substring(identifier.indexOf("/abs/") + 5));
             paper.put("id", paper.get("arxivId")); paper.put("title", text(item, "title").replaceAll("\\s+", " "));
             paper.put("abstract", text(item, "summary").strip()); paper.put("published", text(item, "published"));
-            paper.put("url", identifier); paper.put("pdfUrl", identifier.replace("/abs/", "/pdf/"));
+            paper.put("url", "https://arxiv.org/abs/" + paper.get("arxivId"));
+            paper.put("pdfUrl", "https://arxiv.org/pdf/" + paper.get("arxivId"));
             paper.put("source", "arxiv"); paper.put("status", "METADATA_ONLY");
             var authors = item.getElementsByTagNameNS("http://www.w3.org/2005/Atom", "author");
             var names = new ArrayList<String>();

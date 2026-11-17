@@ -10,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -54,5 +55,17 @@ class ResearchStoreTest {
             assertThrows(java.util.concurrent.CancellationException.class, () -> store.put(project, "artifact", null, Map.of("content", "late result")));
         } finally { store.endWork(); }
         assertTrue(store.list(project, "artifact").isEmpty());
+    }
+
+    @Test void libraryProjectionRetainsMetadataWithoutDocumentBody() {
+        var store = store();
+        String project = store.createProject(1, "Library").get("id").toString();
+        var paper = store.put(project, "paper", null, Map.of("title", "A long book", "status", "READY", "blocks", List.of(Map.of("text", "private document body")), "sections", List.of(Map.of("title", "Chapter"))));
+        var summary = store.listPaperSummaries(project).getFirst();
+        assertEquals(paper.get("id"), summary.get("id"));
+        assertEquals("A long book", summary.get("title"));
+        assertFalse(summary.containsKey("blocks"));
+        assertFalse(summary.containsKey("sections"));
+        assertTrue(store.get(project, "paper", paper.get("id").toString()).containsKey("blocks"));
     }
 }

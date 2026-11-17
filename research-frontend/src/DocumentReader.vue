@@ -2,30 +2,41 @@
   <section class="reader-shell">
     <div class="reader-toolbar">
       <div class="pager">
-        <el-button size="small" :disabled="page <= 1" @click="goPage(page - 1)"
+        <el-button
+          size="small"
+          :disabled="loading || !pdfReady || page <= 1"
+          @click="goPage(page - 1)"
           >上一页</el-button
         ><el-input-number
           v-model="page"
           :min="1"
           :max="pageCount"
+          :disabled="loading || !pdfReady"
           controls-position="right"
           size="small"
           @change="render"
         /><span>/ {{ pageCount }}</span
         ><el-button
           size="small"
-          :disabled="page >= pageCount"
+          :disabled="loading || !pdfReady || page >= pageCount"
           @click="goPage(page + 1)"
           >下一页</el-button
         >
       </div>
       <el-switch v-model="linked" active-text="联动定位" />
-      <el-select v-model="targetLanguage" size="small" style="width: 105px"
+      <el-select
+        v-model="targetLanguage"
+        :disabled="loading || !pdfReady"
+        size="small"
+        style="width: 105px"
         ><el-option label="简体中文" value="zh-CN" /><el-option
           label="学术英文"
           value="en"
       /></el-select>
-      <el-button size="small" @click="$emit('translate', targetLanguage)"
+      <el-button
+        size="small"
+        :disabled="loading || !pdfReady"
+        @click="$emit('translate', targetLanguage)"
         >翻译全文</el-button
       >
       <el-button v-if="translation" size="small" @click="exportTranslation"
@@ -150,7 +161,8 @@ const canvas = ref(null),
   pdfFrame = ref(null);
 const page = ref(1),
   pageCount = ref(1),
-  loading = ref(false),
+  loading = ref(true),
+  pdfReady = ref(false),
   error = ref(""),
   linked = ref(true),
   highlight = ref(null),
@@ -215,6 +227,8 @@ function normalizedBox(box) {
 }
 async function load() {
   const sequence = ++loadSequence;
+  loading.value = true;
+  pdfReady.value = false;
   if (renderTask) renderTask.cancel();
   if (document) await document.destroy();
   document = null;
@@ -238,6 +252,10 @@ async function load() {
     pageCount.value = loaded.numPages;
     await nextTick();
     await render();
+    if (sequence === loadSequence && !error.value) {
+      pdfReady.value = true;
+      await applyAnchor(props.anchor, true);
+    }
   } catch (failure) {
     if (sequence === loadSequence)
       error.value =
@@ -461,17 +479,21 @@ watch(
   },
   { immediate: true },
 );
+async function applyAnchor(anchor, initializing = false) {
+  if (!anchor || !pdfReady.value || (loading.value && !initializing)) return;
+  const blockId = anchor.blockId || anchor.sourceBlockIds?.[0] || anchor.id;
+  const block = blocks.value.find((item) => item.id === blockId);
+  if (block) await goBlock(block);
+  else await goPage(anchor.page || anchor.pageNo || 1);
+}
 watch(
   () => props.anchor,
-  async (anchor) => {
-    if (!anchor) return;
-    const block = blocks.value.find(
-      (item) => item.id === (anchor.blockId || anchor.id),
-    );
-    if (block) await goBlock(block);
-    else await goPage(anchor.page || anchor.pageNo || 1);
-  },
+  (anchor) => applyAnchor(anchor),
   { deep: true },
+);
+watch(
+  () => props.structure,
+  () => applyAnchor(props.anchor),
 );
 onBeforeUnmount(() => {
   ++loadSequence;

@@ -2,6 +2,7 @@ package com.cupk.research.core;
 
 import com.cupk.research.documents.ResearchDocuments;
 import com.cupk.research.analysis.ResearchAnalysis;
+import com.cupk.research.analysis.CitationRelevance;
 import jakarta.annotation.PostConstruct;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -40,7 +41,8 @@ public class ResearchOperations {
 
     @SuppressWarnings("unchecked") private Map<String,Object> importReferences(ResearchTasks.TaskContext context, Map<String,Object> input) {
         var paper = store.get(context.projectId(), "paper", string(input, "paperId"));
-        var references = records(paper.get("references"));
+        var rankedReferences = CitationRelevance.rank(paper);
+        var references = rankedReferences.stream().filter(ref -> Boolean.TRUE.equals(input.get("includeBackground")) || Set.of("METHOD_DEPENDENCY", "EXPERIMENTAL_COMPARISON").contains(ref.get("category"))).toList();
         int max = Math.min(20, Math.max(1, input.get("maxPapers") instanceof Number n ? n.intValue() : 5));
         var imported = new ArrayList<Map<String,Object>>(); var missing = new ArrayList<Map<String,Object>>();
         for (var reference : references.subList(0, Math.min(max, references.size()))) {
@@ -51,8 +53,8 @@ public class ResearchOperations {
             catch (java.util.concurrent.CancellationException failure) { throw failure; }
             catch (Exception failure) { missing.add(Map.of("reference", reference, "reason", "未取得准确匹配的开放全文，请从检索结果确认或上传原件")); }
         }
-        if (references.isEmpty()) throw new ResearchInputRequired("原文尚无可解析的References，请完成学术结构解析后重试");
-        return Map.of("status", missing.isEmpty() ? "SUCCEEDED" : "PARTIAL", "papers", imported, "missing", missing);
+        if (references.isEmpty()) throw new ResearchInputRequired("未找到带方法或实验关联上下文的引用，请核对参考文献后设置includeBackground或直接选择原件");
+        return Map.of("status", missing.isEmpty() ? "SUCCEEDED" : "PARTIAL", "papers", imported, "missing", missing, "referenceAssessment", rankedReferences);
     }
 
     private Map<String,Object> importPaper(ResearchTasks.TaskContext context, Map<String,Object> input) {
@@ -63,7 +65,7 @@ public class ResearchOperations {
         context.checkpoint("下载开放全文", 5);
         String url = string(input, "pdfUrl");
         if (url.isBlank()) {
-            var search = discovery.search(string(input, "title"), "arxiv");
+            var search = discovery.searchExactTitle(string(input, "title"));
             var candidates = records(search.get("papers"));
             if (candidates.isEmpty()) throw new ResearchInputRequired("未找到可下载的开放全文，请上传PDF后重新确认任务");
             String expected = normalize(string(input, "title"));
@@ -92,13 +94,17 @@ public class ResearchOperations {
         String project = context.projectId();
         var task = store.get(project, "task", context.taskId());
         var outputs = new LinkedHashMap<String,Object>(map(task, "outputs"));
-        var selected = new ArrayList<>(ids(input));
-        if (input.get("sourceVersions") instanceof Map<?,?> versions) for (String paperId : selected) {
+        var requested = ids(input);
+        var selected = new ArrayList<>(requested);
+        if (outputs.get("search") instanceof Map<?,?> found && found.get("importedPaperIds") instanceof List<?> imported)
+            selected.addAll(imported.stream().map(Object::toString).filter(id -> !selected.contains(id)).toList());
+        Object expectedVersions = task.containsKey("resolvedSourceVersions") ? task.get("resolvedSourceVersions") : input.get("sourceVersions");
+        if (expectedVersions instanceof Map<?,?> versions) for (String paperId : selected) {
+            // A search can be cached before its newly imported papers have been parsed and pinned.
+            if (!versions.containsKey(paperId) && !requested.contains(paperId)) continue;
             var paper = store.get(project, "paper", paperId);
             if (!Objects.equals(versions.get(paperId), pin(paper))) throw new ResearchInputRequired("输入论文版本已变化，请重新确认科研任务范围");
         }
-        if (outputs.get("search") instanceof Map<?,?> found && found.get("importedPaperIds") instanceof List<?> imported)
-            selected.addAll(imported.stream().map(Object::toString).filter(id -> !selected.contains(id)).toList());
         List<String> steps;
         if (task.get("plan") instanceof List<?> savedPlan) steps = savedPlan.stream().map(Object::toString).toList();
         else {
@@ -137,6 +143,9 @@ public class ResearchOperations {
                             context.checkpoint("解析论文 " + (parsed.size() + 1) + "/" + selected.size(), 10);
                             parsed.add(summary(documents.parse(project, id, context)));
                         }
+                        var resolved = new LinkedHashMap<String,Object>();
+                        for (String id : selected) resolved.put(id, pin(store.get(project, "paper", id)));
+                        tasks.update(project, context.taskId(), Map.of("resolvedSourceVersions", resolved));
                         yield Map.of("papers", parsed, "status", parsed.stream().anyMatch(p -> Set.of("PARTIAL", "FAILED").contains(p.get("status"))) ? "PARTIAL" : "SUCCEEDED");
                     }
                     case "compare" -> documents.ask(project, selected, string(input, "topic"));
@@ -158,7 +167,7 @@ public class ResearchOperations {
     public Map<String,Object> refresh(String project, int owner, String id) {
         auth.requireActive(owner); store.requireProject(project, owner);
         var subscription = store.get(project, "subscription", id);
-        var result = discovery.search(string(subscription, "query"), "arxiv");
+        var result = discovery.searchLatest(string(subscription, "query"));
         if (!((List<?>) result.get("errors")).isEmpty()) {
             subscription.put("error", result.get("errors"));
             return store.put(project, "subscription", id, subscription);

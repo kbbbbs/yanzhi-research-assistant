@@ -26,9 +26,11 @@ import java.util.regex.Pattern;
 /** Scientific documents use project-private originals and immutable source anchors. */
 @Service
 public class ResearchDocuments {
+    public static final String PARSER_VERSION="source-lines-v2";
     public static final long MAX_BYTES=200L*1024*1024;
     public static final int MAX_PAGES=1000;
     private static final int MAX_PAGE_TEXT=200_000;
+    private static final String EMBEDDING_WARNING="Embedding暂不可用，实际索引为关键词模式，可重试建立向量";
     private final ResearchStore store;
     private final ResearchModel model;
     private final RuntimeModelProperties properties;
@@ -75,7 +77,22 @@ public class ResearchDocuments {
 
     public Map<String,Object> parse(String projectId,String paperId,ResearchTasks.TaskContext task) {
         var paper=store.get(projectId,"paper",paperId);
-        if("READY".equals(paper.get("status")))return repairCachedVersion(projectId,paper);
+        boolean parserChanged=!PARSER_VERSION.equals(paper.get("parserVersion"));
+        if("READY".equals(paper.get("status")) && !parserChanged) {
+            boolean embeddingChanged=model.embeddingConfigured() && (!"HYBRID".equals(paper.get("actualMode"))
+                    || !embeddingFingerprint().equals(paper.get("embeddingFingerprint")));
+            if(embeddingChanged)return rebuildIndex(projectId,paper,task);
+            return repairCachedVersion(projectId,paper);
+        }
+        if(parserChanged && !list(paper.get("blocks")).isEmpty()) {
+            int previousRevision=integer(paper.get("parseRevision"),1);
+            var previous=new LinkedHashMap<>(paper);previous.put("paperId",paperId);
+            previous.putIfAbsent("parserVersion","legacy-word-fragments-v1");
+            store.put(projectId,"paper_revision",uuid(paperId+":parse:"+previousRevision),previous);
+            paper.put("parseRevision",previousRevision+1);
+            paper.remove("indexVersion");
+        }
+        paper.put("parserVersion",PARSER_VERSION);
         Path source=store.file(projectId,Objects.toString(paper.get("fileRef"),""));
         paper.put("status","PARSING");store.put(projectId,"paper",paperId,paper);
         var pages=new ArrayList<Map<String,Object>>();var warnings=new ArrayList<String>();
@@ -210,15 +227,40 @@ public class ResearchDocuments {
         warnings.add("GROBID结构已保存；标题层级、表格单元格与复杂公式仍需原页核验");
     }
 
+    private Map<String,Object> rebuildIndex(String project,Map<String,Object> paper,ResearchTasks.TaskContext task) {
+        String paperId=paper.get("id").toString(),previousIndex=Objects.toString(paper.get("indexVersion"),"");
+        if(!previousIndex.isBlank()) {
+            var snapshot=new LinkedHashMap<>(paper);snapshot.put("paperId",paperId);
+            store.put(project,"paper_index",uuid(paperId+":index:"+previousIndex),snapshot);
+        }
+        checkpoint(task,"为现有正文更新语义索引",5);
+        var warnings=new ArrayList<String>();
+        if(paper.get("warnings") instanceof List<?> existing)for(Object warning:existing)warnings.add(Objects.toString(warning));
+        index(project,paper,List.of(),task,warnings);paper.put("warnings",warnings);
+        return store.put(project,"paper",paperId,paper);
+    }
+
+    private String embeddingFingerprint() {
+        var endpoint=properties.getEmbedding();
+        return ScholarlyStructureParser.digest(endpoint.getBaseUrl().replaceAll("/+$","")+"\n"+endpoint.getModel());
+    }
+
     private void index(String project,Map<String,Object> paper,List<Map<String,Object>> pages,ResearchTasks.TaskContext task,List<String> warnings) {
-        String paperId=paper.get("id").toString();String indexVersion=ScholarlyStructureParser.digest(paperId+":"+paper.get("sha256")+":"+paper.get("parseRevision")).substring(0,24);
+        String paperId=paper.get("id").toString();
+        int indexRevision=integer(paper.get("indexRevision"),0)+1;
+        boolean requested=model.embeddingConfigured();
+        String fingerprint=requested?embeddingFingerprint():"keyword";
+        // Stable pending identity lets a retry reuse successful batches, while a source or model
+        // change creates a distinct index. indexRevision is diagnostic metadata, not cache identity.
+        String indexVersion=indexIdentity(paper,fingerprint);
+        warnings.removeIf(EMBEDDING_WARNING::equals);
         var chunks=pageChunks(list(paper.get("blocks")));
         for(var chunk:chunks) {
             chunk.put("paperId",paperId);chunk.put("indexVersion",indexVersion);
             chunk.put("documentVersion",paper.get("documentVersion"));chunk.put("parseRevision",paper.get("parseRevision"));
         }
         // Page-paragraph indexing is bounded in batches. Existing vectors are reused on resume.
-        boolean vectors=model.embeddingConfigured();
+        boolean vectors=requested;int dimensions=0;
         for(int start=0;start<chunks.size();start+=8) {
             checkpoint(task,"建立索引 "+Math.min(chunks.size(),start+8)+" / "+chunks.size(),78+(int)(17.0*(start+1)/Math.max(1,chunks.size())));
             var batch=chunks.subList(start,Math.min(chunks.size(),start+8));
@@ -226,8 +268,13 @@ public class ResearchDocuments {
             for(var chunk:batch) {
                 try {
                     var existing=store.get(project,"chunk",uuid(paperId+":"+chunk.get("id")+":"+indexVersion));
-                    if(Objects.equals(existing.get("embeddingModel"),properties.getEmbedding().getModel()) && existing.get("vector")!=null) {
-                        chunk.put("vector",existing.get("vector"));chunk.put("embeddingModel",existing.get("embeddingModel"));
+                    if(Objects.equals(existing.get("embeddingFingerprint"),fingerprint) && existing.get("vector")!=null) {
+                        int cachedDimensions=vector(existing.get("vector")).length;
+                        if(cachedDimensions<1 || (dimensions>0 && dimensions!=cachedDimensions)) {
+                            completeCache=false;continue;
+                        }
+                        dimensions=cachedDimensions;
+                        chunk.put("vector",existing.get("vector"));chunk.put("embeddingModel",existing.get("embeddingModel"));chunk.put("embeddingFingerprint",fingerprint);
                     } else completeCache=false;
                 } catch(org.springframework.web.server.ResponseStatusException absent){completeCache=false;}
             }
@@ -235,15 +282,46 @@ public class ResearchDocuments {
                 try {
                     var embeddings=model.embed(batch.stream().map(c->Objects.toString(c.get("text"),"")).toList());
                     if(embeddings.size()!=batch.size())throw new IllegalStateException("Incomplete vector batch");
-                    for(int i=0;i<batch.size();i++) {batch.get(i).put("vector",embeddings.get(i));batch.get(i).put("embeddingModel",properties.getEmbedding().getModel());}
-                } catch(RuntimeException failure){vectors=false;warnings.add("Embedding暂不可用，实际索引为关键词模式，可重试建立向量");}
+                    for(int i=0;i<batch.size();i++) {
+                        var vector=embeddings.get(i);
+                        if(vector.length<1 || vector.length>4096 || Arrays.stream(vector).anyMatch(value->!Double.isFinite(value))
+                                || (dimensions>0 && dimensions!=vector.length))throw new IllegalStateException("Embedding dimension or value mismatch");
+                        dimensions=vector.length;batch.get(i).put("vector",vector);batch.get(i).put("embeddingModel",properties.getEmbedding().getModel());batch.get(i).put("embeddingFingerprint",fingerprint);
+                    }
+                } catch(RuntimeException failure){vectors=false;warnings.add(EMBEDDING_WARNING);}
             }
             for(var chunk:batch)store.put(project,"chunk",uuid(paperId+":"+chunk.get("id")+":"+indexVersion),chunk);
         }
-        paper.put("indexVersion",indexVersion);paper.put("chunkCount",chunks.size());paper.put("actualMode",vectors?"HYBRID":"KEYWORD");
+        if(requested && !vectors) {
+            // Keep successful target vectors as pending cache. Serve a separate complete lexical
+            // snapshot until all target batches are ready, so the active snapshot stays consistent.
+            String keywordIndex=indexIdentity(paper,"keyword");
+            for(var chunk:chunks) {
+                var lexical=new LinkedHashMap<>(chunk);lexical.put("indexVersion",keywordIndex);
+                lexical.remove("vector");lexical.remove("embeddingModel");lexical.remove("embeddingFingerprint");
+                store.put(project,"chunk",uuid(paperId+":"+chunk.get("id")+":"+keywordIndex),lexical);
+            }
+            indexVersion=keywordIndex;
+        }
+        paper.put("indexVersion",indexVersion);paper.put("indexRevision",indexRevision);paper.put("chunkCount",chunks.size());paper.put("actualMode",vectors?"HYBRID":"KEYWORD");
+        if(vectors) {paper.put("embeddingFingerprint",fingerprint);paper.put("embeddingModel",properties.getEmbedding().getModel());paper.put("embeddingDimensions",dimensions);}
+        else {paper.remove("embeddingFingerprint");paper.remove("embeddingModel");paper.remove("embeddingDimensions");}
+    }
+
+    private static String indexIdentity(Map<String,Object> paper,String fingerprint) {
+        return ScholarlyStructureParser.digest(paper.get("id")+":"+paper.get("sha256")+":"+paper.get("parseRevision")+":"+fingerprint).substring(0,24);
     }
 
     public Map<String,Object> structure(String project,String paperId) { return repairCachedVersion(project,store.get(project,"paper",paperId)); }
+
+    public Map<String,Object> structure(String project,String paperId,int parseRevision) {
+        if(parseRevision<1)throw new IllegalArgumentException("解析修订必须为正整数");
+        var current=store.get(project,"paper",paperId);
+        if(integer(current.get("parseRevision"),1)==parseRevision)return repairCachedVersion(project,current);
+        var historical=store.get(project,"paper_revision",uuid(paperId+":parse:"+parseRevision));
+        var result=new LinkedHashMap<>(historical);result.put("snapshotId",historical.get("id"));result.put("id",paperId);
+        return result;
+    }
 
     public Map<String,Object> resolveDuplicate(String project,String paperId,String decision) {
         if(!Set.of("KEEP_BOTH","PREFER_EXISTING","PREFER_NEW").contains(decision))throw new IllegalArgumentException("请选择保留策略");

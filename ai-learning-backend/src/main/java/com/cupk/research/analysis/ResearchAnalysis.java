@@ -226,7 +226,8 @@ public class ResearchAnalysis {
             if (!key.isBlank()) unique.putIfAbsent(key, candidate);
             if (unique.size() >= 200) break;
         }
-        var local = store.list(projectId,"paper");
+        if (unique.isEmpty()) return Map.of("papers", List.of(), "actualMode", "KEYWORD", "warning", "暂无订阅候选");
+        var local = store.listPaperSummaries(projectId);
         String interests = String.join(" ", local.stream().map(this::description).toList());
         var feedback = store.list(projectId,"feedback");
         Map<String,Integer> preferences = new HashMap<>();
@@ -486,7 +487,7 @@ public class ResearchAnalysis {
     }
 
     private String description(Map<String,Object> paper) {
-        return text(paper,"title")+" "+Objects.toString(paper.getOrDefault("abstractText",paper.getOrDefault("abstract","")),"");
+        return text(paper,"title")+" "+Objects.toString(paper.getOrDefault("abstractText",paper.getOrDefault("abstract",map(paper.get("metadata")).getOrDefault("abstract",""))),"");
     }
     private static int year(Map<String,Object> paper) {
         Object year=paper.get("year");if(year==null)year=map(paper.get("metadata")).get("year");

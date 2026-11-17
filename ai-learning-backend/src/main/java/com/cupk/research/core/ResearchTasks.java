@@ -109,7 +109,7 @@ public class ResearchTasks {
         var task = store.get(project, "task", id);
         if (!"WAITING_INPUT".equals(task.get("status"))) throw new IllegalArgumentException("该任务当前未等待补充输入");
         if (task.containsKey("outputs")) task.put("previousOutputs", task.get("outputs"));
-        task.remove("outputs"); task.remove("plan"); task.remove("error"); task.remove("result");
+        task.remove("outputs"); task.remove("plan"); task.remove("error"); task.remove("result"); task.remove("resolvedSourceVersions");
         task.put("input", new LinkedHashMap<>(input)); task.put("status", "QUEUED"); task.put("step", "已确认新范围，等待继续");
         return store.put(project, "task", id, task);
     }

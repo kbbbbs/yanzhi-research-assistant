@@ -23,8 +23,8 @@ public final class ScholarlyStructureParser {
         String sectionId="", title="";
         boolean inReferences=false;
         Map<String,Object> pendingReference=null;
-        var fontLevels=fontLevels(pages);
         String visualTitle=visualTitle(pages);
+        var fontLevels=fontLevels(pages,visualTitle);
         for (var page : pages) {
             int pageNo=((Number)page.get("page")).intValue();
             List<Map<String,Object>> lines = lines(page);
@@ -78,15 +78,17 @@ public final class ScholarlyStructureParser {
         return result;
     }
 
-    private List<Double> fontLevels(List<Map<String,Object>> pages) {
-        var sizes=new TreeSet<Double>(Comparator.reverseOrder());
+    private List<Double> fontLevels(List<Map<String,Object>> pages,String title) {
+        var histogram=new HashMap<Double,Integer>();var sizes=new TreeSet<Double>(Comparator.reverseOrder());
         for(var page:pages)for(var line:lines(page)) {
             String text=Objects.toString(line.get("text"),"");
-            if(line.get("fontSize") instanceof Number size && text.length()<100 && !text.matches(".*[.!?。]$"))sizes.add(Math.rint(size.doubleValue()*2)/2);
+            if(line.get("fontSize") instanceof Number size) {
+                double rounded=Math.rint(size.doubleValue()*2)/2;histogram.merge(rounded,text.length(),Integer::sum);
+                if(text.length()<100 && !text.equals(title) && !text.matches(".*[.!?。]$"))sizes.add(rounded);
+            }
         }
-        var result=new ArrayList<>(sizes);
-        if(result.size()>2)result.removeFirst();
-        return result;
+        double body=histogram.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(0.0);
+        return sizes.stream().filter(size->size>body*1.12).limit(3).toList();
     }
     private String visualTitle(List<Map<String,Object>> pages) {
         if(pages.isEmpty())return "";
@@ -102,12 +104,12 @@ public final class ScholarlyStructureParser {
         if(!(line.get("fontSize") instanceof Number size) || text.equals(title) || text.length()>100 || text.matches(".*[.!?。]$"))return 0;
         int index=levels.indexOf(Math.rint(size.doubleValue()*2)/2);
         // The smallest source font is the body text. Heading levels are relative to the remaining sizes.
-        return index<0 || index>=levels.size()-1?0:Math.min(3,index+1);
+        return index<0?0:Math.min(3,index+1);
     }
 
     @SuppressWarnings("unchecked")
     private List<Map<String,Object>> lines(Map<String,Object> page) {
-        if (page.get("lines") instanceof List<?> value && !value.isEmpty()) return (List<Map<String,Object>>)value;
+        if (page.get("lines") instanceof List<?> value && !value.isEmpty()) return PageLineNormalizer.normalize((List<Map<String,Object>>)value);
         return Arrays.stream(Objects.toString(page.get("text"),"").split("\\R")).map(s->Map.<String,Object>of("text",s)).toList();
     }
     private Map<String,Object> reference(String label,String raw,String block,int page) {

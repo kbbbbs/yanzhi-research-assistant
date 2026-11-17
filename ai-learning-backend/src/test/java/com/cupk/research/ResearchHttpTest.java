@@ -19,6 +19,13 @@ import static org.junit.jupiter.api.Assertions.*;
 class ResearchHttpTest {
     @Autowired MockMvc http;
     @Autowired ObjectMapper json;
+    @Autowired org.springframework.context.ApplicationContext context;
+
+    @Test void independentApplicationDoesNotCreateTeachingOrDefaultProviderServices() {
+        assertTrue(context.getBeansOfType(com.cupk.aiacademy.rag.NativeRagService.class).isEmpty());
+        assertTrue(context.getBeansOfType(org.neo4j.driver.Driver.class).isEmpty());
+        assertTrue(context.getBeansOfType(org.springframework.ai.openai.OpenAiChatModel.class).isEmpty());
+    }
 
     String login(String username) throws Exception {
         var response = http.perform(post("/api/research/auth/login").contentType("application/json")

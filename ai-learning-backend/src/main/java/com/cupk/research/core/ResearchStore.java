@@ -41,7 +41,16 @@ public class ResearchStore {
 
     @PostConstruct public void initialize() {
         db.execute("CREATE TABLE IF NOT EXISTS research_project(id VARCHAR(36) PRIMARY KEY, owner_id INTEGER NOT NULL, title VARCHAR(240) NOT NULL, created_at VARCHAR(40) NOT NULL)");
-        db.execute("CREATE TABLE IF NOT EXISTS research_record(id VARCHAR(36) PRIMARY KEY, project_id VARCHAR(36) NOT NULL, kind VARCHAR(40) NOT NULL, revision INTEGER NOT NULL, data_json LONGTEXT NOT NULL, created_at VARCHAR(40) NOT NULL, updated_at VARCHAR(40) NOT NULL)");
+        db.execute("CREATE TABLE IF NOT EXISTS research_record(id VARCHAR(36) PRIMARY KEY, project_id VARCHAR(36) NOT NULL, kind VARCHAR(40) NOT NULL, revision INTEGER NOT NULL, data_json LONGTEXT NOT NULL, summary_json LONGTEXT, created_at VARCHAR(40) NOT NULL, updated_at VARCHAR(40) NOT NULL)");
+        try (var connection = db.getDataSource().getConnection()) {
+            var metadata = connection.getMetaData();
+            String table = metadata.storesUpperCaseIdentifiers() ? "RESEARCH_RECORD" : "research_record";
+            boolean exists = false;
+            try (var columns = metadata.getColumns(null, null, table, null)) {
+                while (columns.next()) if ("summary_json".equalsIgnoreCase(columns.getString("COLUMN_NAME"))) exists = true;
+            }
+            if (!exists) db.execute("ALTER TABLE research_record ADD COLUMN summary_json LONGTEXT");
+        } catch (java.sql.SQLException failure) { throw new IllegalStateException("Cannot migrate research summaries", failure); }
         try { Files.createDirectories(storage); }
         catch (Exception failure) { throw new IllegalStateException("Cannot initialize research storage", failure); }
     }
@@ -78,8 +87,9 @@ public class ResearchStore {
         record.put("id", recordId); record.put("projectId", projectId); record.put("revision", revision);
         record.put("createdAt", old == null ? now : old.get("createdAt")); record.put("updatedAt", now);
         String encoded = encode(record);
-        if (old == null) db.update("INSERT INTO research_record(id,project_id,kind,revision,data_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", recordId, projectId, kind, revision, encoded, now, now);
-        else if (db.update("UPDATE research_record SET revision=?,data_json=?,updated_at=? WHERE id=? AND project_id=? AND kind=? AND revision=?", revision, encoded, now, recordId, projectId, kind, revision - 1) != 1)
+        String summary = "paper".equals(kind) ? encode(paperSummary(record)) : null;
+        if (old == null) db.update("INSERT INTO research_record(id,project_id,kind,revision,data_json,summary_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)", recordId, projectId, kind, revision, encoded, summary, now, now);
+        else if (db.update("UPDATE research_record SET revision=?,data_json=?,summary_json=?,updated_at=? WHERE id=? AND project_id=? AND kind=? AND revision=?", revision, encoded, summary, now, recordId, projectId, kind, revision - 1) != 1)
             throw new ResponseStatusException(CONFLICT, "内容已更新，请刷新后重试");
         return record;
     }
@@ -104,6 +114,29 @@ public class ResearchStore {
 
     public List<Map<String,Object>> list(String projectId, String kind) {
         return db.queryForList("SELECT data_json FROM research_record WHERE project_id=? AND kind=? ORDER BY created_at", String.class, projectId, kind).stream().map(this::decode).toList();
+    }
+
+    public synchronized List<Map<String,Object>> listPaperSummaries(String projectId) {
+        var result = new ArrayList<Map<String,Object>>();
+        for (var row : db.queryForList("SELECT id,revision,summary_json FROM research_record WHERE project_id=? AND kind='paper' ORDER BY created_at", projectId)) {
+            String summary = (String) row.get("summary_json");
+            if (summary == null) {
+                var paper = get(projectId, "paper", row.get("id").toString());
+                summary = encode(paperSummary(paper));
+                db.update("UPDATE research_record SET summary_json=? WHERE id=? AND revision=?", summary, row.get("id"), row.get("revision"));
+            }
+            result.add(decode(summary));
+        }
+        return result;
+    }
+
+    private Map<String,Object> paperSummary(Map<String,Object> paper) {
+        var result = new LinkedHashMap<String,Object>();
+        for (String field : List.of("id", "projectId", "revision", "title", "filename", "fileRef", "sha256", "status", "sourceVersion", "documentVersion", "parseRevision", "parserVersion", "indexVersion", "pageCount", "failedPages", "chunkCount", "actualMode", "duplicateCandidates", "duplicateDecision", "preferred", "archived", "metadata", "warnings", "createdAt", "updatedAt"))
+            if (paper.containsKey(field)) result.put(field, paper.get(field));
+        for (String field : List.of("abstract", "abstractText", "authors", "year", "doi", "arxivId", "sourceUrl", "pdfUrl", "githubUrl"))
+            if (paper.containsKey(field)) result.put(field, paper.get(field));
+        return result;
     }
 
     public List<Map<String,Object>> all(String kind) {

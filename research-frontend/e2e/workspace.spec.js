@@ -10,6 +10,7 @@ const paper = {
   pageCount: 1,
   sourceVersion: "v7",
   documentVersion: 1,
+  parseRevision: 2,
   metadata: { authors: ["A. Researcher"], year: 2017 },
 };
 const blocks = [
@@ -153,6 +154,7 @@ async function setup(
               {
                 paperId: "paper-a",
                 blockId: "paragraph-a",
+                parseRevision: 1,
                 page: 1,
                 quote: blocks[0].text,
                 title: paper.title,
@@ -234,10 +236,21 @@ test("login, library and a scoped answer link back to authenticated PDF", async 
   await expect(page.getByText("The paper uses attention [1].")).toBeVisible({
     timeout: 10000,
   });
+  const historicalStructure = page.waitForRequest(
+    (request) =>
+      request.url().includes("/papers/paper-a/structure?parseRevision=1"),
+    { timeout: 3000 },
+  );
   await page.locator(".source-card").click();
+  await historicalStructure;
   await expect(page.locator(".pdf-frame canvas")).toBeVisible();
   await expect(page.locator(".textLayer")).toContainText(
     "Attention uses queries",
+  );
+  await expect(page.locator(".reading-block.active")).toHaveAttribute(
+    "data-block-id",
+    "paragraph-a",
+    { timeout: 3000 },
   );
   await page.screenshot({
     path: "test-results/reader-desktop.png",
@@ -402,6 +415,52 @@ test("waiting task resumes after explicit range confirmation", async ({
   await page.getByRole("button", { name: "补充后继续", exact: true }).click();
   await page.getByRole("button", { name: "确认继续", exact: true }).click();
   await expect(page.locator(".task-card .status-pill")).toHaveText("排队中");
+});
+
+test("reader disables page changes and translation until the first PDF text layer is initialized", async ({
+  page,
+}) => {
+  await setup(page);
+  let release;
+  const pendingPdf = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/api/research/projects/p1/papers/paper-a/file",
+    async (route) => {
+      await pendingPdf;
+      await route.fulfill({
+        contentType: "application/pdf",
+        body: pdfBuffer(),
+      });
+    },
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "阅读", exact: true }).click();
+  try {
+    await expect(
+      page.getByText("正在加载原文…", { exact: true }),
+    ).toBeVisible();
+    await expect(page.locator(".pager input")).toBeDisabled({ timeout: 3000 });
+    await expect(
+      page.getByRole("button", { name: "上一页", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "下一页", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "翻译全文", exact: true }),
+    ).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(page.locator(".textLayer")).toContainText(
+    "Attention uses queries",
+  );
+  await expect(page.locator(".pager input")).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "翻译全文", exact: true }),
+  ).toBeEnabled();
 });
 
 test("small-screen library retains upload and task controls", async ({

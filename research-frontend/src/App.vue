@@ -1615,9 +1615,16 @@ async function openPaper(paper, anchor = null) {
 }
 async function selectReadingPaper() {
   const selected = readingPaperId.value;
+  const revision = Number(readingAnchor.value?.parseRevision);
+  const historical =
+    readingAnchor.value &&
+    (!readingAnchor.value.paperId ||
+      readingAnchor.value.paperId === selected) &&
+    Number.isInteger(revision) &&
+    revision > 0;
   await perform(async () => {
     const structure = await request(
-      `${projectPath()}/papers/${selected}/structure`,
+      `${projectPath()}/papers/${selected}/structure${historical ? `?parseRevision=${revision}` : ""}`,
     );
     if (selected === readingPaperId.value) readingStructure.value = structure;
   });

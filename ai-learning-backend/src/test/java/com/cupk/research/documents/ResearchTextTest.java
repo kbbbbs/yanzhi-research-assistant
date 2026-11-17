@@ -51,4 +51,29 @@ class ResearchTextTest {
         assertTrue(ScientificNumbers.covered("使用8块P100 GPU","使用八块P100 GPU"));
         assertFalse(ScientificNumbers.covered("8","0.8"));
     }
+    @Test void wordCallbacksMergeIntoSourceLineWithoutCrossingColumnGutter() {
+        var page=Map.<String,Object>of("page",1,"lines",List.of(
+                // Cover-word coordinates read from the actual 541-page UDL source, normalized by 612x792.
+                Map.of("text","Understanding","fontSize",17.215,"bbox",List.of(157.848/612,156.53271/792,282.96662/612,173.74771/792)),
+                Map.of("text","Deep","fontSize",17.215,"bbox",List.of(289.425/612,156.53271/792,332.686295/612,173.74771/792)),
+                Map.of("text","Learning","fontSize",17.215,"bbox",List.of(339.14195443/612,156.53271/792,413.54518443/612,173.74771/792)),
+                Map.of("text","Left","fontSize",10,"bbox",List.of(.10,.30,.17,.315)),
+                Map.of("text","column","fontSize",10,"bbox",List.of(.18,.30,.28,.315)),
+                Map.of("text","Right","fontSize",10,"bbox",List.of(.58,.30,.66,.315)),
+                Map.of("text","column","fontSize",10,"bbox",List.of(.67,.30,.77,.315))));
+        var structure=new ScholarlyStructureParser().fromPages("book",1,List.of(page));
+        var blocks=(List<Map<String,Object>>)structure.get("blocks");
+        assertEquals("Understanding Deep Learning",structure.get("title"));
+        assertEquals(3,blocks.size());
+        assertEquals("Left column",blocks.get(1).get("text"));
+        assertEquals("Right column",blocks.get(2).get("text"));
+        assertEquals(List.of(157.848/612,156.53271/792,413.54518443/612,173.74771/792),blocks.getFirst().get("bbox"));
+    }
+    @Test void adjacentCjkFragmentsDoNotAcquireInventedWordSpaces() {
+        var page=Map.<String,Object>of("page",1,"lines",List.of(
+                Map.of("text","深度","fontSize",16,"bbox",List.of(.1,.1,.15,.13)),
+                Map.of("text","学习","fontSize",16,"bbox",List.of(.155,.1,.205,.13))));
+        var structure=new ScholarlyStructureParser().fromPages("book",1,List.of(page));
+        assertEquals("深度学习",((List<Map<String,Object>>)structure.get("blocks")).getFirst().get("text"));
+    }
 }

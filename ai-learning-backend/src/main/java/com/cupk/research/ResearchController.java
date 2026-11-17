@@ -2,6 +2,7 @@ package com.cupk.research;
 
 import com.cupk.research.core.*;
 import com.cupk.research.documents.ResearchDocuments;
+import com.cupk.research.analysis.CitationRelevance;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -42,7 +43,7 @@ public class ResearchController {
     @PostMapping("/projects") public Map<String,Object> createProject(HttpServletRequest request, @RequestBody Map<String,Object> input) { return store.createProject(auth.require(request), string(input, "title")); }
     @GetMapping("/projects/{project}") public Map<String,Object> project(HttpServletRequest request, @PathVariable String project) { return store.requireProject(project, auth.require(request)); }
 
-    @GetMapping("/projects/{project}/papers") public List<Map<String,Object>> papers(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "paper").stream().filter(p -> !Boolean.TRUE.equals(p.get("archived"))).toList(); }
+    @GetMapping("/projects/{project}/papers") public List<Map<String,Object>> papers(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.listPaperSummaries(project).stream().filter(p -> !Boolean.TRUE.equals(p.get("archived"))).toList(); }
     @PostMapping(value = "/projects/{project}/papers", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String,Object> upload(HttpServletRequest request, @PathVariable String project, @RequestParam("files") List<MultipartFile> files) throws Exception {
         int owner = owner(request, project);
@@ -64,7 +65,11 @@ public class ResearchController {
         var paper = store.get(project, "paper", id); paper.put("archived", true); store.put(project, "paper", id, paper);
         return Map.of("deleted", true);
     }
-    @GetMapping("/projects/{project}/papers/{id}/structure") public Map<String,Object> structure(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return documents.structure(project, id); }
+    @GetMapping("/projects/{project}/papers/{id}/structure") public Map<String,Object> structure(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestParam(required = false) Integer parseRevision) {
+        owner(request, project);
+        return parseRevision == null ? documents.structure(project, id) : documents.structure(project, id, parseRevision);
+    }
+    @GetMapping("/projects/{project}/papers/{id}/references") public List<Map<String,Object>> references(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return CitationRelevance.rank(store.get(project, "paper", id)); }
     @GetMapping("/projects/{project}/papers/{id}/file") public ResponseEntity<Resource> original(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
         owner(request, project); var paper = store.get(project, "paper", id);
         return file(project, string(paper, "fileRef"), string(paper, "filename"), true);

@@ -25,13 +25,15 @@ class ResearchDocumentsTest {
     ResearchStore store;
     ResearchDocuments documents;
     ResearchModel model;
+    RuntimeModelProperties properties;
     String project;
 
     @BeforeEach void setup() {
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
         store=new ResearchStore(new JdbcTemplate(ds),new ObjectMapper(),temp.toString());store.initialize();
         model=mock(ResearchModel.class);
-        documents=new ResearchDocuments(store,model,new RuntimeModelProperties(),new ObjectMapper(),new GrobidAdapter(""));
+        properties=new RuntimeModelProperties();
+        documents=new ResearchDocuments(store,model,properties,new ObjectMapper(),new GrobidAdapter(""));
         project=store.createProject(1,"test").get("id").toString();
     }
     @Test void real541PagePdfParsesAndResumeKeepsOneRecordPerPage() throws Exception {
@@ -99,6 +101,64 @@ class ResearchDocumentsTest {
         store.put(project,"page",pageId,Map.of("page",1,"nativeText","ar X i v : 1 7 0 6 . 0 3 7 6 2 v 7 [cs.CL] 2 Aug 2023","text","A normalized source paragraph.","status","TEXT_READY"));
         assertEquals("1706.03762v7",documents.structure(project,id).get("sourceVersion"));
         assertEquals("1706.03762v7",documents.parse(project,id).get("sourceVersion"));
+    }
+    @Test void parserUpgradePreservesOldStructureAndCreatesNewParseAndIndexVersions() {
+        var paper=uploadText("book.txt","Understanding Deep Learning\nA real paragraph about learning.");
+        String id=paper.get("id").toString();var old=documents.parse(project,id);
+        String oldIndex=old.get("indexVersion").toString();old.remove("parserVersion");old.put("title","Understanding");
+        old.put("blocks",List.of(Map.of("id","old-word-anchor","page",1,"text","Understanding","type","heading")));
+        store.put(project,"paper",id,old);
+        var upgraded=documents.parse(project,id);
+        assertEquals(2,upgraded.get("parseRevision"));assertNotEquals(oldIndex,upgraded.get("indexVersion"));
+        assertEquals("Understanding Deep Learning",upgraded.get("title"));assertNotNull(upgraded.get("parserVersion"));
+        var historical=documents.structure(project,id,1);
+        assertEquals(id,historical.get("id"));assertEquals("Understanding",historical.get("title"));
+        assertEquals(oldIndex,historical.get("indexVersion"));
+        assertEquals("old-word-anchor",((List<Map<String,Object>>)historical.get("blocks")).getFirst().get("id"));
+        assertEquals(2,documents.parse(project,id).get("parseRevision"));
+    }
+    @Test void configuredEmbeddingUpgradesReadyKeywordIndexAndPreservesSourceAndOldChunks() {
+        var paper=uploadText("paper.txt","Attention uses query key and value projections to represent token sequences.");
+        String id=paper.get("id").toString();var keyword=documents.parse(project,id);
+        assertEquals("KEYWORD",keyword.get("actualMode"));String oldIndex=keyword.get("indexVersion").toString();
+        var oldChunks=store.list(project,"chunk");
+        properties.getEmbedding().setModel("Qwen/Qwen3-VL-Embedding-8B");
+        when(model.embeddingConfigured()).thenReturn(true);
+        when(model.embed(anyList())).thenAnswer(call->((List<?>)call.getArgument(0)).stream().map(text->new double[]{.2,.8}).toList());
+        var upgraded=documents.parse(project,id);
+        assertEquals("HYBRID",upgraded.get("actualMode"));assertNotEquals(oldIndex,upgraded.get("indexVersion"));
+        assertEquals(keyword.get("documentVersion"),upgraded.get("documentVersion"));
+        assertEquals(keyword.get("parseRevision"),upgraded.get("parseRevision"));
+        assertEquals(keyword.get("blocks"),upgraded.get("blocks"));
+        for(var old:oldChunks)assertEquals(old.get("text"),store.get(project,"chunk",old.get("id").toString()).get("text"));
+        assertEquals(keyword.get("blocks"),documents.structure(project,id,((Number)keyword.get("parseRevision")).intValue()).get("blocks"));
+        String active=upgraded.get("indexVersion").toString();
+        assertEquals(active,documents.parse(project,id).get("indexVersion"));
+        var previousVectorChunks=store.list(project,"chunk").stream().filter(chunk->active.equals(chunk.get("indexVersion"))).toList();
+        properties.getEmbedding().setModel("another-non-gpt-embedding-model");
+        when(model.embed(anyList())).thenAnswer(call->((List<?>)call.getArgument(0)).stream().map(text->new double[]{.1,.2,.7}).toList());
+        var changedModel=documents.parse(project,id);
+        assertEquals("HYBRID",changedModel.get("actualMode"));assertEquals(3,changedModel.get("embeddingDimensions"));
+        assertNotEquals(active,changedModel.get("indexVersion"));assertEquals(keyword.get("parseRevision"),changedModel.get("parseRevision"));
+        for(var old:previousVectorChunks)assertEquals(2,((List<?>)store.get(project,"chunk",old.get("id").toString()).get("vector")).size());
+    }
+    @Test void embeddingBatchRetryReusesCompletedVectorsAndOnlyRequestsMissingBatches() {
+        var text=new StringBuilder();
+        for(int section=1;section<=17;section++)text.append(section).append(" Topic\nOriginal source paragraph for segment ").append(section).append(" describes attention and training.\n");
+        var paper=uploadText("batch-source.txt",text.toString());String id=paper.get("id").toString();
+        var original=documents.parse(project,id);assertEquals(17,original.get("chunkCount"));
+        properties.getEmbedding().setModel("Qwen/Qwen3-VL-Embedding-8B");when(model.embeddingConfigured()).thenReturn(true);
+        var attempts=new AtomicInteger();
+        when(model.embed(anyList())).thenAnswer(call->{
+            if(attempts.incrementAndGet()==2)throw new IllegalStateException("Simulated upstream embedding HTTP503");
+            return ((List<?>)call.getArgument(0)).stream().map(value->new double[]{.3,.7}).toList();
+        });
+        var failed=documents.parse(project,id);assertEquals("KEYWORD",failed.get("actualMode"));
+        assertEquals(original.get("indexVersion"),failed.get("indexVersion"));
+        var restored=documents.parse(project,id);assertEquals("HYBRID",restored.get("actualMode"));
+        assertEquals(4,attempts.get(),"The already-completed first batch must not be requested again");
+        assertEquals(original.get("parseRevision"),restored.get("parseRevision"));
+        assertEquals(original.get("blocks"),restored.get("blocks"));
     }
     @Test void translationCachesSegmentsAndPreservesFormula() {
         var paper=uploadText("formula.md","The coefficient $\\beta_1=0.9$ is used in [11].");documents.parse(project,paper.get("id").toString());
