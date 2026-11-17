@@ -5,6 +5,54 @@ export function normalizeList(value, key) {
   return [];
 }
 
+export function translationLanguage(artifact) {
+  const value =
+    artifact?.targetLanguage ||
+    artifact?.data?.targetLanguage ||
+    artifact?.title?.match(/ · (zh(?:-CN)?|en)$/i)?.[1];
+  return /^zh(?:-cn)?$/i.test(value || "") ? "zh" : value?.toLowerCase();
+}
+
+export function translationForReading(
+  artifacts,
+  paperId,
+  revision,
+  language,
+  sourceBlocks,
+) {
+  const blockIds = new Set(sourceBlocks.map((block) => String(block.id)));
+  return artifacts
+    .filter((artifact) => {
+      if (String(artifact.type).toLowerCase() !== "translation") return false;
+      if (
+        (artifact.paperId ||
+          artifact.data?.paperId ||
+          artifact.input?.paperId) !== paperId
+      )
+        return false;
+      if (translationLanguage(artifact) !== language) return false;
+      const sourceRevision = artifact.evidence?.find(
+        (source) => source.paperId === paperId,
+      )?.parseRevision;
+      if (sourceRevision != null && revision != null)
+        return Number(sourceRevision) === Number(revision);
+      const segments =
+        artifact.data?.segments ||
+        artifact.data?.blocks ||
+        artifact.blocks ||
+        artifact.data?.translations ||
+        [];
+      return segments.some((segment) =>
+        blockIds.has(
+          String(segment.sourceBlockId || segment.blockId || segment.id),
+        ),
+      );
+    })
+    .sort((a, b) =>
+      String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")),
+    )[0];
+}
+
 export function anchoredTranslation(source, artifact) {
   const translated =
     artifact?.data?.blocks ||

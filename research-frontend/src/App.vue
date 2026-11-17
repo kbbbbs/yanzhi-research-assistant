@@ -309,7 +309,7 @@
               v-model="readingPaperId"
               placeholder="选择论文"
               style="width: 280px"
-              @change="selectReadingPaper"
+              @change="changeReadingPaper"
               ><el-option
                 v-for="paper in papers"
                 :key="paper.id"
@@ -324,6 +324,8 @@
             :paper="selectedPaper"
             :structure="readingStructure"
             :translation="readingTranslation"
+            v-model:language="readingLanguage"
+            :translation-task="readingTranslationTask"
             :anchor="readingAnchor"
             @translate="translatePaper"
           />
@@ -1170,6 +1172,8 @@ import {
   isTerminalTask,
   paperTitle,
   safeFigureSpec,
+  translationForReading,
+  translationLanguage,
 } from "./state.js";
 
 const navigation = [
@@ -1244,6 +1248,7 @@ async function loadModels() {
 const readingPaperId = ref(""),
   readingStructure = ref(null),
   readingAnchor = ref(null),
+  readingLanguage = ref("zh"),
   question = ref(""),
   answer = ref(null),
   topic = ref(""),
@@ -1301,16 +1306,29 @@ const filteredPapers = computed(() =>
 const selectedPaper = computed(() =>
   papers.value.find((item) => item.id === readingPaperId.value),
 );
+let readingRequest = 0;
 const readingTranslation = computed(() =>
-  artifacts.value
-    .filter(
-      (item) =>
-        String(item.type).toUpperCase() === "TRANSLATION" &&
-        (item.paperId === readingPaperId.value ||
-          item.data?.paperId === readingPaperId.value ||
-          item.input?.paperId === readingPaperId.value),
-    )
-    .at(0),
+  translationForReading(
+    artifacts.value,
+    readingPaperId.value,
+    readingStructure.value?.parseRevision || selectedPaper.value?.parseRevision,
+    readingLanguage.value,
+    readingStructure.value?.blocks || [],
+  ),
+);
+const readingTranslationTask = computed(
+  () =>
+    tasks.value
+      .filter(
+        (task) =>
+          task.type?.toLowerCase() === "translate" &&
+          task.input?.paperId === readingPaperId.value &&
+          translationLanguage(task.input) === readingLanguage.value &&
+          ["QUEUED", "RUNNING", "FAILED", "CANCELLED"].includes(task.status),
+      )
+      .sort((a, b) =>
+        String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")),
+      )[0],
 );
 const analysisArtifacts = computed(() =>
   artifacts.value.filter((item) =>
@@ -1457,6 +1475,7 @@ async function createProject() {
 }
 async function changeProject() {
   ++projectSequence;
+  ++readingRequest;
   papers.value = [];
   tasks.value = [];
   artifacts.value = [];
@@ -1572,6 +1591,18 @@ function applyResult(task) {
 }
 function showResult(task) {
   applyResult(task);
+  if (task.result?.type?.toLowerCase() === "translation") {
+    const artifact = task.result;
+    const paperId = artifact.paperId || task.input?.paperId;
+    const paper = papers.value.find((item) => item.id === paperId);
+    if (paper) {
+      readingLanguage.value = translationLanguage(artifact) || "zh";
+      openPaper(
+        paper,
+        artifact.evidence?.find((source) => source.paperId === paperId) || null,
+      );
+    }
+  }
   if (task.result?.artifacts) {
     selectedArtifact.value = task.result.artifacts.at(-1);
     tab.value = "analysis";
@@ -1608,13 +1639,20 @@ function togglePaper(id) {
     : [...selectedPaperIds.value, id];
 }
 async function openPaper(paper, anchor = null) {
+  readingStructure.value = null;
   readingPaperId.value = paper.id;
   readingAnchor.value = anchor;
   tab.value = "reader";
   await selectReadingPaper();
 }
+async function changeReadingPaper() {
+  readingAnchor.value = null;
+  readingStructure.value = null;
+  await selectReadingPaper();
+}
 async function selectReadingPaper() {
   const selected = readingPaperId.value;
+  const sequence = ++readingRequest;
   const revision = Number(readingAnchor.value?.parseRevision);
   const historical =
     readingAnchor.value &&
@@ -1626,7 +1664,7 @@ async function selectReadingPaper() {
     const structure = await request(
       `${projectPath()}/papers/${selected}/structure${historical ? `?parseRevision=${revision}` : ""}`,
     );
-    if (selected === readingPaperId.value) readingStructure.value = structure;
+    if (sequence === readingRequest) readingStructure.value = structure;
   });
 }
 async function openSource(source) {
@@ -1699,6 +1737,14 @@ async function resolveDuplicate(decision) {
   });
 }
 async function translatePaper(targetLanguage) {
+  const readRevision = Number(
+    readingStructure.value?.parseRevision || selectedPaper.value?.parseRevision,
+  );
+  const currentRevision = Number(selectedPaper.value?.parseRevision);
+  if (readRevision && currentRevision && readRevision !== currentRevision) {
+    fail(new Error("当前为历史原文。请从论文库打开最新版本后提交全文翻译。"));
+    return;
+  }
   if (selectedPaper.value)
     await submitTask(
       `/papers/${selectedPaper.value.id}/translate`,

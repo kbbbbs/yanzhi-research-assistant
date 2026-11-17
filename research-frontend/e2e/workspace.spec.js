@@ -56,7 +56,7 @@ function pdfBuffer() {
 
 async function setup(
   page,
-  { artifacts = [], authenticated = true, initialTasks = [] } = {},
+  { artifacts = [], authenticated = true, initialTasks = [], onTranslate } = {},
 ) {
   let tasks = initialTasks;
   if (authenticated)
@@ -204,6 +204,21 @@ async function setup(
         body: JSON.stringify({ message: "Version conflict", code: "CONFLICT" }),
       });
       return;
+    } else if (
+      method === "POST" &&
+      path.endsWith("/translate") &&
+      onTranslate
+    ) {
+      const input = request.postDataJSON();
+      const result = onTranslate(input);
+      artifacts.push(result);
+      body = {
+        id: "translate-task",
+        type: "translate",
+        status: "QUEUED",
+        input,
+      };
+      tasks = [{ ...body, status: "SUCCEEDED", result, progress: 100 }];
     } else if (path.endsWith("/translate-selection"))
       body = { translation: "注意力使用查询、键和值。" };
     else body = [];
@@ -213,6 +228,85 @@ async function setup(
     });
   });
 }
+
+test("full Chinese translation uses the service language and displays only the current version and language", async ({
+  page,
+}) => {
+  const translation = (id, language, revision, text) => ({
+    id,
+    type: "translation",
+    title: `Attention · ${language}`,
+    paperId: paper.id,
+    evidence: [{ paperId: paper.id, parseRevision: revision }],
+    data: { segments: [{ blockId: "paragraph-a", translation: text }] },
+  });
+  await setup(page, {
+    artifacts: [
+      translation("old", "zh", 1, "旧版译文不应出现"),
+      translation("english", "en", 2, "English translation"),
+    ],
+    onTranslate: () => translation("new", "zh", 2, "注意力使用查询、键和值。"),
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "阅读", exact: true }).click();
+  const translate = page.getByRole("button", { name: "翻译全文" });
+  await expect(translate).toBeEnabled();
+  const request = page.waitForRequest(
+    (item) => item.method() === "POST" && item.url().endsWith("/translate"),
+  );
+  await translate.click();
+  expect((await request).postDataJSON()).toEqual({ targetLanguage: "zh" });
+  await expect(page.locator(".translated-paragraph")).toHaveText(
+    "注意力使用查询、键和值。",
+  );
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出译文" }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.md$/);
+  await page.locator(".reader-toolbar .el-select").click();
+  await page.getByRole("option", { name: "学术英文" }).click();
+  await expect(page.locator(".translated-paragraph")).toHaveText(
+    "English translation",
+  );
+});
+
+test("a saved translation task opens the translated source in the reader", async ({
+  page,
+}) => {
+  const translated = {
+    id: "saved-english",
+    type: "translation",
+    title: "Attention · en",
+    paperId: paper.id,
+    evidence: [{ paperId: paper.id, parseRevision: 2 }],
+    data: {
+      segments: [
+        { blockId: "paragraph-a", translation: "Saved English translation" },
+      ],
+    },
+  };
+  await setup(page, {
+    artifacts: [translated],
+    initialTasks: [
+      {
+        id: "saved-task",
+        type: "translate",
+        status: "SUCCEEDED",
+        input: { paperId: paper.id, targetLanguage: "en" },
+        result: translated,
+      },
+    ],
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "科研任务", exact: true }).click();
+  const structure = page.waitForRequest((request) =>
+    request.url().endsWith("/structure?parseRevision=2"),
+  );
+  await page.getByRole("button", { name: "查看结果", exact: true }).click();
+  await structure;
+  await expect(page.locator(".translated-paragraph")).toHaveText(
+    "Saved English translation",
+  );
+});
 
 test("login, library and a scoped answer link back to authenticated PDF", async ({
   page,
@@ -521,12 +615,10 @@ test("dense citation graph keeps labels apart and exposes complete titles withou
   const geometry = await page.locator(".citation-graph").evaluate((element) => {
     const graph = element._cyreg.cy;
     return {
-      nodes: graph
-        .nodes()
-        .map((node) => ({
-          data: node.data(),
-          box: node.renderedBoundingBox({ includeLabels: true }),
-        })),
+      nodes: graph.nodes().map((node) => ({
+        data: node.data(),
+        box: node.renderedBoundingBox({ includeLabels: true }),
+      })),
       edges: graph
         .edges()
         .map((edge) => [edge.data("source"), edge.data("target")]),

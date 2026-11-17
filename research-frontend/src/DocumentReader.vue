@@ -14,7 +14,7 @@
           :disabled="loading || !pdfReady"
           controls-position="right"
           size="small"
-          @change="render"
+          @change="goPage"
         /><span>/ {{ pageCount }}</span
         ><el-button
           size="small"
@@ -26,22 +26,26 @@
       <el-switch v-model="linked" active-text="联动定位" />
       <el-select
         v-model="targetLanguage"
+        aria-label="译文语言"
         :disabled="loading || !pdfReady"
         size="small"
         style="width: 105px"
-        ><el-option label="简体中文" value="zh-CN" /><el-option
+        ><el-option label="简体中文" value="zh" /><el-option
           label="学术英文"
           value="en"
       /></el-select>
       <el-button
         size="small"
-        :disabled="loading || !pdfReady"
+        :disabled="loading || !pdfReady || translationPending"
         @click="$emit('translate', targetLanguage)"
         >翻译全文</el-button
       >
       <el-button v-if="translation" size="small" @click="exportTranslation"
         >导出译文</el-button
       >
+      <span v-if="translationStatus" class="muted" role="status">
+        {{ translationStatus }}
+      </span>
     </div>
     <div class="reader-grid">
       <nav class="reader-outline" aria-label="论文目录">
@@ -49,6 +53,7 @@
         <button
           v-for="section in sections"
           :key="section.id"
+          :disabled="!pdfReady"
           :style="{
             paddingLeft: `${8 + (Number(section.level || 1) - 1) * 12}px`,
           }"
@@ -61,6 +66,7 @@
         <button
           v-for="reference in references"
           :key="reference.id"
+          :disabled="!pdfReady"
           @click="goReference(reference)"
         >
           [{{ reference.label || reference.id }}]
@@ -130,7 +136,12 @@
       </div>
     </div>
     <div v-if="selectionText" class="selection-card" role="status">
-      <button class="close-button" @click="selectionText = ''">×</button
+      <button
+        class="close-button"
+        aria-label="关闭划词翻译"
+        @click="clearSelection"
+      >
+        ×</button
       ><small>{{ selectionText }}</small>
       <p>{{ selectionBusy ? "翻译中…" : selectionResult }}</p>
     </div>
@@ -151,9 +162,11 @@ const props = defineProps({
   paper: Object,
   structure: Object,
   translation: Object,
+  translationTask: Object,
   anchor: Object,
 });
 defineEmits(["translate"]);
+const targetLanguage = defineModel("language", { type: String, default: "zh" });
 const canvas = ref(null),
   textLayer = ref(null),
   pdfPane = ref(null),
@@ -167,8 +180,7 @@ const page = ref(1),
   linked = ref(true),
   highlight = ref(null),
   activeBlock = ref(""),
-  backAnchor = ref(null),
-  targetLanguage = ref("zh-CN");
+  backAnchor = ref(null);
 const selectionText = ref(""),
   selectionResult = ref(""),
   selectionBusy = ref(false);
@@ -178,6 +190,20 @@ const blocks = computed(
 const pairedBlocks = computed(() =>
   anchoredTranslation(blocks.value, props.translation),
 );
+const translationPending = computed(() =>
+  ["QUEUED", "RUNNING"].includes(props.translationTask?.status),
+);
+const translationStatus = computed(() => {
+  const task = props.translationTask;
+  if (!task) return "";
+  if (translationPending.value)
+    return `全文翻译 ${task.progress || 0}% · ${task.step || "等待处理"}`;
+  if (props.translation) return "";
+  if (task.status === "FAILED")
+    return task.error || "翻译未完成，可在科研任务中重试。";
+  if (task.status === "CANCELLED") return "翻译已取消";
+  return "";
+});
 const visibleBlocks = computed(() =>
   pairedBlocks.value.filter(
     (block) => Number(block.page || 1) === Number(page.value),
@@ -309,14 +335,31 @@ async function render() {
   }
 }
 async function goPage(number) {
-  page.value = Math.max(1, Math.min(pageCount.value, Number(number) || 1));
+  if (!pdfReady.value) return;
+  page.value = Math.max(
+    1,
+    Math.min(pageCount.value, Math.trunc(Number(number) || 1)),
+  );
+  activeBlock.value = null;
+  await nextTick();
+  if (translationPane.value) translationPane.value.scrollTop = 0;
   await render();
   if (pdfPane.value) pdfPane.value.scrollTop = 0;
 }
-async function goBlock(block) {
-  activeBlock.value = block.id;
+async function goBlock(block, syncSide = true) {
+  if (!pdfReady.value) return;
   const target = Number(block.page || block.pageNo || 1);
   if (target !== page.value) await goPage(target);
+  activeBlock.value = block.id;
+  if (syncSide) {
+    scrollLocked = true;
+    const element = blockElements.get(String(block.id));
+    if (element && translationPane.value)
+      translationPane.value.scrollTop = Math.max(0, element.offsetTop - 24);
+    setTimeout(() => {
+      scrollLocked = false;
+    }, 400);
+  }
   const bbox = normalizedBox(block.bbox);
   if (bbox && viewport) {
     const normalized =
@@ -364,13 +407,16 @@ function goReference(reference) {
     goPage(reference.page || reference.source.page);
 }
 function openMarker(block, marker) {
-  backAnchor.value = { ...block };
+  if (!pdfReady.value) return;
   const reference = references.value.find(
     (item) =>
       item.id === (marker.referenceId || marker.target) ||
       String(item.label) === String(marker.label),
   );
-  if (reference) goReference(reference);
+  if (reference) {
+    backAnchor.value = block;
+    goReference(reference);
+  }
 }
 function goBack() {
   if (backAnchor.value) goBlock(backAnchor.value);
@@ -387,7 +433,7 @@ function onTranslationScroll() {
   });
   if (nearest) {
     scrollLocked = true;
-    goBlock(nearest).finally(() =>
+    goBlock(nearest, false).finally(() =>
       setTimeout(() => {
         scrollLocked = false;
       }, 400),
@@ -461,12 +507,18 @@ function hoverText(event) {
 function clearHover() {
   clearTimeout(hoverTimer);
 }
+function clearSelection() {
+  ++selectionSequence;
+  selectionText.value = "";
+  selectionResult.value = "";
+  selectionBusy.value = false;
+}
 function exportTranslation() {
   downloadText(
     pairedBlocks.value
       .map(
         (block) =>
-          `<!-- ${block.id} / page ${block.page || 1} -->\n${block.translation || block.text}\n`,
+          `<!-- ${block.id} / page ${block.page || 1} -->\n${block.translation || "（该段暂无译文）"}\n`,
       )
       .join("\n"),
     `${props.paper.title || "论文"}-译文.md`,
@@ -479,6 +531,7 @@ watch(
   },
   { immediate: true },
 );
+watch(targetLanguage, clearSelection);
 async function applyAnchor(anchor, initializing = false) {
   if (!anchor || !pdfReady.value || (loading.value && !initializing)) return;
   const blockId = anchor.blockId || anchor.sourceBlockIds?.[0] || anchor.id;
