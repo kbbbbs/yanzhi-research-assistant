@@ -8,6 +8,8 @@ import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 
 /** Bounds response-body reads after HttpClient has delivered the response headers. */
 final class ResearchDownloadStream extends FilterInputStream {
@@ -22,17 +24,30 @@ final class ResearchDownloadStream extends FilterInputStream {
     }
 
     private final ScheduledFuture<?> deadline;
+    private final ScheduledFuture<?> cancellation;
     private final String timeoutMessage;
     private volatile boolean expired;
+    private volatile boolean cancelled;
 
     ResearchDownloadStream(InputStream input, Duration remaining) {
         this(input, remaining, "开放全文下载超时，请重试或上传原件");
     }
 
     ResearchDownloadStream(InputStream input, Duration remaining, String timeoutMessage) {
+        this(input, remaining, timeoutMessage, null);
+    }
+
+    ResearchDownloadStream(InputStream input, Duration remaining, String timeoutMessage, BooleanSupplier stop) {
         super(input);
         this.timeoutMessage = timeoutMessage;
         deadline = DEADLINES.schedule(this::expire, Math.max(1, remaining.toNanos()), TimeUnit.NANOSECONDS);
+        cancellation = stop == null ? null : DEADLINES.scheduleWithFixedDelay(() -> {
+            if (stop.getAsBoolean()) {
+                cancelled = true;
+                try { in.close(); }
+                catch (IOException ignored) { /* The reader observes cancellation. */ }
+            }
+        }, 0, 100, TimeUnit.MILLISECONDS);
     }
 
     private void expire() {
@@ -42,6 +57,7 @@ final class ResearchDownloadStream extends FilterInputStream {
     }
 
     private void checkDeadline() throws SocketTimeoutException {
+        if (cancelled) throw new CancellationException("任务已取消");
         if (expired) throw new SocketTimeoutException(timeoutMessage);
     }
 
@@ -65,6 +81,7 @@ final class ResearchDownloadStream extends FilterInputStream {
 
     @Override public void close() throws IOException {
         deadline.cancel(false);
+        if (cancellation != null) cancellation.cancel(false);
         in.close();
     }
 }

@@ -11,10 +11,63 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ResearchModelTest {
+    @Test void sharedGenerationBudgetIncludesAStalledResponseBody() throws Exception {
+        var release = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(200, 0);
+            try (var output = exchange.getResponseBody()) {
+                output.flush();
+                try { release.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException failure) { Thread.currentThread().interrupt(); }
+            }
+        });
+        server.start();
+        try {
+            var model = new ResearchModel(configured(server), new ObjectMapper());
+            var failure = assertTimeoutPreemptively(Duration.ofSeconds(2), () ->
+                    assertThrows(IllegalStateException.class, () ->
+                            model.generate("Reply", "Source", Duration.ofMillis(300), () -> false)));
+            assertTrue(failure.getMessage().contains("超时"));
+        } finally { release.countDown(); server.stop(0); }
+    }
+
+    @Test void cancellationReleasesCallsWhileWaitingForHeadersAndBody() throws Exception {
+        for (boolean sendHeaders : new boolean[]{false, true}) {
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var cancelled = new AtomicBoolean();
+            var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/v1/chat/completions", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if (sendHeaders) exchange.sendResponseHeaders(200, 0);
+                entered.countDown();
+                try { release.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException failure) { Thread.currentThread().interrupt(); }
+                exchange.close();
+            });
+            server.start();
+            try (var worker = Executors.newSingleThreadExecutor()) {
+                var model = new ResearchModel(configured(server), new ObjectMapper());
+                var future = worker.submit(() -> model.generate("Reply", "Source", Duration.ofSeconds(4), cancelled::get));
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                cancelled.set(true);
+                var failure = assertTimeoutPreemptively(Duration.ofSeconds(2), () ->
+                        assertThrows(ExecutionException.class, () -> future.get(2, TimeUnit.SECONDS)));
+                assertInstanceOf(CancellationException.class, failure.getCause());
+            } finally { release.countDown(); server.stop(0); }
+        }
+    }
+
     @Test void deepseekInteractiveModeIsExplicitAndProviderSpecific() {
         var properties = new RuntimeModelProperties();
         var endpoint = properties.getGeneration();
