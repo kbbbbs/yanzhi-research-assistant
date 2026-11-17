@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class ScientificAnsweringTest {
@@ -28,6 +29,8 @@ class ScientificAnsweringTest {
 
     @BeforeEach void setup() {
         model = mock(ResearchModel.class);
+        when(model.generate(anyString(), anyString(), org.mockito.ArgumentMatchers.any(java.time.Duration.class), org.mockito.ArgumentMatchers.any(java.util.function.BooleanSupplier.class)))
+                .thenAnswer(call -> model.generate(call.getArgument(0), call.getArgument(1)));
         answering = new ScientificAnswering(model, json, Duration.ofSeconds(1), time::get);
         sources = List.of(source("a", 1, FIRST), source("b", 2, SECOND));
         comparison = new ArrayList<>();
@@ -96,6 +99,33 @@ class ScientificAnsweringTest {
         var result = answer(null, () -> true);
         assertFalse(json.writeValueAsString(result.get("generationAttempts")).contains("modelOutput"));
         assertTrue(hasCode(result, "ACCEPTED"));
+    }
+
+    @Test void supplementReceivesOnlyTheRemainingSharedBudget() throws Exception {
+        var count = new AtomicInteger();
+        when(model.generate(anyString(), anyString())).thenAnswer(call -> {
+            if (count.incrementAndGet() == 1) {
+                time.set(Duration.ofMillis(400).toNanos());
+                return claim("使用8块P100 GPU", 1, FIRST);
+            }
+            time.set(Duration.ofMillis(800).toNanos());
+            return claim("使用4块A100 GPU", 2, SECOND);
+        });
+        var result = answer(null, () -> true);
+        assertEquals("ANSWERED", result.get("status"));
+        var budget = org.mockito.ArgumentCaptor.forClass(Duration.class);
+        verify(model, times(2)).generate(anyString(), anyString(), budget.capture(), any(java.util.function.BooleanSupplier.class));
+        assertEquals(List.of(Duration.ofSeconds(1), Duration.ofMillis(600)), budget.getAllValues());
+    }
+
+    @Test void providerTimeoutHasAnExplicitReasonWhileTheRemainingBudgetAllowsOneSupplement() throws Exception {
+        when(model.generate(anyString(), anyString()))
+                .thenThrow(new IllegalStateException("request timed out", new java.net.http.HttpTimeoutException("timeout")))
+                .thenReturn(claim("使用8块P100 GPU", 1, FIRST));
+        var result = answer(null, () -> true);
+        assertEquals("PARTIAL", result.get("status"));
+        assertTrue(hasCode(result, "GENERATION_TIMEOUT"));
+        verify(model, times(2)).generate(anyString(), anyString());
     }
 
     private Map<String,Object> answer(ResearchTasks.TaskContext task, java.util.function.BooleanSupplier unchanged) {

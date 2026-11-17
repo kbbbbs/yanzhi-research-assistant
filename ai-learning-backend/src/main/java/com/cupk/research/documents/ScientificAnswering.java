@@ -68,15 +68,20 @@ final class ScientificAnswering {
             attempts.add(audit);
             String source = evidence(question, sources, targets, attempt, checks);
             try {
-                String response = model.generate(INSTRUCTION, source);
+                String response = model.generate(INSTRUCTION, source, Duration.ofNanos(remaining),
+                        () -> Thread.currentThread().isInterrupted() || (task != null && task.cancelled()));
                 checkpoint(task, "核对回答引句与数值", attempt == 1 ? 60 : 90);
+                if (deadline - clock.getAsLong() <= 0) {
+                    audit.put("status", "TIMED_OUT");
+                    checks.add(ScientificClaimValidator.reason(attempt, "GENERATION_TIMEOUT", "生成结果到达时共享时间预算已用尽，本次新输出未采纳"));
+                    break;
+                }
                 if (!sourceUnchanged.getAsBoolean()) {
                     audit.put("status", "SOURCE_CHANGED");
                     checks.add(ScientificClaimValidator.reason(attempt, "SOURCE_CHANGED", "生成期间来源修订已变化，本次新输出未采纳"));
                     break;
                 }
                 audit.put("status", "COMPLETED");
-                audit.put("modelOutput", Objects.toString(response, ""));
                 var validated = validator.validate(response, sources, targets, attempt);
                 audit.put("modelMissing", validated.modelMissing());
                 checks.addAll(validated.checks());
@@ -86,9 +91,11 @@ final class ScientificAnswering {
                 throw cancelled;
             } catch (RuntimeException failed) {
                 checkCancellation(task);
-                audit.put("status", "FAILED");
+                boolean timedOut = deadline - clock.getAsLong() <= 0 || timeout(failed);
+                audit.put("status", timedOut ? "TIMED_OUT" : "FAILED");
                 audit.put("errorType", failed.getClass().getSimpleName());
-                checks.add(ScientificClaimValidator.reason(attempt, "GENERATION_FAILED", "生成调用失败，已有核验结果已保留"));
+                checks.add(ScientificClaimValidator.reason(attempt, timedOut ? "GENERATION_TIMEOUT" : "GENERATION_FAILED",
+                        timedOut ? "生成调用超时，已有核验结果已保留" : "生成调用失败，已有核验结果已保留"));
             }
         }
         checkCancellation(task);
@@ -137,5 +144,12 @@ final class ScientificAnswering {
 
     private static void checkCancellation(ResearchTasks.TaskContext task) {
         if (Thread.currentThread().isInterrupted() || (task != null && task.cancelled())) throw new CancellationException();
+    }
+
+    private static boolean timeout(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause())
+            if (cause instanceof java.net.http.HttpTimeoutException || cause instanceof java.net.SocketTimeoutException
+                    || cause instanceof java.util.concurrent.TimeoutException) return true;
+        return false;
     }
 }

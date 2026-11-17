@@ -32,6 +32,8 @@ class ResearchDocumentsTest {
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
         store=new ResearchStore(new JdbcTemplate(ds),new ObjectMapper(),temp.toString());store.initialize();
         model=mock(ResearchModel.class);
+        when(model.generate(anyString(),anyString(),any(java.time.Duration.class),any(java.util.function.BooleanSupplier.class)))
+                .thenAnswer(call->model.generate(call.getArgument(0),call.getArgument(1)));
         properties=new RuntimeModelProperties();
         documents=new ResearchDocuments(store,model,properties,new ObjectMapper(),new GrobidAdapter(""));
         project=store.createProject(1,"test").get("id").toString();

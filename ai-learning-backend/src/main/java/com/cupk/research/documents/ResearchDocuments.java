@@ -458,7 +458,10 @@ public class ResearchDocuments {
 
     public Map<String,Object> ask(String project,List<String> paperIds,String question,ResearchTasks.TaskContext task) {
         if(question==null || question.isBlank() || question.length()>4000)throw new IllegalArgumentException("请输入4000字以内的问题");
+        if(Thread.currentThread().isInterrupted() || (task!=null && task.cancelled()))throw new CancellationException();
+        if(task!=null)task.checkpoint("检索固定版本原文证据",10);
         List<String> selected=selected(project,paperIds);
+        var versions=new LinkedHashMap<String,Map<String,Object>>();
         var candidates=new ArrayList<Map<String,Object>>();var comparison=new ArrayList<Map<String,Object>>();
         var all=store.list(project,"chunk");boolean semantic=model.embeddingConfigured();double[] queryVector=null;
         var scope=all.stream().filter(chunk->selected.contains(chunk.get("paperId"))).toList();
@@ -467,7 +470,7 @@ public class ResearchDocuments {
         boolean bibliographic=question.toLowerCase(Locale.ROOT).matches(".*(?:reference|citation|doi|author|参考文献|引用信息|作者).*" );
         if(semantic)try{queryVector=model.embed(List.of(question)).getFirst();}catch(RuntimeException ignored){semantic=false;}
         for(String paperId:selected) {
-            var paper=store.get(project,"paper",paperId);String current=Objects.toString(paper.get("indexVersion"),"");
+            var paper=store.get(project,"paper",paperId);versions.put(paperId,questionSourceVersion(paper));String current=Objects.toString(paper.get("indexVersion"),"");
             var hits=new ArrayList<Map<String,Object>>();
             for(var chunk:all) {
                 if(!paperId.equals(chunk.get("paperId")) || !current.equals(chunk.get("indexVersion")))continue;
@@ -492,8 +495,6 @@ public class ResearchDocuments {
             for(String key:List.of("paperId","title","sourceVersion","documentVersion","parseRevision","indexVersion","page","id","blockId","sourceBlockIds","bbox","text"))if(hit.get(key)!=null)anchor.put(key,hit.get(key));
             anchor.put("label",numbered.size()+1);numbered.add(anchor);
         }
-        var versions=new LinkedHashMap<String,Map<String,Object>>();
-        for(String id:selected)versions.put(id,questionSourceVersion(store.get(project,"paper",id)));
         return new ScientificAnswering(model,json,java.time.Duration.ofSeconds(90))
                 .answer(question,selected,numbered,comparison,semantic?"HYBRID":"KEYWORD",task,
                         ()->selected.stream().allMatch(id->versions.get(id).equals(questionSourceVersion(store.get(project,"paper",id)))));
@@ -501,7 +502,7 @@ public class ResearchDocuments {
 
     private static Map<String,Object> questionSourceVersion(Map<String,Object> paper) {
         var version=new LinkedHashMap<String,Object>();
-        for(String key:List.of("sha256","documentVersion","parseRevision"))if(paper.containsKey(key))version.put(key,paper.get(key));
+        for(String key:List.of("sha256","documentVersion","parseRevision","sourceVersion"))if(paper.containsKey(key))version.put(key,paper.get(key));
         return version;
     }
 

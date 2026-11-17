@@ -47,7 +47,8 @@ final class ScientificClaimValidator {
             int citation = claim.path("citation").asInt(0);
             check.put("text", text); check.put("submittedQuote", submittedQuote); check.put("citation", citation);
             checks.add(check);
-            if (citation < 1 || citation > sources.size()) {
+            if (!claim.path("citation").isIntegralNumber() || !claim.path("citation").canConvertToInt()
+                    || citation < 1 || citation > sources.size()) {
                 reject(check, "CITATION_OUT_OF_RANGE", "引用编号超出固定证据范围");
                 continue;
             }
@@ -86,6 +87,12 @@ final class ScientificClaimValidator {
             if (!unsupported.isEmpty()) {
                 check.put("unsupportedNumbers", unsupported);
                 reject(check, "NUMBER_UNSUPPORTED", "陈述包含引句未支持的科学数字");
+                continue;
+            }
+            var unsupportedRoles = ScientificNumbers.unsupportedRoles(withoutPages, match.original());
+            if (!unsupportedRoles.isEmpty()) {
+                check.put("unsupportedRoles", unsupportedRoles);
+                reject(check, "NUMBER_ROLE_MISMATCH", "数字与已识别指标、单位或GPU型号的对应关系缺少引句支持");
                 continue;
             }
             reject(check, "ACCEPTED", "引句已定位，版本、页码及科学数字通过机械核验");

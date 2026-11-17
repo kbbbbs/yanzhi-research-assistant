@@ -30,6 +30,12 @@ class ScientificClaimValidatorTest {
         assertEquals(1, validate("β1为0.9，β2为0.98", "The Adam optimizer uses beta1 = 0.9 and beta2 = 0.98.").accepted().size());
     }
 
+    @Test void theSameNumericSuffixCannotSubstituteAnotherGpuModelInChineseText() throws Exception {
+        var result = validate("使用8块A100显卡", "Training took 3.5 days on 8 P100 GPUs.");
+        assertTrue(result.accepted().isEmpty());
+        assertEquals("NUMBER_ROLE_MISMATCH", result.checks().getFirst().get("code"));
+    }
+
     @Test void unicodeMinusDoesNotSupportAPositiveValue() {
         assertFalse(ScientificNumbers.covered("The value is 0.8", "The value is −0.8"));
         assertTrue(ScientificNumbers.covered("The value is -0.8", "The value is −0.8"));

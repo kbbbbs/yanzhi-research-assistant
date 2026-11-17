@@ -40,6 +40,8 @@ class ResearchQuestionAnsweringTest {
         store = new ResearchStore(new JdbcTemplate(source), json, directory.toString());
         store.initialize();
         model = mock(ResearchModel.class);
+        when(model.generate(anyString(), anyString(), org.mockito.ArgumentMatchers.any(java.time.Duration.class), org.mockito.ArgumentMatchers.any(java.util.function.BooleanSupplier.class)))
+                .thenAnswer(call -> model.generate(call.getArgument(0), call.getArgument(1)));
         documents = new ResearchDocuments(store, model, new RuntimeModelProperties(), json, new GrobidAdapter(""));
         project = store.createProject(1, "question-answering-development-regressions").get("id").toString();
     }
@@ -58,7 +60,7 @@ class ResearchQuestionAnsweringTest {
         assertTrue(result.get("answer").toString().contains(V1_GPU));
         assertTrue(result.get("answer").toString().contains(V7_GPU));
         verify(model, times(2)).generate(anyString(), anyString());
-        var calls = mockingDetails(model).getInvocations().stream().filter(call -> call.getMethod().getName().equals("generate")).toList();
+        var calls = mockingDetails(model).getInvocations().stream().filter(call -> call.getMethod().getName().equals("generate") && call.getMethod().getParameterCount() == 2).toList();
         String supplement = calls.get(1).getArgument(1);
         assertTrue(supplement.contains(V7_GPU));
         assertFalse(supplement.contains(V1_GPU), "Supplement must only contain the unanswered paper's frozen evidence");
@@ -147,6 +149,20 @@ class ResearchQuestionAnsweringTest {
         assertEquals("NO_EVIDENCE", result.get("status"));
         assertTrue(checks(result).stream().anyMatch(check -> "NO_RETRIEVAL_EVIDENCE".equals(check.get("code"))));
         verify(model, never()).generate(anyString(), anyString());
+    }
+
+    @Test void trustedSourceVersionChangingDuringGenerationStopsPublication() throws Exception {
+        String paper = paper("1706.03762v7", 8, V7_GPU);
+        when(model.generate(anyString(), anyString())).thenAnswer(call -> {
+            var changed = store.get(project, "paper", paper);
+            changed.put("sourceVersion", "1706.03762v9");
+            store.put(project, "paper", paper, changed);
+            return claim("使用8块P100 GPU", 1, V7_GPU);
+        });
+        var result = documents.ask(project, List.of(paper), "What training GPU hardware is reported?");
+        assertEquals("NO_EVIDENCE", result.get("status"));
+        assertTrue(checks(result).stream().anyMatch(check -> "SOURCE_CHANGED".equals(check.get("code"))));
+        verify(model, times(1)).generate(anyString(), anyString());
     }
 
     private String paper(String version, int page, String text) {
