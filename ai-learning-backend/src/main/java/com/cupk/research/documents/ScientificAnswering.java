@@ -1,0 +1,141 @@
+package com.cupk.research.documents;
+
+import com.cupk.research.core.ResearchModel;
+import com.cupk.research.core.ResearchTasks;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
+
+/** One initial generation and at most one supplement share an immutable evidence snapshot and deadline. */
+final class ScientificAnswering {
+    private static final int MAX_GENERATIONS = 2;
+    private static final String INSTRUCTION = "只根据提供的证据回答。逐篇回答本轮要求的文献，每条陈述只支持一篇文献，引用编号沿用资料原编号。"
+            + "text写科学事实，版本和页码由系统按可信引用元数据展示。返回严格JSON对象"
+            + "{\"claims\":[{\"text\":\"中文事实\",\"citation\":1,\"quote\":\"支持该陈述的完整原句\"}],\"missing\":[\"缺失信息\"]}。"
+            + "quote复制对应证据原文并保留原有换行。科学数值、单位和指标必须有该引句支持。证据不足则claims为空，不用常识补充。";
+
+    private final ResearchModel model;
+    private final ScientificClaimValidator validator;
+    private final LongSupplier clock;
+    private final long deadline;
+    private final Duration budget;
+
+    ScientificAnswering(ResearchModel model, ObjectMapper json, Duration budget) {
+        this(model, json, budget, System::nanoTime);
+    }
+
+    ScientificAnswering(ResearchModel model, ObjectMapper json, Duration budget, LongSupplier clock) {
+        this.model = model;
+        this.validator = new ScientificClaimValidator(json);
+        this.clock = clock;
+        this.budget = budget;
+        this.deadline = clock.getAsLong() + budget.toNanos();
+    }
+
+    Map<String,Object> answer(String question, List<String> selected, List<Map<String,Object>> sources,
+                              List<Map<String,Object>> comparison, String mode, ResearchTasks.TaskContext task,
+                              BooleanSupplier sourceUnchanged) {
+        var accepted = new LinkedHashMap<String,List<ScientificClaimValidator.Accepted>>();
+        var checks = new ArrayList<Map<String,Object>>();
+        var attempts = new ArrayList<Map<String,Object>>();
+        var available = new LinkedHashSet<String>();
+        for (var source : sources) available.add(source.get("paperId").toString());
+        for (String paper : selected) if (!available.contains(paper)) {
+            var reason = ScientificClaimValidator.reason(0, "NO_RETRIEVAL_EVIDENCE", "本次固定证据中没有该文献的相关原文");
+            reason.put("paperId", paper); checks.add(reason);
+        }
+        for (int attempt = 1; attempt <= MAX_GENERATIONS; attempt++) {
+            var targets = new LinkedHashSet<>(available);
+            targets.removeAll(accepted.keySet());
+            if (targets.isEmpty()) break;
+            checkpoint(task, attempt == 1 ? "核验原文并生成回答" : "补答尚未覆盖的文献", attempt == 1 ? 35 : 70);
+            if (!sourceUnchanged.getAsBoolean()) {
+                checks.add(ScientificClaimValidator.reason(attempt, "SOURCE_CHANGED", "来源修订已变化，保留固定快照中已核验的回答"));
+                break;
+            }
+            long remaining = deadline - clock.getAsLong();
+            if (remaining <= 0) {
+                checks.add(ScientificClaimValidator.reason(attempt, "BUDGET_EXHAUSTED", "共享生成时间预算已用尽"));
+                break;
+            }
+            var audit = new LinkedHashMap<String,Object>();
+            audit.put("attempt", attempt); audit.put("paperIds", new ArrayList<>(targets));
+            audit.put("remainingBudgetMillis", Duration.ofNanos(remaining).toMillis());
+            attempts.add(audit);
+            String source = evidence(question, sources, targets, attempt, checks);
+            try {
+                String response = model.generate(INSTRUCTION, source);
+                checkpoint(task, "核对回答引句与数值", attempt == 1 ? 60 : 90);
+                if (!sourceUnchanged.getAsBoolean()) {
+                    audit.put("status", "SOURCE_CHANGED");
+                    checks.add(ScientificClaimValidator.reason(attempt, "SOURCE_CHANGED", "生成期间来源修订已变化，本次新输出未采纳"));
+                    break;
+                }
+                audit.put("status", "COMPLETED");
+                audit.put("modelOutput", Objects.toString(response, ""));
+                var validated = validator.validate(response, sources, targets, attempt);
+                audit.put("modelMissing", validated.modelMissing());
+                checks.addAll(validated.checks());
+                for (var claim : validated.accepted())
+                    accepted.computeIfAbsent(claim.paperId(), ignored -> new ArrayList<>()).add(claim);
+            } catch (CancellationException cancelled) {
+                throw cancelled;
+            } catch (RuntimeException failed) {
+                checkCancellation(task);
+                audit.put("status", "FAILED");
+                audit.put("errorType", failed.getClass().getSimpleName());
+                checks.add(ScientificClaimValidator.reason(attempt, "GENERATION_FAILED", "生成调用失败，已有核验结果已保留"));
+            }
+        }
+        checkCancellation(task);
+        var missing = selected.stream().filter(id -> !accepted.containsKey(id)).toList();
+        var paragraphs = new ArrayList<String>();
+        for (var row : comparison) {
+            String paper = row.get("paperId").toString();
+            row.put("answerStatus", accepted.containsKey(paper) ? "ANSWERED" : "NO_SUPPORTED_CLAIM");
+            if (accepted.containsKey(paper)) {
+                String heading = selected.size() > 1 ? "### " + row.get("title") + "（" + row.get("sourceVersion") + "）\n\n" : "";
+                paragraphs.add(heading + String.join("\n\n", accepted.get(paper).stream().map(ScientificClaimValidator.Accepted::render).toList()));
+            }
+        }
+        if (!accepted.isEmpty() && !missing.isEmpty()) paragraphs.add("部分所选文献尚无通过原文与数值核验的回答，请查看各文献的回答状态。");
+        var result = new LinkedHashMap<String,Object>();
+        result.put("status", accepted.isEmpty() ? "NO_EVIDENCE" : missing.isEmpty() ? "ANSWERED" : "PARTIAL");
+        result.put("answer", accepted.isEmpty() ? "尚无通过原文与数值核验的回答，请查看证据和逐条判定。" : String.join("\n\n", paragraphs));
+        result.put("citations", sources); result.put("comparison", comparison); result.put("missingPaperIds", missing);
+        result.put("claimChecks", checks); result.put("generationAttempts", attempts); result.put("actualMode", mode);
+        result.put("coverage", Map.of("selectedPaperCount", selected.size(), "answeredPaperCount", accepted.size(), "complete", missing.isEmpty()));
+        result.put("generationBudget", Map.of("maxCalls", MAX_GENERATIONS, "callsUsed", attempts.size(), "totalMillis", budget.toMillis()));
+        result.put("verification", "引用原文、版本、页码与数值已做机械核验，语义支持仍须核对原文");
+        return result;
+    }
+
+    private static String evidence(String question, List<Map<String,Object>> sources, Set<String> targets,
+                                    int attempt, List<Map<String,Object>> checks) {
+        var content = new StringBuilder("问题：").append(question).append("\n本轮仅回答以下文献：").append(targets).append('\n');
+        if (attempt > 1) {
+            content.append("这是唯一一次补答。保留此前已核验的文献回答，只补本轮文献。上轮判定如下：\n");
+            for (var check : checks) if (!"ACCEPTED".equals(check.get("code")))
+                content.append(check.get("code")).append(' ').append(check.get("message")).append('\n');
+        }
+        for (var source : sources) if (targets.contains(source.get("paperId").toString())) {
+            content.append("\n[").append(source.get("label")).append("] paperId=").append(source.get("paperId"))
+                    .append(" 标题=").append(source.get("title")).append(" 可信源版本=").append(Objects.toString(source.get("sourceVersion"), "未标注"))
+                    .append(" 物理页码=").append(source.get("page")).append('\n').append(source.get("text")).append('\n');
+        }
+        return content.toString();
+    }
+
+    private static void checkpoint(ResearchTasks.TaskContext task, String step, int progress) {
+        checkCancellation(task);
+        if (task != null) task.checkpoint(step, progress);
+    }
+
+    private static void checkCancellation(ResearchTasks.TaskContext task) {
+        if (Thread.currentThread().isInterrupted() || (task != null && task.cancelled())) throw new CancellationException();
+    }
+}

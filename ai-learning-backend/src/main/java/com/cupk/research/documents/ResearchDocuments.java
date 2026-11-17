@@ -27,7 +27,6 @@ import java.util.regex.Pattern;
 /** Scientific documents use project-private originals and immutable source anchors. */
 @Service
 public class ResearchDocuments {
-    private static final Pattern CLAIM_PAGE=Pattern.compile("第\\s*(\\d+)\\s*页|\\bpage\\s+(\\d+)\\b",Pattern.CASE_INSENSITIVE);
     public static final String PARSER_VERSION="source-lines-v4-ocr-markdown";
     public static final long MAX_BYTES=200L*1024*1024;
     public static final int MAX_PAGES=1000;
@@ -454,6 +453,10 @@ public class ResearchDocuments {
     }
 
     public Map<String,Object> ask(String project,List<String> paperIds,String question) {
+        return ask(project,paperIds,question,null);
+    }
+
+    public Map<String,Object> ask(String project,List<String> paperIds,String question,ResearchTasks.TaskContext task) {
         if(question==null || question.isBlank() || question.length()>4000)throw new IllegalArgumentException("请输入4000字以内的问题");
         List<String> selected=selected(project,paperIds);
         var candidates=new ArrayList<Map<String,Object>>();var comparison=new ArrayList<Map<String,Object>>();
@@ -483,62 +486,23 @@ public class ResearchDocuments {
             }
             comparison.add(new LinkedHashMap<>(Map.of("paperId",paperId,"title",paper.get("title"),"sourceVersion",Objects.toString(paper.get("sourceVersion"),"未标注"),"status",top.isEmpty()?"NO_EVIDENCE":"EVIDENCE_FOUND","evidence",publicEvidence)));
         }
-        if(candidates.isEmpty())return Map.of("status","NO_EVIDENCE","answer","所选论文中没有找到足以回答该问题的证据。","citations",List.of(),"comparison",comparison,"actualMode",semantic?"HYBRID":"KEYWORD");
-        var numbered=new ArrayList<Map<String,Object>>();StringBuilder source=new StringBuilder("问题："+question+"\n");
+        var numbered=new ArrayList<Map<String,Object>>();
         for(var hit:candidates) {
             var anchor=new LinkedHashMap<String,Object>();
             for(String key:List.of("paperId","title","sourceVersion","documentVersion","parseRevision","indexVersion","page","id","blockId","sourceBlockIds","bbox","text"))if(hit.get(key)!=null)anchor.put(key,hit.get(key));
             anchor.put("label",numbered.size()+1);numbered.add(anchor);
-            source.append("\n[").append(numbered.size()).append("] ").append(anchor.get("title")).append(" 源版本 ").append(Objects.toString(anchor.get("sourceVersion"),"未标注")).append(" 第").append(anchor.get("page")).append("页\n").append(anchor.get("text"));
         }
-        String instruction="只根据证据回答问题，跨论文比较必须逐篇给证据，每篇分别输出有支持的claims，缺少证据写入missing。text写科学事实，版本和页码由系统按引用元数据分组展示。返回严格JSON对象 {\"claims\":[{\"text\":\"中文事实陈述\",\"citation\":1,\"quote\":\"该编号资料中支持陈述的逐字原文\"}],\"missing\":[\"缺失信息\"]}。证据不足就claims空数组，不用常识补充。每条quote必须逐字存在于对应证据。";
-        String response=model.generate(instruction,source.toString());
-        var answered=new LinkedHashMap<String,List<String>>();
-        var validated=validateClaims(response,numbered,answered);
-        var missing=selected.stream().filter(id->!answered.containsKey(id)).toList();
-        var paragraphs=new ArrayList<String>();
-        for(var row:comparison) {
-            String id=row.get("paperId").toString();
-            row.put("answerStatus",answered.containsKey(id)?"ANSWERED":"NO_SUPPORTED_CLAIM");
-            if(answered.containsKey(id))paragraphs.add((selected.size()>1?"### "+row.get("title")+"（"+row.get("sourceVersion")+"）\n\n":"")+String.join("\n\n",answered.get(id)));
-        }
-        if(!validated.isEmpty() && !missing.isEmpty())paragraphs.add("部分所选文献尚无通过原文与数值核验的回答，请查看各文献的回答状态。");
-        var result=new LinkedHashMap<String,Object>();result.put("status",validated.isEmpty()?"NO_EVIDENCE":missing.isEmpty()?"ANSWERED":"PARTIAL");
-        result.put("answer",validated.isEmpty()?"模型输出未通过逐字证据与数值核验，请查看原文证据。":String.join("\n\n",paragraphs));
-        result.put("missingPaperIds",missing);
-        result.put("citations",numbered);result.put("comparison",comparison);result.put("actualMode",semantic?"HYBRID":"KEYWORD");
-        result.put("verification","引用原文与数值已做机械核验，语义支持仍须核对原文");
-        return result;
+        var versions=new LinkedHashMap<String,Map<String,Object>>();
+        for(String id:selected)versions.put(id,questionSourceVersion(store.get(project,"paper",id)));
+        return new ScientificAnswering(model,json,java.time.Duration.ofSeconds(90))
+                .answer(question,selected,numbered,comparison,semantic?"HYBRID":"KEYWORD",task,
+                        ()->selected.stream().allMatch(id->versions.get(id).equals(questionSourceVersion(store.get(project,"paper",id)))));
     }
 
-    private List<String> validateClaims(String generated,List<Map<String,Object>> sources,Map<String,List<String>> answered) {
-        var claims=new ArrayList<String>();
-        try {
-            var root=json.readTree(generated.replaceAll("^```(?:json)?\\s*|\\s*```$",""));
-            for(var claim:root.path("claims")) {
-                int index=claim.path("citation").asInt(0);String text=claim.path("text").asText("").strip(),quote=claim.path("quote").asText("").strip();
-                if(index<1 || index>sources.size() || text.isEmpty() || quote.length()<5)continue;
-                String source=Objects.toString(sources.get(index-1).get("text"),"");
-                if(!source.contains(quote) || !claimNumbersCovered(text,quote,sources.get(index-1)))continue;
-                String rendered=text+" ["+index+"]\n> "+quote;
-                claims.add(rendered);
-                answered.computeIfAbsent(sources.get(index-1).get("paperId").toString(),ignored->new ArrayList<>()).add(rendered);
-            }
-        } catch(Exception ignored){answered.clear();return List.of();}
-        return claims;
-    }
-
-    private boolean claimNumbersCovered(String claim,String quote,Map<String,Object> source) {
-        int page=integer(source.get("page"),0);
-        var references=CLAIM_PAGE.matcher(claim);
-        var scientificText=new StringBuilder();
-        while(references.find()) {
-            String citedPage=references.group(1)==null?references.group(2):references.group(1);
-            if(page<1 || !String.valueOf(page).equals(citedPage))return false;
-            references.appendReplacement(scientificText,"");
-        }
-        references.appendTail(scientificText);
-        return ScientificNumbers.covered(scientificText.toString(),quote);
+    private static Map<String,Object> questionSourceVersion(Map<String,Object> paper) {
+        var version=new LinkedHashMap<String,Object>();
+        for(String key:List.of("sha256","documentVersion","parseRevision"))if(paper.containsKey(key))version.put(key,paper.get(key));
+        return version;
     }
 
     public Map<String,Object> translate(String project,String paperId,String language) {

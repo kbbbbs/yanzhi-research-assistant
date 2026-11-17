@@ -11,7 +11,12 @@ final class ScientificNumbers {
     private static final Pattern CHINESE=Pattern.compile("[零〇一二两三四五六七八九十百千万]+");
     private ScientificNumbers() { }
 
-    static boolean covered(String claim,String quote) {return values(quote).containsAll(values(claim));}
+    static boolean covered(String claim,String quote) {return unsupported(claim,quote).isEmpty();}
+    static Set<String> unsupported(String claim,String quote) {
+        var unsupported=new TreeSet<>(values(claim));
+        unsupported.removeAll(values(quote));
+        return unsupported;
+    }
     private static Set<String> values(String source) {
         String normalized=source.toLowerCase(Locale.ROOT);
         for(int i=0;i<SMALL.size();i++)normalized=normalized.replaceAll("\\b"+SMALL.get(i)+"\\b",String.valueOf(i));
