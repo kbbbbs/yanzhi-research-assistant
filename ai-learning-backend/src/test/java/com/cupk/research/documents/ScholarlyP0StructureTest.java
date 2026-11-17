@@ -78,6 +78,13 @@ class ScholarlyP0StructureTest {
         assertFalse(first.get("raw").toString().contains("LeCun"));
         assertTrue(((List<?>) first.get("sourceBlockIds")).size() >= 5);
         assertTrue(references.stream().anyMatch(ref -> ref.get("raw").toString().startsWith("Lamb, A.")));
+        assertEquals("Simple and scalable predictive uncer- tainty estimation using deep ensembles",first.get("titleCandidate"));
+        assertEquals("SOURCE_RULES_CANDIDATE_REVIEW",first.get("titleStatus"));
+        var source=(Map<String,Object>)first.get("titleSource");
+        String raw=first.get("raw").toString();
+        assertEquals(source.get("text"),raw.substring(((Number)source.get("rawStart")).intValue(),((Number)source.get("rawEnd")).intValue()));
+        assertFalse(source.get("text").toString().contains("Neural Information"));
+        assertEquals(2,((List<?>)source.get("blockIds")).size());
     }
 
     @Test void authorYearEntryContinuesAcrossPageHeadersWithoutInventedNumbers() {

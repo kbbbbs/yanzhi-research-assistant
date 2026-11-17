@@ -153,7 +153,7 @@ public class ResearchDocuments {
                         checkpoint(task,"提取论文结构与参考文献",72);
                         try { mergeGrobid(projectId,paper,pages,warnings,grobid.extract(source,0,count-1)); }
                         catch(Exception failure){warnings.add("GROBID_UNAVAILABLE: "+failure.getClass().getSimpleName());}
-                    } else if(count>80)warnings.add("长书采用逐页与编号章节结构，未整本调用论文专用GROBID；未编号标题层级需核验");
+                    } else if(count>80)warnings.add("长书采用逐页版面与书目规则，未整本调用论文专用GROBID；作者年份书目、题名候选和未编号标题需对照原页核验");
                     else warnings.add("未配置GROBID，作者机构和参考文献结构使用现有原文及规则提取，需人工核验");
                 }
             } else {

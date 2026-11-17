@@ -45,9 +45,11 @@ final class ScholarlyReferences {
     private static Map<String,Object> reference(String label,String raw,Map<String,Object> block,String style) {
         var reference=new LinkedHashMap<String,Object>();
         reference.put("id",label.isEmpty()?"ref-"+block.get("id"):"ref-"+label);
-        reference.put("label",label);reference.put("raw",raw);reference.put("title",raw);reference.put("style",style);
+        reference.put("label",label);reference.put("raw",raw);reference.put("style",style);
+        if("NUMBERED".equals(style))reference.put("title",raw);
         reference.put("blockId",block.get("id"));reference.put("page",block.get("page"));
         reference.put("sourceBlockIds",new ArrayList<String>());reference.put("regions",new ArrayList<Map<String,Object>>());
+        reference.put("sourceSpans",new ArrayList<Map<String,Object>>());
         for(String key:List.of("regionId","coordinateCoverage","bbox"))if(block.get(key)!=null)reference.put(key,block.get(key));
         addAnchor(reference,block);enrich(reference);return reference;
     }
@@ -55,6 +57,9 @@ final class ScholarlyReferences {
     @SuppressWarnings("unchecked")
     private static void addAnchor(Map<String,Object> reference,Map<String,Object> block) {
         ((List<Object>)reference.get("sourceBlockIds")).add(block.get("id"));
+        int end=reference.get("raw").toString().length();
+        int start=Math.max(0,end-Objects.toString(block.get("text"),"").length());
+        ((List<Map<String,Object>>)reference.get("sourceSpans")).add(Map.of("blockId",block.get("id"),"page",block.get("page"),"rawStart",start,"rawEnd",end));
         if(block.get("bbox")!=null)((List<Map<String,Object>>)reference.get("regions")).add(Map.of("page",block.get("page"),"bbox",block.get("bbox")));
     }
 
@@ -71,6 +76,25 @@ final class ScholarlyReferences {
             while(name.find())names.add(name.group().strip());
             reference.put("authors",names);reference.put("label",authors.split(",",2)[0]+" "+year.group(1));
             reference.put("metadataStatus","SOURCE_AUTHOR_YEAR_RULES_REVIEW");
+            titleCandidate(reference,raw,year.end());
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void titleCandidate(Map<String,Object> reference,String raw,int afterYear) {
+        int start=afterYear;
+        while(start<raw.length() && (Character.isWhitespace(raw.charAt(start)) || raw.charAt(start)=='.'))start++;
+        int end=raw.indexOf(". ",start);
+        if(end<0 && raw.endsWith("."))end=raw.length()-1;
+        if(end<=start)return;
+        String title=raw.substring(start,end);
+        var sourceIds=new ArrayList<Object>();
+        for(var span:(List<Map<String,Object>>)reference.get("sourceSpans")) {
+            if(((Number)span.get("rawStart")).intValue()<end && ((Number)span.get("rawEnd")).intValue()>start)
+                sourceIds.add(span.get("blockId"));
+        }
+        reference.put("title",title);reference.put("titleCandidate",title);
+        reference.put("titleStatus","SOURCE_RULES_CANDIDATE_REVIEW");
+        reference.put("titleSource",Map.of("rawStart",start,"rawEnd",end,"text",title,"blockIds",sourceIds));
     }
 }

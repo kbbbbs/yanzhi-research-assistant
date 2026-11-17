@@ -32,14 +32,34 @@ final class GrobidStructureMerger {
         var references=new ArrayList<Map<String,Object>>();
         for(var ref:(List<Map<String,Object>>)extracted.getOrDefault("references",List.of())) {
             var target=new LinkedHashMap<>(ref);target.put("targetReferenceId",ref.get("id"));locate(target,ref,pages,(List<Map<String,Object>>)fallback.get("blocks"));
+            String raw=Objects.toString(ref.get("raw"),"");
+            int biographyStart=ScholarlyReferenceBoundary.biographyStart(raw);
+            if(biographyStart>=0) {
+                String biography=raw.substring(biographyStart).strip();
+                var biographyBlock=new LinkedHashMap<String,Object>();
+                biographyBlock.put("id","b-"+ScholarlyStructureParser.digest(paper+":"+revision+":biography:"+ref.get("id")).substring(0,20));
+                biographyBlock.put("text",biography);biographyBlock.put("type","biography");biographyBlock.put("sourceMethod","GROBID");
+                if(target.get("page")!=null)biographyBlock.put("page",target.get("page"));
+                if(biographyStart==0) {
+                    for(String key:List.of("page","bbox","regions"))if(target.get(key)!=null)biographyBlock.put(key,target.get(key));
+                    if(biographyBlock.get("page")!=null)blocks.add(biographyBlock);
+                    continue;
+                }
+                target.put("raw",raw.substring(0,biographyStart).strip());
+                var quoted=java.util.regex.Pattern.compile("[\"“]([^\"”]+)[\"”]").matcher(target.get("raw").toString());
+                target.put("title",quoted.find()?quoted.group(1).replaceAll("[,;]+$",""):target.get("raw"));
+                target.put("metadataStatus","GROBID_BIOGRAPHY_BOUNDARY_REVIEW");
+                splitBiographyRegions(target,biographyBlock,biography,(List<Map<String,Object>>)fallback.get("blocks"));
+                if(biographyBlock.get("page")!=null)blocks.add(biographyBlock);
+            }
             if(target.get("page")!=null) {
                 String blockId="b-"+ScholarlyStructureParser.digest(paper+":"+revision+":ref:"+ref.get("id")).substring(0,20);
                 target.put("blockId",blockId);var block=new LinkedHashMap<String,Object>(target);
-                block.put("id",blockId);block.put("type","reference");block.put("text",ref.get("raw"));block.put("sectionId","");blocks.add(block);
+                block.put("id",blockId);block.put("type","reference");block.put("text",target.get("raw"));block.put("sectionId","");blocks.add(block);
             }
             references.add(target);
         }
-        if(!references.isEmpty())result.put("references",references);
+        if(!((List<?>)extracted.getOrDefault("references",List.of())).isEmpty())result.put("references",references);
         var markers=new ArrayList<Map<String,Object>>();
         for(var source:(List<Map<String,Object>>)extracted.getOrDefault("citationMarkers",List.of())) {
             var marker=new LinkedHashMap<>(source);locate(marker,source,pages,blocks);
@@ -51,6 +71,44 @@ final class GrobidStructureMerger {
         }
         if(!markers.isEmpty())result.put("citationMarkers",markers);
         result.put("blocks",blocks);return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void splitBiographyRegions(Map<String,Object> reference,Map<String,Object> biography,String text,List<Map<String,Object>> fallback) {
+        String normalized=ScholarlyStructureParser.normalized(text);
+        var boundary=fallback.stream().filter(block->"biography".equals(block.get("type")) && block.get("bbox") instanceof List<?>)
+                .filter(block->{String content=ScholarlyStructureParser.normalized(Objects.toString(block.get("text"),""));return content.length()>8 && normalized.startsWith(content);})
+                .findFirst();
+        var regions=(List<Map<String,Object>>)reference.getOrDefault("regions",List.of());
+        int split=-1;
+        if(boundary.isPresent()) {
+            var origin=boundary.get();var point=(List<Number>)origin.get("bbox");
+            for(int index=0;index<regions.size();index++) {
+                var region=regions.get(index);var box=(List<Number>)region.get("bbox");
+                if(Objects.equals(origin.get("page"),region.get("page"))
+                        && box.get(3).doubleValue()>=point.get(1).doubleValue()
+                        && box.get(0).doubleValue()<=point.get(2).doubleValue() && box.get(2).doubleValue()>=point.get(0).doubleValue()) {split=index;break;}
+            }
+        }
+        if(split>0) {
+            setRegions(biography,regions.subList(split,regions.size()));setRegions(reference,regions.subList(0,split));
+        } else {
+            // The text boundary is explicit. No word-to-region alignment is fabricated from it.
+            reference.remove("regions");reference.remove("bbox");reference.put("coordinateCoverage","PAGE_ONLY");
+            biography.put("coordinateCoverage","PAGE_ONLY");
+        }
+        if(reference.containsKey("coords"))reference.put("originalCoords",reference.remove("coords"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void setRegions(Map<String,Object> target,List<Map<String,Object>> regions) {
+        target.put("regions",new ArrayList<>(regions));target.put("page",regions.getFirst().get("page"));
+        double left=1,top=1,right=0,bottom=0;
+        for(var region:regions)if(Objects.equals(target.get("page"),region.get("page"))) {
+            var box=(List<Number>)region.get("bbox");left=Math.min(left,box.get(0).doubleValue());top=Math.min(top,box.get(1).doubleValue());
+            right=Math.max(right,box.get(2).doubleValue());bottom=Math.max(bottom,box.get(3).doubleValue());
+        }
+        target.put("bbox",List.of(left,top,right,bottom));
     }
 
     private static void locate(Map<String,Object> target,Map<String,Object> source,List<Map<String,Object>> pages,List<Map<String,Object>> fallback) {

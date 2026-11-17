@@ -1,0 +1,262 @@
+{
+  "paperId": "f7757e39-891f-4c02-b113-81c2721a4e9d",
+  "parseRevision": 2,
+  "reference": {
+    "id": "b35",
+    "label": "36",
+    "title": "Yuhang Sun received the M.S. degree in geological engineering and the Ph.D. degree in geological resource and geological engineering from the Chain University of Petroleum-Beijing",
+    "raw": "Y. Sun, Y. Liu, M. Zhang, and H. Zhang, \"Inversion of low-to medium- frequency velocities and densities from AVO data using invertible neural networks,\" Geophysics, vol. 87, no. 3, pp. A37-A42, May 2022, doi: 10.1190/geo2021-0450.1. Yuhang Sun received the M.S. degree in geologi- cal engineering and the Ph.D. degree in geological resource and geological engineering from the Chain University of Petroleum-Beijing, Beijing, China, in 2018 and 2022, respectively. His research interests include seismic amplitude variation with offset (AVO) forward modeling, seis- mic AVO inversion, and deep learning.",
+    "doi": "10.1190/geo2021-0450.1",
+    "coords": "18,330.23,202.39,232.80,6.91;18,330.23,211.35,232.80,6.91;18,330.23,220.18,232.79,7.05;18,330.23,229.29,82.13,6.91;18,394.05,283.93,168.98,7.22;18,394.05,293.21,168.98,6.91;18,394.05,302.17,168.98,6.91;18,394.05,311.14,168.98,6.91;18,394.05,320.11,102.41,6.91;18,400.03,329.07,163.00,6.91;18,394.05,338.04,168.98,6.91;18,394.05,347.00,127.66,6.91",
+    "targetReferenceId": "b35",
+    "page": 18,
+    "regions": [
+      {
+        "page": 18,
+        "bbox": [
+          0.5395915032679739,
+          0.25554292929292927,
+          0.9199836601307189,
+          0.26426767676767676
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.5395915032679739,
+          0.2668560606060606,
+          0.9199836601307189,
+          0.2755808080808081
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.5395915032679739,
+          0.27800505050505053,
+          0.9199673202614379,
+          0.2869065656565657
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.5395915032679739,
+          0.28950757575757574,
+          0.6737908496732027,
+          0.29823232323232324
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6438725490196079,
+          0.35849747474747473,
+          0.9199836601307189,
+          0.3676136363636364
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6438725490196079,
+          0.3702146464646464,
+          0.9199836601307189,
+          0.37893939393939396
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6438725490196079,
+          0.3815277777777778,
+          0.9199836601307189,
+          0.3902525252525253
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6438725490196079,
+          0.39285353535353534,
+          0.9199836601307189,
+          0.40157828282828284
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6438725490196079,
+          0.40417929292929294,
+          0.8112091503267974,
+          0.41290404040404044
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6536437908496732,
+          0.4154924242424242,
+          0.9199836601307189,
+          0.4242171717171717
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6438725490196079,
+          0.4268181818181818,
+          0.9199836601307189,
+          0.43554292929292937
+        ]
+      },
+      {
+        "page": 18,
+        "bbox": [
+          0.6438725490196079,
+          0.43813131313131315,
+          0.852467320261438,
+          0.44685606060606065
+        ]
+      }
+    ],
+    "bbox": [
+      0.5395915032679739,
+      0.25554292929292927,
+      0.9199836601307189,
+      0.44685606060606065
+    ],
+    "blockId": "b-1b23dcb61429b8a1f925"
+  },
+  "followingReferences": [
+    {
+      "id": "b36",
+      "label": "37",
+      "title": "",
+      "raw": "Yang Liu (Member, IEEE), photograph and biography not available at the time of publication.",
+      "coords": "18,311.97,418.95,251.06,7.22;18,311.97,428.23,64.25,6.91",
+      "targetReferenceId": "b36",
+      "page": 18,
+      "regions": [
+        {
+          "page": 18,
+          "bbox": [
+            0.5097549019607843,
+            0.5289772727272727,
+            0.9199836601307189,
+            0.5380934343434344
+          ]
+        },
+        {
+          "page": 18,
+          "bbox": [
+            0.5097549019607843,
+            0.5406944444444445,
+            0.6147385620915033,
+            0.549419191919192
+          ]
+        }
+      ],
+      "bbox": [
+        0.5097549019607843,
+        0.5289772727272727,
+        0.9199836601307189,
+        0.549419191919192
+      ],
+      "blockId": "b-b5d8f5643a9556006aaf"
+    },
+    {
+      "id": "b37",
+      "label": "38",
+      "title": "",
+      "raw": "Hongli Dong, photograph and biography not available at the time of publication.",
+      "coords": "18,311.97,480.52,251.06,7.22;18,311.97,489.80,37.86,6.91",
+      "targetReferenceId": "b37",
+      "page": 18,
+      "regions": [
+        {
+          "page": 18,
+          "bbox": [
+            0.5097549019607843,
+            0.6067171717171717,
+            0.9199836601307189,
+            0.6158333333333333
+          ]
+        },
+        {
+          "page": 18,
+          "bbox": [
+            0.5097549019607843,
+            0.6184343434343434,
+            0.5716176470588236,
+            0.6271590909090909
+          ]
+        }
+      ],
+      "bbox": [
+        0.5097549019607843,
+        0.6067171717171717,
+        0.9199836601307189,
+        0.6271590909090909
+      ],
+      "blockId": "b-fc1ca6f5e18ac4b01407"
+    },
+    {
+      "id": "b38",
+      "label": "39",
+      "title": "",
+      "raw": "Gui Chen, photograph and biography not available at the time of publication.",
+      "coords": "18,311.97,542.09,251.06,7.22",
+      "targetReferenceId": "b38",
+      "page": 18,
+      "regions": [
+        {
+          "page": 18,
+          "bbox": [
+            0.5097549019607843,
+            0.6844570707070707,
+            0.9199836601307189,
+            0.6935732323232324
+          ]
+        }
+      ],
+      "bbox": [
+        0.5097549019607843,
+        0.6844570707070707,
+        0.9199836601307189,
+        0.6935732323232324
+      ],
+      "blockId": "b-f9857185f4dce3ca0392"
+    },
+    {
+      "id": "b39",
+      "label": "40",
+      "title": "",
+      "raw": "Xuegui Li, photograph and biography not available at the time of publication.",
+      "coords": "18,311.97,594.69,251.06,7.22",
+      "targetReferenceId": "b39",
+      "page": 18,
+      "regions": [
+        {
+          "page": 18,
+          "bbox": [
+            0.5097549019607843,
+            0.7508712121212122,
+            0.9199836601307189,
+            0.7599873737373738
+          ]
+        }
+      ],
+      "bbox": [
+        0.5097549019607843,
+        0.7508712121212122,
+        0.9199836601307189,
+        0.7599873737373738
+      ],
+      "blockId": "b-c519ddaa878706508359"
+    }
+  ],
+  "sourceSha256": "8385fe090f33890419db647b9d8434930e2c563e00ba2c543fbe2c89a38284a4",
+  "snapshotSha256": "397a68cb3fb330705ba41566bb87e28ce408942536bd75a1ed247caed0473deb",
+  "source": "Actual normal API structure revision 2, TGRS-2024-1.pdf page 18; fixture retains original GROBID raw and coordinates."
+}

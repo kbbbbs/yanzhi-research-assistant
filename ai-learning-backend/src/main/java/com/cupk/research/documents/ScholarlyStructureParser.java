@@ -47,7 +47,7 @@ public final class ScholarlyStructureParser {
                     if(classified.matches("(?i)^(?:image_caption\\b.*|(?:figure|fig\\.|图)\\s*\\d+.*)"))block.put("type","caption");
                     if(classified.matches("(?i)^(table|表)\\s*\\d+.*"))block.put("type","table_caption");
                     if(classified.matches("(?i)^(?:about\\s+(?:the\\s+)?authors?|author\\s+biograph(?:y|ies)|作者简介|作者介绍).*" )
-                            || classified.matches("(?i)^.{2,100}received\\s+(?:the\\s+)?(?:ph\\.?d\\.?|.{0,30}degree).*$"))block.put("type","biography");
+                            || ScholarlyReferenceBoundary.biographyStart(classified)==0)block.put("type","biography");
                     var numbered=REFERENCE.matcher(text);
                     if(numbered.matches() && page.get("ocrRegionAnchors") instanceof Map<?,?> regions
                             && regions.get(numbered.group(1)) instanceof Map<?,?> anchor)
