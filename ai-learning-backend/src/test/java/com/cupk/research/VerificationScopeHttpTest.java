@@ -338,4 +338,36 @@ class VerificationScopeHttpTest {
         var preview=send(owner,"/plans","text",plan(Map.of("claimId",c.path("claimId").asText(),"claimRev",1),List.of(pin(summary))),201);
         send(owner,"/runs","text",confirmation(preview),202);
     }
+    @Test void preparationRecordsMissingPagesAndKeepsTheOriginalSummaryWhenPaperChanges() throws Exception {
+        original.put("status","PARTIAL");
+        original.put("pageCount",3);
+        original.put("failedPages",1);
+        original.put("pages",List.of(Map.of("page",1,"status","READY"),Map.of("page",2,"status","FAILED","error","local path not for display"),
+                Map.of("page",3,"status","READY")));
+        original=store.put(project,"paper",original.get("id").toString(),original);
+        var view=send(owner,"/plans","pages",plan(claim(),List.of(pin(original))),201);
+        var records=view.path("preparation");
+        assertEquals(1,records.size());
+        var record=records.get(0);
+        assertEquals("file-0",record.path("title").asText());
+        assertEquals("PARTIAL",record.path("status").asText());
+        assertEquals(List.of(1,3),json.convertValue(record.path("readablePages"),List.class));
+        assertEquals(2,record.at("/missingPages/0/page").asInt());
+        assertEquals("PAGE_FAILED",record.at("/missingPages/0/reason").asText());
+        assertFalse(record.toString().contains("local path"));
+        var run=send(owner,"/runs","pages",confirmation(view),202);
+        original.put("title","new title");
+        store.put(project,"paper",original.get("id").toString(),original);
+        assertEquals(records,readRun(run.path("runId").asText()).path("preparation"));
+    }
+
+    @Test void pageStatusChangeWithSameFailureCountInvalidatesConfirmation() throws Exception {
+        original.put("pages",List.of(Map.of("page",1,"status","READY"),Map.of("page",2,"status","FAILED")));
+        original=store.put(project,"paper",original.get("id").toString(),original);
+        var view=send(owner,"/plans","pages",plan(claim(),List.of(pin(original))),201);
+        original.put("pages",List.of(Map.of("page",1,"status","FAILED"),Map.of("page",2,"status","READY")));
+        store.put(project,"paper",original.get("id").toString(),original);
+        send(owner,"/runs","pages",confirmation(view),409);
+        assertTrue(store.list(project,"task").isEmpty());
+    }
 }
