@@ -40,11 +40,23 @@ public class ResearchStore {
     }
 
     @PostConstruct public void initialize() {
-        db.execute("CREATE TABLE IF NOT EXISTS research_project(id VARCHAR(36) PRIMARY KEY, owner_id INTEGER NOT NULL, title VARCHAR(240) NOT NULL, created_at VARCHAR(40) NOT NULL)");
+        db.execute("CREATE TABLE IF NOT EXISTS research_project(id VARCHAR(36) PRIMARY KEY, owner_id INTEGER NOT NULL, title VARCHAR(400) NOT NULL, created_at VARCHAR(40) NOT NULL)");
         db.execute("CREATE TABLE IF NOT EXISTS research_record(id VARCHAR(36) PRIMARY KEY, project_id VARCHAR(36) NOT NULL, kind VARCHAR(40) NOT NULL, revision INTEGER NOT NULL, data_json LONGTEXT NOT NULL, summary_json LONGTEXT, created_at VARCHAR(40) NOT NULL, updated_at VARCHAR(40) NOT NULL)");
         try (var connection = db.getDataSource().getConnection()) {
             var metadata = connection.getMetaData();
             String table = metadata.storesUpperCaseIdentifiers() ? "RESEARCH_RECORD" : "research_record";
+            if ("H2".equals(metadata.getDatabaseProductName())) {
+                String projects = metadata.storesUpperCaseIdentifiers() ? "RESEARCH_PROJECT" : "research_project";
+                boolean widen = false;
+                try (var columns = metadata.getColumns(null, null, projects, null)) {
+                    while (columns.next()) {
+                        if (projects.equalsIgnoreCase(columns.getString("TABLE_NAME"))
+                                && "title".equalsIgnoreCase(columns.getString("COLUMN_NAME"))
+                                && columns.getInt("COLUMN_SIZE") < 400) widen = true;
+                    }
+                }
+                if (widen) db.execute("ALTER TABLE research_project ALTER COLUMN title VARCHAR(400) NOT NULL");
+            }
             boolean exists = false;
             try (var columns = metadata.getColumns(null, null, table, null)) {
                 while (columns.next()) if ("summary_json".equalsIgnoreCase(columns.getString("COLUMN_NAME"))) exists = true;
@@ -56,10 +68,19 @@ public class ResearchStore {
     }
 
     public Map<String,Object> createProject(int ownerId, String title) {
-        if (ownerId < 1 || title == null || title.isBlank() || title.length() > 240) throw new ResponseStatusException(BAD_REQUEST, "请输入项目名称");
+        title = title == null ? "" : title.replaceAll("(?U)^[\\s\\uFEFF]+|[\\s\\uFEFF]+$", "");
+        if (ownerId < 1 || title.isEmpty() || title.codePointCount(0, title.length()) > 200)
+            throw new ResponseStatusException(BAD_REQUEST, "项目名称须为 1–200 个字符");
         String id = UUID.randomUUID().toString();
         db.update("INSERT INTO research_project(id,owner_id,title,created_at) VALUES(?,?,?,?)", id, ownerId, title.strip(), Instant.now().toString());
         return requireProject(id, ownerId);
+    }
+
+    // Serialize confirmation and idempotency receipts for a single project inside the calling transaction.
+    void lockProject(String project, int owner) {
+        if (db.queryForList("SELECT id FROM research_project WHERE id=? AND owner_id=? FOR UPDATE",
+                String.class, project, owner).isEmpty())
+            throw new ResponseStatusException(NOT_FOUND, "该内容不可用");
     }
 
     public List<Map<String,Object>> projects(int ownerId) {
@@ -76,7 +97,25 @@ public class ResearchStore {
         return Map.of("id", id, "ownerId", owner, "title", title, "createdAt", created);
     }
 
-    public synchronized Map<String,Object> put(String projectId, String kind, String id, Map<String,Object> data) {
+    public int projectOwner(String project) {
+        return db.queryForObject("SELECT owner_id FROM research_project WHERE id=?", Integer.class, project);
+    }
+
+    /** Called inside a project transaction. Hold the paper row until the preview or receipt commits. */
+    Map<String,Object> lockPaper(String project, String id) {
+        var rows = db.queryForList("SELECT data_json FROM research_record WHERE project_id=? AND kind='paper' AND id=? FOR UPDATE",
+                String.class, project, id);
+        if (rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND, "记录不存在");
+        return decode(rows.getFirst());
+    }
+
+    public Map<String,Object> put(String projectId, String kind, String id, Map<String,Object> data) {
+        // Never wait for a paper row while holding the shared task/record monitor.
+        if ("paper".equals(kind)) return write(projectId,kind,id,data);
+        synchronized (this) { return write(projectId,kind,id,data); }
+    }
+
+    private Map<String,Object> write(String projectId, String kind, String id, Map<String,Object> data) {
         if (!"task".equals(kind)) requireRunning();
         if (kind == null || !kind.matches("[a-z_]{1,40}")) throw new IllegalArgumentException("Invalid record kind");
         String recordId = id == null ? UUID.randomUUID().toString() : id;
@@ -84,6 +123,19 @@ public class ResearchStore {
         int revision = old == null ? 1 : ((Number) old.get("revision")).intValue() + 1;
         String now = Instant.now().toString();
         var record = new LinkedHashMap<>(data);
+        if ("paper".equals(kind) && old != null) {
+            // A long-running parse can return after archival or an identity decision.
+            if (Boolean.TRUE.equals(old.get("archived"))) record.put("archived",true);
+            if (data.get("revision") instanceof Number n && n.intValue() < revision - 1) {
+                for (String field : List.of("workId","workRev","duplicateDecision","preferred","matchedVersionId")) {
+                    if (old.containsKey(field)) record.put(field,old.get(field));
+                    else record.remove(field);
+                }
+                if (((Number)old.getOrDefault("parseRevision",1)).intValue()
+                        > ((Number)data.getOrDefault("parseRevision",1)).intValue())
+                    throw new ResponseStatusException(CONFLICT, "解析版本已更新，请刷新后重试");
+            }
+        }
         record.put("id", recordId); record.put("projectId", projectId); record.put("revision", revision);
         record.put("createdAt", old == null ? now : old.get("createdAt")); record.put("updatedAt", now);
         String encoded = encode(record);
@@ -107,7 +159,7 @@ public class ResearchStore {
         return record;
     }
 
-    private Map<String,Object> find(String projectId, String kind, String id) {
+    Map<String,Object> find(String projectId, String kind, String id) {
         var rows = db.queryForList("SELECT data_json FROM research_record WHERE project_id=? AND kind=? AND id=?", String.class, projectId, kind, id);
         return rows.isEmpty() ? null : decode(rows.getFirst());
     }
@@ -132,7 +184,7 @@ public class ResearchStore {
 
     private Map<String,Object> paperSummary(Map<String,Object> paper) {
         var result = new LinkedHashMap<String,Object>();
-        for (String field : List.of("id", "projectId", "revision", "title", "filename", "fileRef", "sha256", "status", "sourceVersion", "documentVersion", "parseRevision", "parserVersion", "indexVersion", "pageCount", "failedPages", "chunkCount", "actualMode", "duplicateCandidates", "duplicateDecision", "preferred", "archived", "metadata", "warnings", "createdAt", "updatedAt"))
+        for (String field : List.of("id", "projectId", "revision", "title", "filename", "fileRef", "sha256", "status", "sourceVersion", "workId", "workRev", "documentVersion", "parseRevision", "parserVersion", "indexVersion", "pageCount", "failedPages", "chunkCount", "actualMode", "duplicateCandidates", "duplicateDecision", "preferred", "archived", "metadata", "warnings", "createdAt", "updatedAt"))
             if (paper.containsKey(field)) result.put(field, paper.get(field));
         for (String field : List.of("abstract", "abstractText", "authors", "year", "doi", "arxivId", "sourceUrl", "pdfUrl", "githubUrl"))
             if (paper.containsKey(field)) result.put(field, paper.get(field));

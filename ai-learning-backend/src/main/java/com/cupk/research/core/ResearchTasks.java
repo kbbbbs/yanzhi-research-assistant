@@ -108,6 +108,12 @@ public class ResearchTasks {
         if (active.contains(id)) throw new IllegalArgumentException("上次执行正在停止，请稍后继续");
         var task = store.get(project, "task", id);
         if (!"WAITING_INPUT".equals(task.get("status"))) throw new IllegalArgumentException("该任务当前未等待补充输入");
+        if (VerificationScopes.TASK.equals(task.get("type")) || "future".equals(task.get("type"))
+                || ResearchOperations.stringList(task.get("plan")).contains("future")
+                || ResearchOperations.stringList(ResearchOperations.map(task,"input").get("steps")).contains("future"))
+            throw VerificationProblem.stale();
+        if (VerificationScopes.isVerification(input) || VerificationScopes.isVerification(ResearchOperations.map(task,"input")))
+            throw VerificationProblem.invalid("请先预览核验范围");
         if (task.containsKey("outputs")) task.put("previousOutputs", task.get("outputs"));
         task.remove("outputs"); task.remove("plan"); task.remove("error"); task.remove("result"); task.remove("resolvedSourceVersions");
         task.put("input", new LinkedHashMap<>(input)); task.put("status", "QUEUED"); task.put("step", "已确认新范围，等待继续");

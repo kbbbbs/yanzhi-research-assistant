@@ -106,7 +106,7 @@ public class ResearchDocuments {
             }
             return repairCachedVersion(projectId,paper);
         }
-        if(parserChanged && !list(paper.get("blocks")).isEmpty()) {
+        if(!list(paper.get("blocks")).isEmpty()) {
             int previousRevision=integer(paper.get("parseRevision"),1);
             var previous=new LinkedHashMap<>(paper);previous.put("paperId",paperId);
             previous.putIfAbsent("parserVersion","legacy-word-fragments-v1");
@@ -414,16 +414,21 @@ public class ResearchDocuments {
         return result;
     }
 
-    public Map<String,Object> resolveDuplicate(String project,String paperId,String decision) {
-        if(!Set.of("KEEP_BOTH","PREFER_EXISTING","PREFER_NEW").contains(decision))throw new IllegalArgumentException("请选择保留策略");
-        var paper=store.get(project,"paper",paperId);var candidates=list(paper.get("duplicateCandidates"));
-        if(!"KEEP_BOTH".equals(decision) && candidates.isEmpty())throw new IllegalArgumentException("没有可确认的同文候选");
-        paper.put("duplicateDecision",decision);paper.put("preferred",!"PREFER_EXISTING".equals(decision));
-        if(!candidates.isEmpty()) {
-            var other=store.get(project,"paper",Objects.toString(candidates.getFirst().get("paperId")));
-            if(!"KEEP_BOTH".equals(decision)) {other.put("preferred","PREFER_EXISTING".equals(decision));store.put(project,"paper",other.get("id").toString(),other);}
-        }
-        return store.put(project,"paper",paperId,paper);
+    @org.springframework.transaction.annotation.Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Map<String,Object> resolveDuplicate(int owner, String project, String id, Map<String,Object> request) {
+        return com.cupk.research.core.WorkVersions.resolve(store,owner,project,id,request);
+    }
+
+    // In-process compatibility for a single unambiguous parser candidate.
+    Map<String,Object> resolveDuplicate(String project,String paperId,String decision) {
+        var paper=store.get(project,"paper",paperId);
+        var candidates=list(paper.get("duplicateCandidates"));
+        if(candidates.size()!=1) throw new IllegalArgumentException("请指定需要核对的版本");
+        var id=candidates.getFirst().get("paperId").toString();
+        var candidate=store.get(project,"paper",id);
+        int owner=store.projectOwner(project);
+        return resolveDuplicate(owner,project,paperId,Map.of("candidateId",id,"decision",decision,
+                "expectedRevision",paper.get("revision"),"expectedCandidateRevision",candidate.get("revision")));
     }
 
     private List<Map<String,Object>> duplicates(String project,Map<String,Object> paper) {
@@ -589,7 +594,11 @@ public class ResearchDocuments {
     public List<String> selected(String project,List<String> ids) {
         if(ids==null || ids.isEmpty())throw new IllegalArgumentException("请明确选择要使用的论文");
         if(ids.size()>30)throw new IllegalArgumentException("单次分析最多30篇论文");
-        for(String id:ids)store.get(project,"paper",id);return new ArrayList<>(new LinkedHashSet<>(ids));
+        for(String id:ids) {
+            if(Boolean.TRUE.equals(store.get(project,"paper",id).get("archived")))
+                throw new IllegalArgumentException("已归档文献不能用于新分析");
+        }
+        return new ArrayList<>(new LinkedHashSet<>(ids));
     }
 
     private void enrichGrobidAnchors(Map<String,Object> paper,List<Map<String,Object>> blocks) {

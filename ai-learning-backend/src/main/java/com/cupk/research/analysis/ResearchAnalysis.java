@@ -2,8 +2,6 @@ package com.cupk.research.analysis;
 
 import com.cupk.research.core.ResearchModel;
 import com.cupk.research.core.ResearchStore;
-import com.cupk.research.core.ResearchDiscovery;
-import com.cupk.research.documents.ResearchDocuments;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -12,15 +10,9 @@ import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Year;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -37,10 +29,7 @@ public class ResearchAnalysis {
     private final ObjectMapper json = new ObjectMapper();
     private final String python;
     private final Path worker;
-    private ResearchDiscovery discovery;
-    private ResearchDocuments documents;
     @Autowired(required = false) private ResearchGraphProjection projection;
-    @Value("${research.future.external-search:true}") private boolean externalSearch;
 
     public ResearchAnalysis(ResearchStore store, ResearchModel model,
             @Value("${research.python:python}") String python,
@@ -49,15 +38,6 @@ public class ResearchAnalysis {
         this.model = model;
         this.python = python;
         this.worker = Path.of(worker).toAbsolutePath().normalize();
-    }
-
-    @Autowired
-    public ResearchAnalysis(ResearchStore store, ResearchModel model, ResearchDiscovery discovery, ResearchDocuments documents,
-            @Value("${research.python:python}") String python,
-            @Value("${research.chart-worker:../research-worker/chart_worker.py}") String worker) {
-        this(store, model, python, worker);
-        this.discovery = discovery;
-        this.documents = documents;
     }
 
     public Map<String,Object> graph(String projectId, List<String> paperIds) {
@@ -106,15 +86,7 @@ public class ResearchAnalysis {
     public Map<String,Object> futureWork(String projectId, List<String> paperIds, String topic) {
         var papers = selected(projectId, paperIds);
         var items = new ArrayList<Map<String,Object>>();
-        var laterMetadata = new ArrayList<Map<String,Object>>();
-        var discoveryErrors = new ArrayList<String>();
-        var imported = new ArrayList<String>();
-        if (externalSearch && !topic.isBlank()) {
-            try { laterMetadata.addAll(discoverLater(topic)); }
-            catch (Exception failure) { discoveryErrors.add("后续论文检索未完成，本次结论仅覆盖已加载全文"); }
-            if (discovery != null && documents != null) importLaterFullTexts(projectId, papers, topic, imported, discoveryErrors);
-        }
-        var all = store.list(projectId, "paper");
+        // Legacy in-process consumers may never widen the caller's explicit selection.
         for (var paper : papers) {
             int sourceYear = year(paper);
             for (var block : maps(paper.get("blocks"))) {
@@ -127,7 +99,7 @@ public class ResearchAnalysis {
                 item.put("sourceYear", sourceYear == 0 ? "UNKNOWN" : sourceYear);
                 item.put("status", "NO_LATER_EVIDENCE");
                 item.put("conclusion", "在本次可核验全文范围中未找到后续解决证据。");
-                var later = all.stream().filter(candidate -> !Objects.equals(candidate.get("id"), paper.get("id"))
+                var later = papers.stream().filter(candidate -> !Objects.equals(candidate.get("id"), paper.get("id"))
                         && sourceYear > 0 && year(candidate) > sourceYear && !maps(candidate.get("blocks")).isEmpty()).toList();
                 if (!later.isEmpty()) {
                     var evidence = corpus(later, false);
@@ -159,8 +131,8 @@ public class ResearchAnalysis {
         for (var item : items) content.append("## ").append(items.indexOf(item) + 1).append("\n\n").append(item.get("problem"))
                 .append("\n\n状态 ").append(item.get("status")).append("\n\n").append(item.get("conclusion")).append("\n\n");
         return save(projectId,"future","前沿问题与后续证据",content.toString(),
-                Map.of("items",items,"externalCandidates",laterMetadata,"discoveryErrors",discoveryErrors,"importedEvidencePaperIds",imported,
-                        "searchScope", "LOCAL_FULLTEXT_AND_EXTERNAL_METADATA", "checkedAt",java.time.Instant.now().toString()),
+                Map.of("items",items,"externalCandidates",List.of(),"discoveryErrors",List.of(),"importedEvidencePaperIds",List.of(),
+                        "searchScope", "SELECTED_ONLY", "checkedAt",java.time.Instant.now().toString()),
                 items.stream().map(item -> item.get("source")).toList());
     }
 
@@ -272,6 +244,7 @@ public class ResearchAnalysis {
         var result = new ArrayList<Map<String,Object>>();
         for (String id : new LinkedHashSet<>(paperIds)) {
             var paper = store.get(projectId,"paper",id);
+            if (Boolean.TRUE.equals(paper.get("archived"))) throw new IllegalArgumentException("已归档文献不能用于新分析");
             if (!Set.of("READY","PARTIAL").contains(text(paper,"status"))) throw new IllegalArgumentException("请先完成所选论文解析");
             result.add(paper);
         }
@@ -398,66 +371,6 @@ public class ResearchAnalysis {
                     "provenance","SELECTED_ORIGINAL_DOCUMENT"));
         }
         return references;
-    }
-
-    private List<Map<String,Object>> discoverLater(String topic) throws IOException,InterruptedException {
-        String query = URLEncoder.encode(bounded(topic,300),StandardCharsets.UTF_8);
-        URI uri = URI.create("https://api.crossref.org/works?query.bibliographic="+query+"&rows=5&sort=published&order=desc");
-        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).header("User-Agent","ResearchAssistant/1.0 (bibliographic lookup)").GET().build();
-        var response = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build().send(request,HttpResponse.BodyHandlers.ofInputStream());
-        try(var stream=response.body()) {
-            if (response.statusCode()!=200) throw new IOException("Bibliographic source unavailable");
-            byte[] bytes=stream.readNBytes(2*1024*1024+1);
-            if(bytes.length>2*1024*1024)throw new IOException("Bibliographic response too large");
-            var result=new ArrayList<Map<String,Object>>();
-            for(var item:json.readTree(bytes).path("message").path("items")) {
-                var titles=item.path("title");
-                result.add(Map.of("title",titles.isArray()&&!titles.isEmpty()?titles.get(0).asText():"", "doi",item.path("DOI").asText(),
-                        "url",item.path("URL").asText(),"status","METADATA_ONLY","supportsResolution",false));
-            }
-            return result;
-        }
-    }
-
-    private void importLaterFullTexts(String project, List<Map<String,Object>> sources, String topic,
-                                     List<String> imported, List<String> errors) {
-        int earliestYear = sources.stream().mapToInt(ResearchAnalysis::year).filter(value -> value > 0).min().orElse(0);
-        if (earliestYear == 0) return;
-        var result = discovery.search(bounded(topic, 300), "arxiv");
-        if (!strings(result.get("errors")).isEmpty()) {
-            errors.add("arXiv后续论文检索失败，保留已加载全文证据");
-            return;
-        }
-        int attempted = 0;
-        for (var candidate : maps(result.get("papers"))) {
-            if (attempted >= 3) break;
-            String published = text(candidate, "published");
-            int candidateYear;
-            try { candidateYear = Integer.parseInt(published.substring(0, 4)); }
-            catch (Exception missingYear) { continue; }
-            if (candidateYear <= earliestYear || text(candidate, "pdfUrl").isBlank()) continue;
-            attempted++;
-            String sourceUrl = text(candidate, "pdfUrl");
-            try {
-                var existing = store.list(project, "paper").stream()
-                        .filter(paper -> sourceUrl.equals(paper.get("sourceUrl"))).findFirst();
-                Map<String,Object> paper;
-                if (existing.isPresent()) paper = existing.get();
-                else {
-                    try (var stream = discovery.open(sourceUrl)) { paper = documents.upload(project, "later-paper.pdf", stream); }
-                    paper.put("sourceUrl", sourceUrl);
-                    paper.put("arxivId", text(candidate, "arxivId"));
-                    paper.put("year", candidateYear);
-                    paper.put("title", text(candidate, "title"));
-                    paper.put("abstractText", text(candidate, "abstract"));
-                    paper = store.put(project, "paper", text(paper, "id"), paper);
-                }
-                var parsed = documents.parse(project, text(paper, "id"));
-                if (!maps(parsed.get("blocks")).isEmpty()) imported.add(text(parsed, "id"));
-            } catch (Exception unavailable) {
-                errors.add("后续论文全文未完成入库 " + text(candidate, "title"));
-            }
-        }
     }
 
     private Map<String,Object> save(String project,String type,String title,String content,Map<String,Object> data,List<?> evidence) {

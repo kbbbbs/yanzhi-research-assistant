@@ -35,7 +35,7 @@ public class ResearchOperations {
                 ((Number) input.get("page")).intValue(), ResearchPageOcrRepair.bounds(input.get("bbox")), ctx));
         tasks.register("graph", (ctx, input) -> analysis.graph(ctx.projectId(), ids(input)));
         tasks.register("review", (ctx, input) -> analysis.review(ctx.projectId(), ids(input), string(input, "topic")));
-        tasks.register("future", (ctx, input) -> analysis.futureWork(ctx.projectId(), ids(input), string(input, "topic")));
+        tasks.register("future", (ctx, input) -> { throw new ResearchInputRequired("旧核验任务请重新选择原句并预览范围"); });
         tasks.register("write", (ctx, input) -> analysis.write(ctx.projectId(), ids(input), string(input, "idea")));
         tasks.register("architecture", (ctx, input) -> analysis.architecture(ctx.projectId(), string(input, "idea")));
         tasks.register("chart", (ctx, input) -> analysis.chart(ctx.projectId(), string(input, "csvFileRef"), map(input, "spec")));
@@ -96,6 +96,8 @@ public class ResearchOperations {
     }
 
     private Map<String,Object> run(ResearchTasks.TaskContext context, Map<String,Object> input) {
+        if (VerificationScopes.isVerification(input))
+            throw new ResearchInputRequired("请从研究进展核验入口重新预览范围");
         String project = context.projectId();
         var task = store.get(project, "task", context.taskId());
         var outputs = new LinkedHashMap<String,Object>(map(task, "outputs"));
@@ -117,6 +119,8 @@ public class ResearchOperations {
             steps = Boolean.TRUE.equals(input.get("autoPlan")) ? planner.plan(input) : input.containsKey("steps") ? stringList(input.get("steps")) : List.of("parse", "compare", "graph", "review");
             tasks.update(project, context.taskId(), Map.of("plan", steps));
         }
+        // Check the entire plan before running even its first search, including plans restored after restart.
+        if (steps.contains("future")) throw new ResearchInputRequired("请从研究进展核验入口重新预览范围");
         var errors = new LinkedHashMap<String,String>();
         for (int i = 0; i < steps.size(); i++) {
             String step = steps.get(i);
@@ -156,7 +160,6 @@ public class ResearchOperations {
                     case "compare" -> documents.ask(project, selected, string(input, "topic"), context);
                     case "graph" -> analysis.graph(project, selected);
                     case "review" -> analysis.review(project, selected, string(input, "topic"));
-                    case "future" -> analysis.futureWork(project, selected, string(input, "topic"));
                     case "write" -> analysis.write(project, selected, string(input, "topic"));
                     default -> throw new IllegalArgumentException("未知科研步骤 " + step);
                 };
@@ -212,7 +215,7 @@ public class ResearchOperations {
     private String normalize(String value) { return value.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", ""); }
     public static Map<String,Object> pin(Map<String,Object> paper) {
         var result = new LinkedHashMap<String,Object>();
-        for (String field : List.of("sha256", "documentVersion", "parseRevision")) if (paper.containsKey(field)) result.put(field, paper.get(field));
+        for (String field : List.of("sha256", "documentVersion", "parseRevision", "indexVersion", "workId", "workRev", "textFingerprint", "archived")) if (paper.containsKey(field)) result.put(field, paper.get(field));
         return result;
     }
     private Map<String,Object> summary(Map<String,Object> paper) {

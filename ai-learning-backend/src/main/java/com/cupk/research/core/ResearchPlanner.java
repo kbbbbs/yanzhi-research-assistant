@@ -11,7 +11,7 @@ public class ResearchPlanner {
     public ResearchPlanner(ResearchModel model, ObjectMapper json) { this.model = model; this.json = json; }
 
     public List<String> plan(Map<String,Object> input) {
-        String result = model.plan("为科研助手规划任务。仅返回JSON {\"steps\":[...]}。可用步骤search,parse,compare,graph,review,future,write。"
+        String result = model.plan("为科研助手规划任务。仅返回JSON {\"steps\":[...]}。可用步骤search,parse,compare,graph,review,write。"
                 + "有选定论文时使用它们，没有论文时先search。parse须在其他分析前。每步最多一次，只包含完成目标所需步骤。", ResearchOperations.string(input, "topic") + "\n选定论文数=" + ResearchOperations.ids(input).size());
         try {
             var node = json.readTree(result.strip().replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", ""));
