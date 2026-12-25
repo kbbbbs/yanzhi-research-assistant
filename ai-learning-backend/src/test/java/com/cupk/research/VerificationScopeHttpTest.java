@@ -263,4 +263,79 @@ class VerificationScopeHttpTest {
         root="/api/research/projects/"+second;
         send(owner,"/plans","mismatch",plan(claimed,List.of(pin(paper(second,5)))),404);
     }
+    @Autowired com.cupk.research.documents.ResearchDocuments documents;
+
+    @Test void archivedPaperCannotBeResurrectedByLateParser() throws Exception {
+        var id=original.get("id").toString();
+        http.perform(delete(root+"/papers/"+id).header("Authorization",owner))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        original.put("status","READY");
+        store.put(project,"paper",id,original);
+        assertEquals(true,store.get(project,"paper",id).get("archived"));
+        send(owner,"/claims","late",question(original),422);
+    }
+
+    @Test void partialVerificationPayloadNeverFallsThroughToSearchOrResume() throws Exception {
+        var input=Map.of("steps",List.of("search","parse"),"confirmed",true,
+                "grants",Map.of("externalSearch",false),"scopeId","old");
+        send(owner,"/runs",null,input,422);
+        assertTrue(store.list(project,"task").isEmpty());
+        var job=store.put(project,"task",null,Map.of("type","run","status","WAITING_INPUT","input",Map.of()));
+        send(owner,"/tasks/"+job.get("id")+"/resume",null,Map.of("confirmed",true,"input",input),422);
+        assertEquals("WAITING_INPUT",store.get(project,"task",job.get("id").toString()).get("status"));
+    }
+
+    @Test void explicitSameWorkDecisionTargetsOnlyChosenVersionAndInvalidatesEarlierPreview() throws Exception {
+        var a=paper(project,3);
+        var b=paper(project,4);
+        original.put("duplicateCandidates",List.of(Map.of("paperId",a.get("id")),Map.of("paperId",b.get("id"))));
+        original=store.put(project,"paper",original.get("id").toString(),original);
+        String path="/papers/"+original.get("id")+"/duplicate";
+        var preview=send(owner,"/plans","before",plan(claim(),List.of(pin(original),pin(b))),201);
+        send(owner,path,null,Map.of("decision","PREFER_EXISTING"),422);
+        var req=Map.of("decision","KEEP_BOTH","candidateId",b.get("id"),
+                "expectedRevision",original.get("revision"),"expectedCandidateRevision",b.get("revision"),
+                "preferredVersionId",b.get("id"));
+        var saved=send(owner,path,null,req,200);
+        assertEquals(b.get("id"),saved.path("workId").asText());
+        assertEquals(2,saved.path("workRev").asInt());
+        assertFalse(saved.path("preferred").asBoolean(true));
+        assertNull(store.get(project,"paper",a.get("id").toString()).get("workId"));
+        assertEquals(true,store.get(project,"paper",b.get("id").toString()).get("preferred"));
+        send(owner,path,null,req,409);
+        send(owner,"/runs","old",confirmation(preview),409);
+        assertTrue(store.list(project,"task").isEmpty());
+    }
+
+    @Test void concurrentConfirmationsCreateExactlyOneTask() throws Exception {
+        var preview=send(owner,"/plans","parallel-preview",plan(claim(),List.of(pin(original))),201);
+        var barrier=new java.util.concurrent.CyclicBarrier(2);
+        try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            java.util.concurrent.Callable<JsonNode> confirm=()->{
+                barrier.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                return send(owner,"/runs","parallel",confirmation(preview),202);
+            };
+            var first=pool.submit(confirm);
+            var second=pool.submit(confirm);
+            assertEquals(first.get(10,java.util.concurrent.TimeUnit.SECONDS),second.get(10,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1,store.list(project,"task").size());
+        }
+    }
+
+    @Test void realTextUploadCanSupplyAnAnchorAndIsPinnedByItsListSummary() throws Exception {
+        String content="A study of experimental design.\n\nFuture work should include additional measurements.";
+        var upload=documents.upload(project,"real.txt",new java.io.ByteArrayInputStream(content.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String id=upload.get("id").toString();
+        var paper=documents.parse(project,id);
+        var block=json.valueToTree(paper).path("blocks").get(0);
+        var ref=Map.of("versionId",id,"parseRev",paper.get("parseRevision"),"blockId",block.path("id").asText(),
+                "start",0,"end",5);
+        var body=new LinkedHashMap<>(question(original));
+        body.put("origins",List.of(ref));
+        var c=send(owner,"/claims","real",body,201);
+        assertEquals(block.path("text").asText().substring(0,5),c.path("quotes").get(0).asText());
+        var summary=store.listPaperSummaries(project).stream().filter(p->id.equals(p.get("id"))).findFirst().orElseThrow();
+        var preview=send(owner,"/plans","text",plan(Map.of("claimId",c.path("claimId").asText(),"claimRev",1),List.of(pin(summary))),201);
+        send(owner,"/runs","text",confirmation(preview),202);
+    }
 }

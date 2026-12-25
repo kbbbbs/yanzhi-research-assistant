@@ -68,4 +68,15 @@ class ResearchStoreTest {
         assertFalse(summary.containsKey("sections"));
         assertTrue(store.get(project, "paper", paper.get("id").toString()).containsKey("blocks"));
     }
+    @Test void existingH2TableAcceptsTwoHundredSupplementaryCharactersAfterUpgrade() {
+        var source=new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:"+UUID.randomUUID()+";DB_CLOSE_DELAY=-1;MODE=MySQL");
+        var db=new JdbcTemplate(source);
+        db.execute("CREATE TABLE research_project(id VARCHAR(36) PRIMARY KEY, owner_id INTEGER NOT NULL, title VARCHAR(240) NOT NULL, created_at VARCHAR(40) NOT NULL)");
+        var store=new ResearchStore(db,new ObjectMapper(),directory.toString());
+        store.initialize();
+        store.initialize();
+        String name="🌊".repeat(200);
+        assertEquals(name,store.createProject(1,name).get("title"));
+    }
 }
