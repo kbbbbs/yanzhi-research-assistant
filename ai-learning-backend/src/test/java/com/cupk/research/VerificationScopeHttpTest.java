@@ -594,4 +594,58 @@ class VerificationScopeHttpTest {
             assertEquals(0,d.path("laterWorkCount").asInt(-1));
         }
     }
+    @Test void engineTwoUploadsOfFiftyReachTheSecondAndLastBatches() throws Exception {
+        var files=new TreeMap<String,byte[]>();
+        try(var zip=new java.util.zip.ZipInputStream(Objects.requireNonNull(
+                getClass().getResourceAsStream("/verification/batch100.zip")))){
+            for(var e=zip.getNextEntry();e!=null;e=zip.getNextEntry())files.put(e.getName(),zip.readAllBytes());
+        }
+        assertEquals(101,files.size());
+        var versions=new ArrayList<String>();
+        for(int offset:List.of(0,50)){
+            var form=multipart(root+"/papers");
+            for(int i=1;i<=50;i++){
+                String name="B%03d.txt".formatted(offset+i);
+                form.file(new org.springframework.mock.web.MockMultipartFile("files",name,"text/plain",files.get(name)));
+            }
+            var response=http.perform(form.header("Authorization",owner)).andReturn().getResponse();
+            assertEquals(200,response.getStatus());
+            var batch=json.readTree(response.getContentAsByteArray());
+            assertTrue(batch.path("errors").isEmpty(),batch.path("errors").toString());
+            assertEquals(50,batch.path("tasks").size());
+            batch.path("papers").forEach(p->versions.add(p.get("id").asText()));
+        }
+        // Drive the same worker more frequently in a test so the scheduler interval isn't the benchmark.
+        long deadline=System.nanoTime()+java.time.Duration.ofMinutes(4).toNanos();
+        while(System.nanoTime()<deadline) {
+            tasks.dispatch();
+            if("READY".equals(store.get(project,"paper",versions.getLast()).get("status")) &&
+                store.list(project,"task").stream().allMatch(t->"SUCCEEDED".equals(t.get("status"))))break;
+            Thread.sleep(20);
+        }
+        var docs=versions.stream().map(id->store.get(project,"paper",id)).toList();
+        assertEquals(100,docs.stream().filter(d->"READY".equals(d.get("status"))).count());
+        var refs=List.of(
+                register(docs.getFirst(),"Block-L 是否已在 TileSet-31 上完成图像分割实验","EXISTS","ANY",
+                        Map.of("object","图像分割","method","Block-L","dataset","TileSet-31","workType","实验")),
+                register(docs.getFirst(),"Pulse-R 是否已在 SoundSet-100 上完成声音分类实验","EXISTS","ANY",
+                        Map.of("object","声音分类","method","Pulse-R","dataset","SoundSet-100","workType","实验")));
+        var result=runUntilDone(enginePreview(refs,docs));
+        var answers=finals(result,"SUPPORTED","SUPPORTED");
+        for(int i=0;i<2;i++){
+            int index=i==0?30:99;
+            var d=answers.get(i);
+            assertEquals(100,d.path("checkedCount").asInt());
+            assertEquals(1,d.path("laterWorkCount").asInt());
+            assertEquals(versions.get(index),d.path("checks").get(index).path("versionId").asText());
+            assertEquals("DIRECT_SUPPORT",d.path("checks").get(index).path("reason").asText());
+            assertTrue(d.path("adoptable").asBoolean());
+        }
+        var last=documents.upload(project,"B101.txt",new java.io.ByteArrayInputStream(files.get("B101.txt")));
+        var extra=documents.parse(project,last.get("id").toString());
+        var all=new ArrayList<>(docs.stream().map(this::pin).toList());
+        all.add(pin(extra));
+        send(owner,"/plans","tooMany",plan(refs.getFirst(),all),422);
+        assertEquals(101,store.list(project,"task").size());
+    }
 }
