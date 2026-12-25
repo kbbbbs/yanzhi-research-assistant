@@ -240,4 +240,62 @@ class VerificationDraftHttpTest extends VerificationHttpFixture {
         assertFalse(preview(1,"VERIFIED").get("downloadable").asBoolean());
         assertEquals(1,read("/drafts?scopeId="+scope).size());
     }
+
+    private void openFor(JsonNode result,String title) throws Exception {
+        run=result;
+        scope=result.path("scopeId").asText();
+        var created=send(owner,"/drafts",key(),Map.of("title",title,"scopeId",scope),201);
+        path="/drafts/"+created.path("draftId").asText();
+    }
+
+    @Test void earlierVersionThatEstablishesChronologyIsPartOfTheDownloadProof() throws Exception {
+        var early=fixture("D04/Early");var late=fixture("D04/Late");
+        for(var version:List.of(early,late)){
+            version.put("workId","group");
+            store.put(project,"paper",version.get("id").toString(),version);
+        }
+        var question=register(late,"未来将检验局部注意力能否用于图像建模","EXISTS","ANY",
+                Map.of("object","图像建模","method","局部注意力","workType","实验"));
+        openFor(runUntilDone(enginePreview(List.of(question),List.of(early,late,fixture("D06/D1")))),"时间依据");
+        decisions=finals(run,"SUPPORTED");
+        assertEquals("2020-01-01",run.at("/originDates/0/start").asText());
+        send(owner,path+"/insert",key(),insert(1,0),200);
+        var before=preview(2,"VERIFIED");
+        early.put("archived",true);
+        store.put(project,"paper",early.get("id").toString(),early);
+        download(owner,before,409);
+        assertFalse(preview(2,"VERIFIED").get("downloadable").asBoolean());
+        assertEquals("VERIFIED",read(path+"?rev=2").at("/lines/0/status").asText());
+    }
+
+    @Test void sharedDoiUsesOneReferenceButPreservesBothVersionAnchors() throws Exception {
+        var source=fixture("D06/D0");
+        var image=fixture("D06/D1");
+        var audio=fixture("D06/D2");
+        for(var paper:List.of(image,audio)){
+            paper.put("doi","10.1234/accepted-versions");
+            store.put(project,"paper",paper.get("id").toString(),paper);
+        }
+        var refs=threeClaims(source);
+        openFor(runUntilDone(enginePreview(List.of(refs.getFirst(),refs.getLast()),List.of(source,image,audio))),"多版本");
+        decisions=finals(run,"SUPPORTED","SUPPORTED");
+        assertEquals(1,decisions.getFirst().path("laterWorkCount").asInt());
+        var saved=send(owner,path+"/insert",key(),insert(1,0,1),200);
+        assertEquals(1,saved.path("referenceIds").size());
+        var report=preview(2,"VERIFIED");
+        assertEquals(1,report.path("referenceIds").size());
+        var md=download(owner,report,200);
+        assertTrue(md.contains(image.get("id").toString()) && md.contains(audio.get("id").toString()));
+    }
+
+    @Test void changingASecondClaimPreventsNewAdoptionFromAnObsoletePlan() throws Exception {
+        create();
+        var q=decisions.getLast();
+        var updated=new LinkedHashMap<>(question(original));
+        updated.put("previous",Map.of("claimId",q.get("claimId").asText(),"claimRev",1));
+        send(owner,"/claims",key(),updated,201);
+        assertFalse(readRun(run.get("runId").asText()).get("scopeValid").asBoolean());
+        send(owner,path+"/insert",key(),insert(1,0),422);
+        assertTrue(read(path).get("lines").isEmpty());
+    }
 }
