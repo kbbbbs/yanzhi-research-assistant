@@ -54,6 +54,8 @@ public final class LocalEvidence {
     private static final Pattern AMBIGUOUS_VALUE = rx(
             "或\\s*[-+\\d]|\\bor\\s+[-+\\d]|\\bbits?/dim\\s+per\\s+\\w+|"
             + "\\d\\s*[-~至到]\\s*\\d+(?:\\.\\d+)?\\s*"+UNIT);
+    private static final Pattern DEVICE=rx("(?<![a-z0-9])(?:(?:GPU|CPU|TPU)[-_:=][a-z0-9_-]+|[AHV]\\d{2,3}[a-z]?|RTX[- ]?\\d{4})(?![a-z0-9])");
+    private static final Pattern LOAD=rx("(?:batch(?:[ _-]?size)?|批量(?:大小)?|工作量)\\s*(?:[=:：]|为)?\\s*\\d+");
     private static final Pattern BAD_COMPARISON = rx("预算不同|评测协议不同|划分不同|不同(?:的)?(?:训练预算|评测协议|数据划分)|"
             + "different (?:training budgets?|protocols?|splits?)");
     private static final Set<String> SKIP = Set.of("heading","header","footer","biography","reference","bibliography",
@@ -261,6 +263,13 @@ public final class LocalEvidence {
         if(number.isEmpty() || !contains(title,get(c,"dataset")) || !objectMatches(title,get(c,"object"))
                 || mixedModalities(title) || lines.stream().anyMatch(s->s.unverified || !exclusion(s).isEmpty()))
             return unresolved;
+        // Controls outside the configuration columns must be explicit in this caption.
+        for(String key:List.of("split","environment","workload")){
+            String expected=get(c,key);
+            if(!expected.isBlank() && !contains(title,expected))return unresolved;
+        }
+        if(conflicting(SPLIT,title,"") || conflicting(DEVICE,title,"") || conflicting(LOAD,title,"")
+                || conflicting(SET,title,"") || BAD_COMPARISON.matcher(title).find())return unresolved;
         // Multi-level, merged and inferred headers require an explicit human check.
         var measured=TableObservation.align(lines.stream().map(Span::quote).toList(),c);
         if(measured.isEmpty())return unresolved;
@@ -271,7 +280,7 @@ public final class LocalEvidence {
         var result=row.located(paper,"RESULT");
         result.put("evidenceParts",List.of(first.located(paper,"METHOD"),lines.get(1).located(paper,"METHOD")));
         var actual=new LinkedHashMap<String,Object>();
-        for(String key:List.of("object","dataset","configuration","method","metric","tableNumber"))
+        for(String key:List.of("object","dataset","split","environment","workload","configuration","method","metric","tableNumber"))
             if(!get(c,key).isEmpty())actual.put(key,get(c,key));
         result.put("conditions",actual);
         return measuredValue(c,get(c,"metric"),cell.unit(),new NumberAt(cell.value(),cell.unit(),0),actual,result);
@@ -335,6 +344,8 @@ public final class LocalEvidence {
             return value(c,row,metric,unit,actual,result);
         }
         if(type.equals("EFFICIENCY")) {
+            if(conflicting(DEVICE,text,"") || conflicting(LOAD,text,""))
+                return mark(result,"INCOMPARABLE","CONDITION_MISMATCH","LIMITATION");
             String resource=get(c,"efficiencyType");
             String pattern=switch(resource) {
                 case "MEMORY" -> "显存|内存|memory|VRAM";
@@ -350,6 +361,19 @@ public final class LocalEvidence {
         } else if(!type.equals("EFFECT"))return null;
         if(method.isEmpty() || baseline.isEmpty() || method.equalsIgnoreCase(baseline) || !contains(row,baseline))
             return mark(result,"CONTEXT","NO_BASELINE","LIMITATION");
+        if(type.equals("EFFICIENCY")){
+            // Require a common setup before both methods, or explicit identical controls for each.
+            var left=term(method).matcher(row);
+            var right=term(baseline).matcher(row);
+            if(!left.find() || !right.find())return mark(result,"CONTEXT","NO_DIRECT","LIMITATION");
+            int start=Math.min(left.start(),right.start());
+            String setting=(context==null?"":context.quote()+" ")+row.substring(0,start);
+            for(String key:List.of("environment","workload")){
+                String expected=get(c,key);
+                if(expected.isEmpty() || (!contains(setting,expected) && term(expected).matcher(row).results().count()!=2))
+                    return mark(result,"CONTEXT","CONDITION_NOT_FOUND","LIMITATION");
+            }
+        }
         if(AMBIGUOUS_VALUE.matcher(row).find() || conflicting(METRICS,row,""))
             return mark(result,"CONTEXT","AMBIGUOUS_MEASUREMENT","LIMITATION");
         if(conflicting(LAYERS,text,"") || conflicting(SPLIT,text,""))differs=true;

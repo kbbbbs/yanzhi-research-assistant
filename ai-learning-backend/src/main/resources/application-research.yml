@@ -15,7 +15,9 @@ spring:
       mode: never
   servlet:
     multipart:
-      max-file-size: 200MB
+      # Keep the request guard here. The intake service rejects each oversized
+      # part separately (PDF 200 MiB, text 20 MiB) and preserves valid siblings.
+      max-file-size: 500MB
       max-request-size: 500MB
       file-size-threshold: 0
   ai:
