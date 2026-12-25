@@ -192,13 +192,24 @@ public class ResearchController {
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String,Object> preview(HttpServletRequest request, @PathVariable String project,
                                       @RequestBody Map<String,Object> input) {
-        return verification.submit(owner(request,project), project, "plans", request.getHeader("Idempotency-Key"), input);
+        var view=verification.submit(owner(request,project), project, "plans", request.getHeader("Idempotency-Key"), input);
+        return scopeView(request,view);
     }
 
     @GetMapping("/projects/{project}/runs/{id}")
     public Map<String,Object> snapshot(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
         owner(request,project);
-        return verification.snapshot(project,id);
+        return scopeView(request,verification.snapshot(project,id));
+    }
+
+    // V1.1's public schemas are closed. The first-party reader opts into local presentation data.
+    private Map<String,Object> scopeView(HttpServletRequest request, Map<String,Object> response) {
+        if ("scope".equals(request.getParameter("include"))) return response;
+        var view=new LinkedHashMap<>(response);
+        view.remove("preparation");
+        if (view.containsKey("runId"))
+            view.keySet().removeAll(Set.of("claims","grants","origins","batches","stage"));
+        return view;
     }
 
     @PostMapping("/projects/{project}/runs")
@@ -244,7 +255,21 @@ public class ResearchController {
     @GetMapping("/projects/{project}/recommendations") public Map<String,Object> recommendations(HttpServletRequest request, @PathVariable String project) { owner(request, project); return operations.recommendations(project); }
     private int owner(HttpServletRequest request, String project) { int owner = auth.require(request); store.requireProject(project, owner); return owner; }
 
-    @ExceptionHandler(ResponseStatusException.class) public ResponseEntity<Map<String,Object>> responseFailure(ResponseStatusException failure) { return ResponseEntity.status(failure.getStatusCode()).body(Map.of("message", Objects.toString(failure.getReason(), "请求失败"), "code", failure.getStatusCode().value())); }
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<Map<String,Object>> responseFailure(HttpServletRequest request, ResponseStatusException failure) {
+        int status=failure.getStatusCode().value();
+        if (request.getRequestURI().matches(".*/projects/[^/]+/(claims|plans|runs)(/[^/]+)?")) {
+            String code=switch(status) {
+                case 401 -> "AUTH_REQUIRED";
+                case 404 -> "NOT_FOUND";
+                case 409 -> "PLAN_STALE";
+                default -> "REQUEST_FAILED";
+            };
+            return ResponseEntity.status(status).body(Map.of("code",code,"requestId",UUID.randomUUID().toString(),
+                    "message",status==404 ? "该内容不可用" : Objects.toString(failure.getReason(),"请求失败")));
+        }
+        return ResponseEntity.status(status).body(Map.of("message",Objects.toString(failure.getReason(),"请求失败"),"code",status));
+    }
     @ExceptionHandler(IllegalArgumentException.class) public ResponseEntity<Map<String,Object>> invalid(IllegalArgumentException failure) { return ResponseEntity.badRequest().body(Map.of("message", Objects.toString(failure.getMessage(), "参数无效"), "code", 400)); }
     @ExceptionHandler(Exception.class) public ResponseEntity<Map<String,Object>> failure(Exception failure) { return ResponseEntity.internalServerError().body(Map.of("message", "请求未完成，请查看任务状态或重试", "code", 500)); }
 }

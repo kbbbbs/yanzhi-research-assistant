@@ -298,7 +298,8 @@ async function loadPaper() {
 }
 function post(path, body) {
   const key = (keys[path] ??= crypto.randomUUID());
-  return request(root() + "/" + path, {
+  const endpoint = path === "plans" ? "plans?include=scope" : path;
+  return request(root() + "/" + endpoint, {
     method: "POST",
     headers: { "Idempotency-Key": key },
     body,
@@ -380,7 +381,7 @@ async function readRun() {
   const n = ++snapshotEpoch;
   if (!runId.value) return;
   try {
-    const value = await request(root() + "/runs/" + runId.value);
+    const value = await request(root() + "/runs/" + runId.value + "?include=scope");
     if (n !== snapshotEpoch) return;
     result.value = value;
     if (["QUEUED", "RUNNING"].includes(value.status))
