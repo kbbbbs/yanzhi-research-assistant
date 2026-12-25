@@ -23,6 +23,20 @@ public final class LocalEvidence {
             + "|\\b(?:future work|propos(?:e|ed) to|plan(?:ned)? to|aim to|intend to|will (?:study|test|evaluate)|"
             + "expected|previous (?:studies|work)|prior work|reported by|et al\\.|not (?:tested|evaluated|measured|reported)|"
             + "no experiments?|did not|do not|never tested|hypothesize|remains open)\\b");
+    // Identifying a citation and attributing an observation are different tests.
+    // Only an explicit local experiment can disambiguate a method citation.
+    private static final String NUMERIC_CITE="[\\[［]\\s*\\d+(?:\\s*[,，、–—-]\\s*\\d+)*\\s*[\\]］]";
+    private static final Pattern CITATION=rx(NUMERIC_CITE
+            +"|\\bet\\s+al\\.|[（(](?:[^)（(。;；\\n]{1,65}?[，, ]\\s*)?(?:19|20)\\d{2}[a-z]?[)）]");
+    private static final Pattern SECONDARY=rx("转述|援引|综述|相关工作|以往(?:研究|工作)|其他(?:研究|论文)|他人(?:论文|研究)"
+            +"|前人|背景引用|据(?:文献|原文)|\\b(?:related work|according to|as reported in|literature review|"
+            +"earlier studies|other authors|previous research|prior studies)\\b");
+    private static final Pattern BACKGROUND=rx("相关工作|研究背景|文献(?:回顾|综述)|相关研究"
+            +"|\\b(?:related work|prior work|literature review|background)\\b");
+    private static final Pattern OWN_MEASUREMENT=rx("(?:(?:我们|本文|本研究)(?:采用|使用|基于)\\s*"
+            +NUMERIC_CITE+"[^。；;.!?]{0,80}(?:实测|测得|独立完成|开展了|进行了)"
+            +"|\\bwe (?:use|adopt|used|adopted)\\s*"+NUMERIC_CITE
+            +"[^。；;.!?]{0,80}\\b(?:measured|evaluated|tested|conducted)\\b)");
     private static final Pattern METRICS = rx(
             "NLL|accuracy|precision|recall|perplexity|PSNR|SSIM|MAE|RMSE|MSE|AUC|F1(?:.score)?|IoU|BLEU|"
             + "loss|error|latency|throughput|runtime|time|memory|负对数似然|准确率|正确率|精确率|召回率|"
@@ -51,7 +65,7 @@ public final class LocalEvidence {
             + "test\\b|validation\\b|with\\b|an?\\b|using\\b|on\\b)*$");
     private static Pattern rx(String expression) { return Pattern.compile(expression, Pattern.CASE_INSENSITIVE); }
 
-    private record Span(String blockId, Integer page, String text, int start, int end) {
+    private record Span(String blockId, Integer page, String text, int start, int end, boolean background, boolean reference) {
         String quote() { return text.substring(start,end); }
         Map<String,Object> located(Map<String,Object> paper,String role) {
             var anchor=new LinkedHashMap<String,Object>();
@@ -132,13 +146,38 @@ public final class LocalEvidence {
         return METRICS.matcher(text).find() && NUMBER.matcher(text).find();
     }
 
+    // Only use frozen blocks. The derived section outline is not a pinned input.
+    private static final Pattern HEADING_LEVEL=rx("^\\s*(?:(\\d+(?:\\.\\d+)*)\\.?|(#{1,6}))\\s+");
+    private static int headingLevel(String title) {
+        var prefix=HEADING_LEVEL.matcher(title);
+        if(!prefix.find())return 1;
+        return prefix.group(1)==null ? prefix.group(2).length() : prefix.group(1).split("\\.").length;
+    }
+
+    private static String exclusion(Span span) {
+        String text=span.quote();
+        if(span.background || SECONDARY.matcher(text).find())return "REFERENCE_ONLY";
+        if(EXCLUDE.matcher(text).find())return "EXCLUDED_INTENT";
+        var citation=CITATION.matcher(text);
+        if(citation.find() && (!OWN_MEASUREMENT.matcher(text).find() || citation.find()))return "REFERENCE_ONLY";
+        return "";
+    }
+
     private static List<Span> lines(Map<String,Object> paper,boolean includeReferences) {
         var spans=new ArrayList<Span>();
         if(!(paper.get("blocks") instanceof List<?> blocks)) return spans;
+        int backgroundLevel=0;
         for(Object entry:blocks) {
             if(!(entry instanceof Map<?,?> b) || get(b,"id").isEmpty() || !(b.get("text") instanceof String raw)) continue;
             String kind=get(b,"type").toLowerCase(Locale.ROOT);
-            if(SKIP.contains(kind) && !(includeReferences && kind.equals("reference"))) {
+            if(kind.equals("heading")) {
+                int level=headingLevel(raw);
+                if(level<=backgroundLevel)backgroundLevel=0;
+                if(backgroundLevel==0 && BACKGROUND.matcher(raw).find())backgroundLevel=level;
+            }
+            boolean background=backgroundLevel>0 || Set.of("background","citation","related_work").contains(kind);
+            boolean reference=kind.equals("reference") || kind.equals("bibliography");
+            if(SKIP.contains(kind) && !(includeReferences && reference)) {
                 spans.add(null);
                 continue;
             }
@@ -148,7 +187,7 @@ public final class LocalEvidence {
                 int start=lines.start(), end=lines.end();
                 while(start<end && Character.isWhitespace(raw.charAt(start))) start++;
                 while(end>start && Character.isWhitespace(raw.charAt(end-1))) end--;
-                if(start<end)spans.add(new Span(get(b,"id"),page,raw,start,end));
+                if(start<end)spans.add(new Span(get(b,"id"),page,raw,start,end,background,reference));
             }
         }
         return spans;
@@ -165,22 +204,23 @@ public final class LocalEvidence {
         for(Span current:lines(paper,false)) {
             if(current!=null) {
                 String row=current.quote();
-                boolean excluded=EXCLUDE.matcher(row).find() || row.startsWith("[") && row.matches("^\\[\\d+].*");
-                boolean usePrevious=!excluded && previous!=null && usableContext(previous.quote(),row);
+                String excluded=exclusion(current);
+                boolean usePrevious=excluded.isEmpty() && previous!=null && usableContext(previous.quote(),row);
                 Map<String,Object> found=inspect(type,c,paper,current,null,excluded);
                 if(usePrevious && (found==null || "CONTEXT".equals(found.get("signal")))) {
-                    var combined=inspect(type,c,paper,current,previous,false);
+                    var combined=inspect(type,c,paper,current,previous,"");
                     if(combined!=null)found=combined;
                 }
                 if(found!=null)result.add(found);
-            }
-            previous=current;
+                // A cited method cannot supply missing settings for the next result.
+                previous=excluded.isEmpty()?current:null;
+            } else previous=null;
         }
         return result;
     }
 
     private static Map<String,Object> inspect(String type,Map<?,?> c,Map<String,Object> paper,Span line,
-                                               Span context,boolean excluded) {
+                                               Span context,String excluded) {
         String row=line.quote(), text=context==null ? row : context.quote()+" "+row;
         String object=get(c,"object"), method=get(c,"method"), baseline=get(c,"baseline");
         if(!objectMatches(text,object) || (!method.isBlank() && !methodMatches(text,method)))return null;
@@ -189,7 +229,7 @@ public final class LocalEvidence {
         if(context!=null)result.put("evidenceParts",List.of(context.located(paper,"METHOD")));
         if(mixedModalities(text))
             return mark(result,"CONTEXT","AMBIGUOUS_MODALITY","LIMITATION");
-        if(excluded)return mark(result,"CONTEXT","EXCLUDED_INTENT","LIMITATION");
+        if(!excluded.isEmpty())return mark(result,"CONTEXT",excluded,"LIMITATION");
 
         var actual=new LinkedHashMap<String,Object>();
         actual.put("object",object);
@@ -367,26 +407,25 @@ public final class LocalEvidence {
         var markers=new LinkedHashMap<String,Map<String,Object>>();
         var spans=lines(paper,true);
         for(Span line:spans) {
-            if(line==null || !matchesReference(line.quote(),title,doi))continue;
+            if(line==null || !line.reference || !matchesReference(line.quote(),title,doi))continue;
             String raw=line.quote();
             Matcher index=Pattern.compile("^\\s*\\[(\\d+)\\]").matcher(raw);
             var ref=line.located(paper,"REFERENCE");
             if(index.find())markers.put(index.group(),ref);
-            else if(!referenceBlock(paper,line.blockId))continue;
             ref.put("conditions",c);
             if(goal.equals("CITES"))rows.add(mark(ref,"FOR","DIRECT_SUPPORT","REFERENCE"));
             else rows.add(mark(ref,"CONTEXT","REFERENCE_ONLY","REFERENCE"));
         }
         if(goal.equals("CITES"))return rows;
         for(Span line:spans) {
-            if(line==null || referenceBlock(paper,line.blockId))continue;
+            if(line==null || line.background || line.reference || SECONDARY.matcher(line.quote()).find())continue;
             for(var marker:markers.entrySet()){
                 String raw=line.quote();
                 if(!raw.contains(marker.getKey()) || raw.startsWith(marker.getKey()) || !contains(raw,get(c,"object"))
                         || EXCLUDE.matcher(raw.replace("文献","")).find())continue;
                 String verb=goal.equals("ADOPTS") ? "本文采用|我们采用|本研究采用|we (?:adopt|use)" :
-                        goal.equals("RESPONDS") ? "直接回应|回应了|we (?:directly )?(?:address|respond to)" : "";
-                if(verb.isEmpty() || !rx("(?:"+verb+")[^。；;.!?]{0,60}"+Pattern.quote(marker.getKey())).matcher(raw).find())continue;
+                        goal.equals("RESPONDS") ? "(?:本文|我们|本研究)(?:直接)?回应了?|we (?:directly )?(?:address|respond to)" : "";
+                if(verb.isEmpty() || !rx("(?:"+verb+")[^。；，,;.!?]{0,60}"+Pattern.quote(marker.getKey())).matcher(raw).find())continue;
                 var support=line.located(paper,"METHOD");
                 support.put("conditions",c);
                 support.put("evidenceParts",List.of(marker.getValue()));
@@ -394,12 +433,6 @@ public final class LocalEvidence {
             }
         }
         return rows;
-    }
-
-    private static boolean referenceBlock(Map<String,Object> paper,String blockId){
-        if(paper.get("blocks") instanceof List<?> blocks)for(Object item:blocks)
-            if(item instanceof Map<?,?> b && blockId.equals(b.get("id")))return "reference".equals(b.get("type"));
-        return false;
     }
 
     private static boolean matchesReference(String raw,String title,String doi) {
