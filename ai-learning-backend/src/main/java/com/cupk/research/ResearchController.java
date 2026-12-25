@@ -46,7 +46,15 @@ public class ResearchController {
     @GetMapping("/models") public Map<String,Object> capabilities(HttpServletRequest request) { auth.require(request); return model.capabilities(); }
     @PostMapping("/auth/login") public Map<String,Object> login(@RequestBody Map<String,Object> form) { return auth.login(string(form, "username"), string(form, "password")); }
     @GetMapping("/projects") public List<Map<String,Object>> projects(HttpServletRequest request) { return store.projects(auth.require(request)); }
-    @PostMapping("/projects") public Map<String,Object> createProject(HttpServletRequest request, @RequestBody Map<String,Object> input) { return store.createProject(auth.require(request), string(input, "title")); }
+    @PostMapping("/projects")
+    public Map<String,Object> createProject(HttpServletRequest request,@RequestBody Map<String,Object> input) {
+        int owner=auth.require(request);
+        if(!(input.get("title") instanceof String title))
+            throw new IllegalArgumentException("项目名称须为 1–200 个字符");
+        if(input.containsKey("confirmDuplicate") && !(input.get("confirmDuplicate") instanceof Boolean))
+            throw new IllegalArgumentException("同名确认须为布尔值");
+        return store.createProject(owner,title,Boolean.TRUE.equals(input.get("confirmDuplicate")));
+    }
     @GetMapping("/projects/{project}") public Map<String,Object> project(HttpServletRequest request, @PathVariable String project) { return store.requireProject(project, auth.require(request)); }
 
     @GetMapping("/projects/{project}/papers") public List<Map<String,Object>> papers(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.listPaperSummaries(project).stream().filter(p -> !Boolean.TRUE.equals(p.get("archived"))).toList(); }
@@ -376,7 +384,7 @@ public class ResearchController {
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String,Object>> responseFailure(HttpServletRequest request, ResponseStatusException failure) {
         int status=failure.getStatusCode().value();
-        if (request.getRequestURI().matches(".*/projects/[^/]+/(claims|plans|runs|evidence|drafts)(/[^/]+)*")) {
+        if (status==404 || request.getRequestURI().matches(".*/projects/[^/]+/(claims|plans|runs|evidence|drafts)(/[^/]+)*")) {
             String code=switch(status) {
                 case 401 -> "AUTH_REQUIRED";
                 case 404 -> "NOT_FOUND";

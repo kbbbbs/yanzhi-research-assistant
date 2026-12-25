@@ -6,6 +6,8 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.InputStream;
@@ -67,12 +69,39 @@ public class ResearchStore {
         catch (Exception failure) { throw new IllegalStateException("Cannot initialize research storage", failure); }
     }
 
-    public Map<String,Object> createProject(int ownerId, String title) {
-        title = title == null ? "" : title.replaceAll("(?U)^[\\s\\uFEFF]+|[\\s\\uFEFF]+$", "");
-        if (ownerId < 1 || title.isEmpty() || title.codePointCount(0, title.length()) > 200)
+    private static String projectTitle(String title) {
+        return title == null ? "" : title.replaceAll("(?U)^[\\s\\uFEFF]+|[\\s\\uFEFF]+$", "");
+    }
+
+    private static String validatedProjectTitle(int ownerId,String raw) {
+        String title=projectTitle(raw);
+        if (ownerId < 1 || title.isEmpty() || title.codePointCount(0,title.length()) > 200)
             throw new ResponseStatusException(BAD_REQUEST, "项目名称须为 1–200 个字符");
+        return title;
+    }
+
+    /** Existing trusted imports can still create independent projects with identical titles. */
+    public Map<String,Object> createProject(int ownerId,String title) {
+        return insertProject(ownerId,validatedProjectTitle(ownerId,title));
+    }
+
+    /** Serialize browser creates on this account, including the first project.
+     * A second tab must observe the committed title before it may insert a duplicate. */
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    public Map<String,Object> createProject(int ownerId,String rawTitle,boolean confirmDuplicate) {
+        String title=validatedProjectTitle(ownerId,rawTitle);
+        if(db.queryForList("SELECT id FROM research_user WHERE id=? FOR UPDATE",Integer.class,ownerId).isEmpty())
+            throw new ResponseStatusException(NOT_FOUND);
+        // Compare normalized titles in Java regardless of the database's case/accent collation.
+        if(!confirmDuplicate && db.queryForList("SELECT title FROM research_project WHERE owner_id=?",
+                String.class,ownerId).stream().map(ResearchStore::projectTitle).anyMatch(title::equals))
+            throw new VerificationProblem(409,"DUPLICATE_PROJECT","已有同名项目，请确认是否仍要创建。");
+        return insertProject(ownerId,title);
+    }
+
+    private Map<String,Object> insertProject(int ownerId,String title) {
         String id = UUID.randomUUID().toString();
-        db.update("INSERT INTO research_project(id,owner_id,title,created_at) VALUES(?,?,?,?)", id, ownerId, title.strip(), Instant.now().toString());
+        db.update("INSERT INTO research_project(id,owner_id,title,created_at) VALUES(?,?,?,?)", id, ownerId, title, Instant.now().toString());
         return requireProject(id, ownerId);
     }
 
