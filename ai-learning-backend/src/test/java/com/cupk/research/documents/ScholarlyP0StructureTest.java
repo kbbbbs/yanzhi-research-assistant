@@ -52,6 +52,19 @@ class ScholarlyP0StructureTest {
         assertEquals(List.of("OCR_REGION_REFERENCE_CONFLICT:35"), replayed.get("ocrReplayIssues"));
     }
 
+    @Test void superscriptOrdinalStaysOnItsPublicationLineOnlyWithAUniqueMatchingBase() {
+        var start=line("Proceedings of the 21",.09,.863,.21);
+        var suffix=line("st",.211,.858,.220);
+        var end=line("International Conference on Testing",.225,.863,.49);
+        var actual=PageLineNormalizer.normalize(List.of(suffix,start,end));
+        assertEquals(List.of("Proceedings of the 21st International Conference on Testing"),
+                actual.stream().map(b->b.get("text")).toList());
+        for(var distant:List.of(line("th",.211,.858,.220),line("st",.55,.858,.56),line("st",.211,.825,.220))){
+            assertEquals(2,PageLineNormalizer.normalize(List.of(distant,start)).size());
+        }
+        assertEquals(2,PageLineNormalizer.normalize(List.of(suffix,line("Sample 21",.09,.863,.21))).size());
+    }
+
     @Test void columnsAreReadWithinFullWidthBands() {
         var result = PageLineNormalizer.normalize(List.of(
                 line("Left one", .1, .2, .45), line("Right one", .55, .2, .9),

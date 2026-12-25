@@ -110,6 +110,7 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         if(!includeFollowUp)return;
         var ft=parsePdf(System.getProperty("research.acceptance.ft"),"study.pdf");
         assertEquals(10,((Number)ft.get("pageCount")).intValue());
+        assertEquals("2018",com.cupk.research.core.ResearchChronology.date(ft).get("reportedDate"));
         var b=extend(run,refs,List.of(late,early,ft));
         var verdicts=finals(b,"SUPPORTED","INSUFFICIENT","INSUFFICIENT");
         assertTrue(verdicts.getFirst().path("adoptable").asBoolean());
