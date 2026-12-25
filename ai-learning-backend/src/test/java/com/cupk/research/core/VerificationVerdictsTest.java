@@ -45,6 +45,11 @@ class VerificationVerdictsTest {
         assertEquals("INCOMPARABLE",decide("EFFECT","GROUP",a,c,row("d","4","INCOMPARABLE")).get("verdict"));
     }
 
+    @Test void aNamedDirectedCitationRequiresEvidenceFromTheCitingSideOnly() {
+        var result=decide("RELATION","NAMED",row("a","w1","FOR"),row("b","w2","CONTEXT"));
+        assertEquals("SUPPORTED",result.get("verdict"));
+    }
+
     @Test void noHitIsNeverRefutationAndInvalidOutputCannotProduceASentence() {
         assertEquals("INSUFFICIENT",decide("EXISTS","ANY",row("a","1","CONTEXT")).get("verdict"));
         var bad=new HashMap<>(row("a","1","FOR"));

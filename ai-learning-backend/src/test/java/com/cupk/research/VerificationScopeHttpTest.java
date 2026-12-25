@@ -570,4 +570,28 @@ class VerificationScopeHttpTest {
         assertTrue(after.path("timeline").size()>=6);
         assertTrue(store.list(project,"artifact").isEmpty());
     }
+    @Test void engineChecksObservedConditionsEvenWhenUserDidNotSpecifySplit() throws Exception {
+        var d0=fixture("D06/D0");
+        var claim=register(d0,"Local-A 相对 Global-A 能否降低图像测试集 NLL","EFFECT","GROUP",
+                Map.of("object","图像建模","method","Local-A","baseline","Global-A","metric","NLL",
+                       "direction","LOWER","configuration","八层","dataset","TestImage","unit","bits/dim"));
+        var docs=List.of(d0,fixture("D06/D1"),fixture("D06/D2B"));
+        var result=runUntilDone(enginePreview(List.of(claim),docs));
+        assertEquals("INCOMPARABLE",result.at("/decisions/1/verdict").asText());
+        assertFalse(result.at("/decisions/1/adoptable").asBoolean(true));
+    }
+
+    @Test void engineIdentityBridgeDoesNotChangeVerdictWhenVersionsAreReordered() throws Exception {
+        var d0=fixture("D06/D0");var d1=fixture("D06/D1");var bridge=fixture("D06/D2");
+        d0.put("doi","10.1234/test"); d1.put("arxivId","2102.01001v2");
+        bridge.put("doi","10.1234/test");bridge.put("arxivId","2102.01001v1");
+        for(var p:List.of(d0,d1,bridge))store.put(project,"paper",p.get("id").toString(),p);
+        var claims=List.of(threeClaims(d0).getFirst());
+        for(var order:List.of(List.of(d0,d1,bridge),List.of(bridge,d1,d0))) {
+            var result=runUntilDone(enginePreview(claims,order));
+            var d=result.at("/decisions/1");
+            assertEquals("INSUFFICIENT",d.path("verdict").asText());
+            assertEquals(0,d.path("laterWorkCount").asInt(-1));
+        }
+    }
 }
