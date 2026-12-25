@@ -232,6 +232,13 @@ class EntryTests(unittest.TestCase):
             self.assertNotEqual(0, accept.main())
             execute.assert_not_called()
 
+    def test_rejects_unclaimed_export_already_present(self):
+        (self.directory/"WrongRow.csv.json").touch()
+        with patch.object(accept, "RESULTS", self.directory), patch.object(accept, "execute") as execute, \
+             patch("builtins.print"):
+            self.assertNotEqual(0, accept.main())
+            execute.assert_not_called()
+
     def test_early_failure_is_reported_and_private_error_text_is_discarded(self):
         with patch.object(accept, "RESULTS", self.directory), \
              patch.object(accept, "check_isolation", side_effect=ValueError("private")), \

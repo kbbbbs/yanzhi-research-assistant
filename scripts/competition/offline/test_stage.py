@@ -51,6 +51,18 @@ class StagingTest(unittest.TestCase):
         return stage.prepare(self.repo, self.args, self.out, self.papers,
                              self.javac, self.m2, self.policy)
 
+    @patch("subprocess.run", side_effect=AssertionError("no host compiler"))
+    def test_browser_sources_pinned_with_backend_and_no_private_config(self, run):
+        for name in ("package.json","package-lock.json","index.html","vite.config.js","playwright.config.js",
+                     "src/main.js","test/source.test.js","e2e/live-d06.spec.js","e2e/live-verification.spec.js",
+                     "e2e/live-workspace.spec.js",".env.local"):
+            put(self.repo / "research-frontend" / name)
+        stage.prepare(self.repo,self.args,self.out,self.papers,None,self.m2,self.policy,with_ui=True)
+        checks = (self.out/"SHA256SUMS").read_text("utf-8")
+        self.assertIn("  ui/e2e/live-d06.spec.js", checks)
+        self.assertNotIn(".env", checks)
+        run.assert_not_called()
+
     @patch("subprocess.run", side_effect=AssertionError("host process forbidden"))
     def test_source_only_freezes_java_without_host_compiler_or_stale_classes(self, run):
         put(self.app / "src/main/java/com/cupk/research/secret.txt")
