@@ -1,0 +1,59 @@
+package com.cupk.research.core;
+
+import org.junit.jupiter.api.Test;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ScopedMeasurementTest {
+    private static final String NLL="表 4 图像建模 CIFAR-10 bsize=256 NLL 为 2.99 bits/dim。";
+    private static final String MEMORY="图像建模 GPU-A batch=32 的峰值显存测量，Base-X 为 560 MiB，Block-S 为 430 MiB。";
+    private Map<String,Object> value(){
+        var c=new LinkedHashMap<String,Object>(Map.of("object","图像建模","dataset","CIFAR-10","metric","NLL",
+                "configuration","bsize=256","target","2.99","unit","bits/dim","precision",2,"tableNumber","4","versionIds",List.of("p")));
+        return Map.of("claimType","VALUE","conditions",c);
+    }
+    private Map<String,Object> memory(){
+        return Map.of("text","Block-S 能否比 Base-X 节省峰值显存？","claimType","EFFICIENCY","conditions",
+            Map.of("object","图像建模","method","Block-S","baseline","Base-X","environment","GPU-A",
+                "workload","batch=32","efficiencyType","MEMORY","direction","LOWER","unit","MiB",
+                "tableNumber","4","versionIds",List.of("p")));
+    }
+    private List<Map<String,Object>> inspect(Map<String,Object> claim,String text,String kind,boolean suspicious){
+        var block=Map.of("id","b","page",6,"text",text,"type",kind,"needsReview",suspicious);
+        return LocalEvidence.find(claim,Map.of("id","p","parseRevision",3,"blocks",List.of(block)));
+    }
+    private void noDirect(List<Map<String,Object>> rows){
+        assertTrue(rows.stream().noneMatch(row->Set.of("FOR","AGAINST").contains(row.get("signal"))),rows.toString());
+    }
+    @Test void numberMustBeInTheSpecifiedTableAndConfiguration(){
+        var ok=inspect(value(),NLL,"paragraph",false);
+        assertEquals("FOR",ok.getFirst().get("signal"));
+        assertEquals(NLL,ok.getFirst().get("quote"));
+        assertEquals("4",((Map<?,?>)ok.getFirst().get("conditions")).get("tableNumber"));
+        for(String unsafe:List.of(NLL.replace("表 4","表 40"),NLL.replace("表 4","表 5"),NLL.replace("表 4",""),
+                NLL.replace("表 4","表 4、表 5"),NLL.replace("bits/dim","bits/pixel"),
+                NLL.replace("256","2560"),NLL.replace("256","128"))) {
+            noDirect(inspect(value(),unsafe,"paragraph",false));
+        }
+        var opposite=inspect(value(),NLL.replace("256","128")+"\n"+NLL.replace("2.99","2.90"),"paragraph",false);
+        var rejected=opposite.stream().filter(r->"AGAINST".equals(r.get("signal"))).findFirst().orElseThrow();
+        assertEquals(NLL.replace("2.99","2.90"),rejected.get("quote"));
+        assertTrue(opposite.stream().noneMatch(r->"FOR".equals(r.get("signal"))));
+    }
+    @Test void tableReviewIsNotNumericalEvidence(){
+        for(var rows:List.of(inspect(value(),NLL,"table",true),
+                inspect(value(),"表 4\n256 | 2.99","table",false),
+                inspect(value(),NLL,"paragraph",true))) {
+            noDirect(rows);
+            assertTrue(rows.stream().anyMatch(r->"TABLE_REVIEW_REQUIRED".equals(r.get("reason"))),rows.toString());
+        }
+    }
+    @Test void restrictPeakComparisonToTheNamedTableAndMeasuredStatistic(){
+        var ok=inspect(memory(),"表 4 "+MEMORY,"paragraph",false);
+        assertEquals("FOR",ok.getFirst().get("signal"));
+        noDirect(inspect(memory(),NLL+"\n表 5 "+MEMORY,"paragraph",false));
+        noDirect(inspect(memory(),"表 4 "+MEMORY.replace("峰值显存","平均显存"),"paragraph",false));
+        noDirect(inspect(memory(),"表 4 "+MEMORY.replace("峰值显存","峰值内存"),"paragraph",false));
+        noDirect(inspect(memory(),"表 4 "+MEMORY.replace("MiB",""),"paragraph",false));
+    }
+}
