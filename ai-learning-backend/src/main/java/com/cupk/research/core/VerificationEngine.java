@@ -355,6 +355,7 @@ final class VerificationEngine {
         view.put("traces",initial.get("traces"));
         view.put("initialAt",initial.get("checkedAt"));
         if(complete!=null) {
+            view.put("artifactRev",complete.get("revision"));
             var finals=rows(complete,"decisions");
             for(var finalDecision:finals) {
                 var d=new LinkedHashMap<>(finalDecision);

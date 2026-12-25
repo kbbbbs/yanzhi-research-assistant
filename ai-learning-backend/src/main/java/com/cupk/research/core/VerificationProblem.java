@@ -5,9 +5,17 @@ import java.util.*;
 public final class VerificationProblem extends RuntimeException {
     private final int status;
     private final String code;
+    private final Map<String,Object> details;
+
+    public Map<String,Object> details() { return details; }
 
     VerificationProblem(int status, String code, String message) {
+        this(status,code,message,Map.of());
+    }
+
+    VerificationProblem(int status,String code,String message,Map<String,Object> details) {
         super(message);
+        this.details=Map.copyOf(details);
         this.status=status;
         this.code=code;
     }

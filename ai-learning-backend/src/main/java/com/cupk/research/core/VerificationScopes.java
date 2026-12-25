@@ -50,6 +50,17 @@ public class VerificationScopes {
     /** Use the project row as a transaction lock, including across simultaneous application instances. */
     @Transactional(isolation=Isolation.READ_COMMITTED)
     public Map<String,Object> submit(int owner, String project, String operation, String key, Map<String,Object> input) {
+        return once(owner,project,operation,key,input,()->switch(operation) {
+            case "claims" -> saveClaim(project,input);
+            case "plans" -> preview(project,input);
+            case "runs" -> confirm(owner,project,input);
+            default -> throw invalid("未知核验动作");
+        });
+    }
+
+    /** Every caller runs inside its enclosing write transaction. */
+    Map<String,Object> once(int owner,String project,String operation,String key,Map<String,Object> input,
+                            java.util.function.Supplier<Map<String,Object>> action) {
         store.lockProject(project,owner);
         if (key==null || key.isBlank() || key.length()>128) throw invalid("请提交有效的 Idempotency-Key");
         String receiptId=UUID.nameUUIDFromBytes((owner+"/"+project+"/"+operation+"/"+key).getBytes(StandardCharsets.UTF_8)).toString();
@@ -60,12 +71,7 @@ public class VerificationScopes {
                 throw new VerificationProblem(409,"KEY_CONFLICT","操作键已对应不同请求");
             return map(old,"response");
         }
-        var response=switch(operation) {
-            case "claims" -> saveClaim(project,input);
-            case "plans" -> preview(project,input);
-            case "runs" -> confirm(owner,project,input);
-            default -> throw invalid("未知核验动作");
-        };
+        var response=action.get();
         store.put(project,"verification_receipt",receiptId,Map.of("requestDigest",digest,"response",response));
         return response;
     }

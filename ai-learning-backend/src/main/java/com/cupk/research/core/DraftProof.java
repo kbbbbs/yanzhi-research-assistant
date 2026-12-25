@@ -1,0 +1,148 @@
+package com.cupk.research.core;
+
+import org.springframework.web.server.ResponseStatusException;
+import java.util.*;
+import static com.cupk.research.core.ResearchOperations.map;
+import static com.cupk.research.core.ResearchOperations.stringList;
+import static com.cupk.research.core.VerificationProblem.*;
+
+/** Reconstruct a sentence exclusively from its published decision and pinned excerpts.
+ * Created per locked request. A missing dependency invalidates only the affected line. */
+final class DraftProof {
+    private final ResearchStore store;
+    private final FrozenSources sources;
+    private final String project,run,scope;
+    private final Map<String,Object> plan;
+    private final Map<String,Map<String,Object>> pins=new HashMap<>();
+    private final Map<String,Map<String,Object>> claims=new HashMap<>();
+    private final Map<String,Map<String,Object>> decisions=new HashMap<>();
+    private final int artifactRev;
+
+    DraftProof(ResearchStore store,FrozenSources sources,String project,Map<String,Object> draft) {
+        this.store=store;
+        this.sources=sources;
+        this.project=project;
+        run=required(draft,"runId");
+        scope=required(draft,"scopeId");
+        plan=store.find(project,"verification_plan",required(draft,"planId"));
+        var task=store.find(project,"task",run);
+        var result=store.find(project,"verification_review",VerificationEngine.key(scope,"FINAL",VerificationEngine.RULES));
+        if(plan==null || task==null || result==null || !"FINAL".equals(result.get("stage"))
+                || !scope.equals(result.get("scopeId")) || !scope.equals(plan.get("scopeId"))
+                || !VerificationEngine.RULES.equals(plan.get("rules"))
+                || !run.equals(map(plan,"receipt").get("runId")) || !"SUCCEEDED".equals(task.get("status"))
+                || !VerificationScopes.TASK.equals(task.get("type"))
+                || !scope.equals(map(task,"input").get("scopeId")) ||
+                !plan.get("id").equals(map(task,"input").get("planId"))) {
+            artifactRev=0;
+            return;
+        }
+        artifactRev=positive(result,"revision");
+        for(var p:rows(plan,"versions"))pins.put(required(p,"versionId"),p);
+        for(var c:rows(plan,"claimSnapshots"))claims.put(required(c,"id"),c);
+        for(var d:rows(result,"decisions"))decisions.put(required(d,"claimId"),d);
+    }
+
+    int revision() { return artifactRev; }
+
+    /** Validate an entire scope on adoption. Existing sentences retain their own dependency set. */
+    boolean currentScope() {
+        if(artifactRev==0)return false;
+        try {
+            for(String id:new TreeSet<>(pins.keySet()))sources.pinned(project,plan,pins.get(id));
+            return true;
+        } catch(VerificationProblem | ResponseStatusException e) {return false;}
+    }
+
+    private Map<String,Object> paper(String id) {
+        if(!pins.containsKey(id))throw stale();
+        return sources.pinned(project,plan,pins.get(id));
+    }
+
+    private Map<String,Object> excerpt(String id,String claimId) {
+        var record=store.get(project,VerificationEngine.EVIDENCE,id);
+        var evidence=new LinkedHashMap<>(map(record,"payload"));
+        if(!run.equals(record.get("runId")) || !scope.equals(evidence.get("scopeId"))
+                || !id.equals(evidence.remove("evidenceId"))
+                || !id.equals(VerificationEngine.key(scope,claimId,sources.digest(evidence)))) throw stale();
+        evidence.put("evidenceId",id);
+        return evidence;
+    }
+
+    private void locate(Map<String,Object> evidence) {
+        var anchor=map(evidence,"anchor");
+        var src=paper(required(anchor,"versionId"));
+        if(!required(evidence,"quote").equals(sources.excerpt(src,anchor).get("quote")))throw stale();
+        var meta=map(src,"metadata");
+        for(String field:List.of("title","filename","author","year")){
+            Object value=meta.getOrDefault(field,src.get(field));
+            if(value==null && field.equals("author"))value=meta.getOrDefault("authors",src.get("authors"));
+            if(value instanceof List<?> authors)value=String.join("、",authors.stream().map(Object::toString).toList());
+            if(value!=null)evidence.put(field,value.toString());
+        }
+        if(!evidence.containsKey("year") && evidence.containsKey("reportedDate"))
+            evidence.put("year",evidence.get("reportedDate").toString());
+    }
+
+    /** A successful ANY/EXISTS sentence uses its first qualifying observation. Do
+     * not cite unrelated experiments, the proposed question or counterexamples. */
+    Map<String,Object> resolve(Map<String,Object> expected) {
+        try {
+            var cid=required(expected,"claimId");
+            var decision=decisions.get(cid);
+            var claim=claims.get(cid);
+            if(claim==null || decision==null || !"FINAL".equals(decision.get("stage"))
+                    || !"SUPPORTED".equals(decision.get("verdict")) || !Boolean.TRUE.equals(decision.get("adoptable"))
+                    || !decision.entrySet().containsAll(expected.entrySet())
+                    || !claim.get("revision").equals(expected.get("claimRev"))
+                    || !expected.get("claimRev").equals(store.get(project,"verification_claim",cid).get("revision")))
+                return null;
+            boolean any="EXISTS".equals(claim.get("claimType")) && "ANY".equals(claim.get("quantifier"));
+            var direct=new ArrayList<Map<String,Object>>();
+            var origins=new HashSet<String>();
+            String first=null;
+            for(String id:stringList(decision.get("evidenceIds"))){
+                var evidence=excerpt(id,cid);
+                var anchor=map(evidence,"anchor");
+                String version=required(anchor,"versionId");
+                if("ORIGIN".equals(evidence.get("role"))){
+                    locate(evidence);
+                    origins.add(version);
+                } else if("FOR".equals(evidence.get("direction"))){
+                    if(first==null)first=version;
+                    if(any && !first.equals(version))continue;
+                    locate(evidence);
+                    direct.add(evidence);
+                }
+            }
+            if(direct.isEmpty() || origins.isEmpty() || rows(claim,"origins").stream()
+                    .anyMatch(o->!origins.contains(o.get("versionId"))))return null;
+            // A relation also depends on the identity of the cited version.
+            for(String id:stringList(map(claim,"conditions").get("versionIds")))paper(id);
+            var verified=new LinkedHashMap<String,Object>();
+            verified.put("text",required(decision,"sentence"));
+            verified.put("status","VERIFIED");
+            verified.put("selected",expected);
+            verified.put("artifactRev",artifactRev);
+            verified.put("sources",direct);
+            verified.put("evidenceIds",direct.stream().map(e->e.get("evidenceId")).toList());
+            return verified;
+        } catch(VerificationProblem | ResponseStatusException lost) {return null;}
+    }
+
+    void recheck(Map<String,Object> line) {
+        if(!"VERIFIED".equals(line.get("status")))return;
+        var updated=resolve(map(line,"selected"));
+        if(updated==null || !line.entrySet().containsAll(updated.entrySet())){
+            invalidate(line);
+        }
+    }
+
+    static void invalidate(Map<String,Object> line){
+        line.put("status","INVALIDATED");
+        line.put("evidenceIds",List.of());
+        line.remove("sources");
+        line.remove("selected");
+        line.remove("artifactRev");
+    }
+}

@@ -31,9 +31,12 @@ public class ResearchController {
     private final ResearchOperations operations;
     private final ResearchModel model;
     private final VerificationScopes verification;
+    private final VerificationDrafts drafts;
 
     public ResearchController(ResearchAuth auth, ResearchStore store, ResearchTasks tasks, ResearchDocuments documents,
-                              ResearchDiscovery discovery, ResearchOperations operations, ResearchModel model, VerificationScopes verification) {
+                              ResearchDiscovery discovery, ResearchOperations operations, ResearchModel model, VerificationScopes verification,
+                              VerificationDrafts drafts) {
+        this.drafts = drafts;
         this.verification = verification;
         this.auth = auth; this.store = store; this.tasks = tasks; this.documents = documents;
         this.discovery = discovery; this.operations = operations; this.model = model;
@@ -126,6 +129,54 @@ public class ResearchController {
         try (var input = file.getInputStream()) { return Map.of("fileRef", store.saveFile(project, input, 20 * 1024 * 1024), "filename", Objects.toString(file.getOriginalFilename(), "data.csv")); }
     }
     @PostMapping("/projects/{project}/charts") public Map<String,Object> chart(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) { return tasks.submit(project, owner(request, project), "chart", input); }
+    @PostMapping("/projects/{project}/drafts")
+    public ResponseEntity<Map<String,Object>> createDraft(HttpServletRequest request,@PathVariable String project,
+                                                           @RequestBody Map<String,Object> input) {
+        return ResponseEntity.status(201).body(drafts.create(owner(request,project),project,
+                request.getHeader("Idempotency-Key"),input));
+    }
+
+    @GetMapping("/projects/{project}/drafts")
+    public List<Map<String,Object>> drafts(HttpServletRequest request,@PathVariable String project,
+                                            @RequestParam(required=false) String scopeId) {
+        owner(request,project);
+        return drafts.list(project,scopeId);
+    }
+
+    @GetMapping("/projects/{project}/drafts/{id}")
+    public Map<String,Object> draft(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+                                    @RequestParam(required=false) Integer rev) {
+        return drafts.read(owner(request,project),project,id,rev,"details".equals(request.getParameter("include")));
+    }
+
+    @PostMapping("/projects/{project}/drafts/{id}/insert")
+    public Map<String,Object> insert(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+                                     @RequestBody Map<String,Object> input) {
+        return drafts.insert(owner(request,project),project,id,request.getHeader("Idempotency-Key"),input);
+    }
+
+    @PutMapping("/projects/{project}/drafts/{id}")
+    public Map<String,Object> saveDraft(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+                                         @RequestBody Map<String,Object> input) {
+        return drafts.save(owner(request,project),project,id,input);
+    }
+
+    @PostMapping("/projects/{project}/drafts/{id}/preflight")
+    public Map<String,Object> preflight(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+                                        @RequestBody Map<String,Object> input) {
+        return drafts.preflight(owner(request,project),project,id,request.getHeader("Idempotency-Key"),input);
+    }
+
+    @GetMapping("/projects/{project}/drafts/{id}/exports/{ticket}")
+    public ResponseEntity<byte[]> downloadDraft(HttpServletRequest request,@PathVariable String project,
+                                                @PathVariable String id,@PathVariable String ticket) {
+        var file=drafts.download(owner(request,project),project,id,ticket);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\""+file.filename()+"\"")
+                .contentType(new MediaType("text","markdown",StandardCharsets.UTF_8))
+                .body(file.text().getBytes(StandardCharsets.UTF_8));
+    }
+
     @GetMapping("/projects/{project}/artifacts") public List<Map<String,Object>> artifacts(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "artifact"); }
     @PutMapping("/projects/{project}/artifacts/{id}") public Map<String,Object> edit(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) {
         owner(request, project); return store.editArtifact(project, id, ((Number) input.get("revision")).intValue(), string(input, "content"));
@@ -215,7 +266,7 @@ public class ResearchController {
         view.remove("preparation");
         if (view.containsKey("runId"))
             view.keySet().retainAll(Set.of("runId","scopeId","attempt","planId","planRev","parentRunId",
-                    "versions","status","lastSeq","stepId","decisions","externalCalls","warnings","waitingFor"));
+                    "versions","status","lastSeq","stepId","decisions","externalCalls","warnings","waitingFor","artifactRev"));
         return view;
     }
 
@@ -240,8 +291,11 @@ public class ResearchController {
 
     @ExceptionHandler(VerificationProblem.class)
     public ResponseEntity<Map<String,Object>> verificationFailure(VerificationProblem problem) {
-        return ResponseEntity.status(problem.status()).body(Map.of("message",problem.getMessage(),"code",problem.code(),
-                "requestId",UUID.randomUUID().toString()));
+        var body=new LinkedHashMap<String,Object>(problem.details());
+        body.put("message",problem.getMessage());
+        body.put("code",problem.code());
+        body.put("requestId",UUID.randomUUID().toString());
+        return ResponseEntity.status(problem.status()).body(body);
     }
 
     @GetMapping("/projects/{project}/subscriptions") public List<Map<String,Object>> subscriptions(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "subscription"); }
@@ -265,11 +319,11 @@ public class ResearchController {
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String,Object>> responseFailure(HttpServletRequest request, ResponseStatusException failure) {
         int status=failure.getStatusCode().value();
-        if (request.getRequestURI().matches(".*/projects/[^/]+/(claims|plans|runs|evidence)(/[^/]+)?")) {
+        if (request.getRequestURI().matches(".*/projects/[^/]+/(claims|plans|runs|evidence|drafts)(/[^/]+)*")) {
             String code=switch(status) {
                 case 401 -> "AUTH_REQUIRED";
                 case 404 -> "NOT_FOUND";
-                case 409 -> "PLAN_STALE";
+                case 409 -> request.getRequestURI().contains("/drafts/") ? "REV_CONFLICT" : "PLAN_STALE";
                 default -> "REQUEST_FAILED";
             };
             return ResponseEntity.status(status).body(Map.of("code",code,"requestId",UUID.randomUUID().toString(),

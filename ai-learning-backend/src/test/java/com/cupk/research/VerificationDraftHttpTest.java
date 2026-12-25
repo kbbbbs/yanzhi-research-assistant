@@ -148,10 +148,18 @@ class VerificationDraftHttpTest extends VerificationHttpFixture {
     @Test void failingBibliographyRollsBackDraftHistoryAndReceipt() throws Exception {
         var empty=create();
         var req=insert(1,0);
-        db.execute("ALTER TABLE research_record ADD CONSTRAINT reject_refs CHECK (kind <> 'draft_references' OR project_id <> '"+project+"')");
+        // Creation already persisted the empty revision's references. Reject only the next write.
+        var initial=store.list(project,"draft_references");
+        assertEquals(1,initial.size());
+        var receipts=store.list(project,"verification_receipt").size();
+        db.execute("ALTER TABLE research_record ADD CONSTRAINT reject_refs CHECK (kind <> 'draft_references' "+
+                "OR project_id <> '"+project+"' OR id = '"+initial.getFirst().get("id")+"')");
         try { send(owner,path+"/insert","retry-me",req,500); }
         finally { db.execute("ALTER TABLE research_record DROP CONSTRAINT reject_refs"); }
         assertEquals(empty,read(path));
+        assertEquals(initial,store.list(project,"draft_references"));
+        assertEquals(receipts,store.list(project,"verification_receipt").size());
+        assertEquals(1,store.list(project,"draft_history").size());
         assertEquals(1,read(path+"?include=details").get("revisions").size());
         assertEquals(2,send(owner,path+"/insert","retry-me",req,200).path("draftRev").asInt());
         assertEquals(2,read(path).get("draftRev").asInt());
