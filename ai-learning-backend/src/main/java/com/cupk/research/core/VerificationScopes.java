@@ -184,6 +184,7 @@ public class VerificationScopes {
         view.put("planRev",revision);
         view.put("scopeId",UUID.randomUUID().toString());
         view.put("versions",manifest.versions());
+        view.put("preparation",manifest.preparation());
         view.put("claims",refs);
         view.put("grants",LOCAL_ONLY);
         view.put("maxExternalCalls",0);
@@ -245,7 +246,7 @@ public class VerificationScopes {
         var task=task(project,runId);
         var plan=store.get(project,PLAN,required(map(task,"input"),"planId"));
         var view=new LinkedHashMap<String,Object>();
-        for (String field:List.of("planId","planRev","scopeId","parentRunId","versions","claims","grants","warnings"))
+        for (String field:List.of("planId","planRev","scopeId","parentRunId","versions","preparation","claims","grants","warnings"))
             if (plan.containsKey(field)) view.put(field,plan.get(field));
         view.put("runId",runId);
         view.put("status",task.get("status"));

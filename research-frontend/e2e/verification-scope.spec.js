@@ -128,30 +128,65 @@ test("editing the question discards the confirmation, without a run", async ({
   expect(posts.length).toBe(2);
 });
 
-test("a waiting scope opens its original snapshot and explains missing pages without resuming", async ({page})=>{
-  const sends=[];
-  const job={id:"run-older",status:"WAITING_INPUT",type:"verify_scope",step:"版本变化",createdAt:"2026-01-01T00:00:00Z"};
-  await page.route("**/api/research/**",async route=>{
-    const request=route.request();
-    const path=new URL(request.url()).pathname.replace("/api/research","");
-    const ok=json=>route.fulfill({json});
-    if(path==="/auth/login") return ok({token:"mock-a",user:{id:1,username:"a"}});
-    if(request.method()==="POST")sends.push(path);
-    if(path==="/projects")return ok([{id:"alpha",title:"今年项目"}]);
-    if(path==="/models")return ok({});
-    if(path.endsWith("/tasks"))return ok([job]);
-    if(path.endsWith("/runs/run-older"))return ok({...job,runId:job.id,
-      origins:[{claimId:"c",text:"原问题",origins:[{quote:"早期版本的原句"}]}],
-      versions:[{versionId:"a",parseRev:2,indexRev:"idx-x",workId:"a",workRev:1,sha256:paper.sha256}],
-      preparation:[{versionId:"a",title:"早期版本",status:"PARTIAL",missingPages:[{page:2,reason:"PAGE_FAILED"}]}]});
+test("a waiting scope opens its original snapshot and explains missing pages without resuming", async ({
+  page,
+}) => {
+  const sends = [];
+  const job = {
+    id: "run-older",
+    status: "WAITING_INPUT",
+    type: "verify_scope",
+    step: "版本变化",
+    createdAt: "2026-01-01T00:00:00Z",
+  };
+  await page.route("**/api/research/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/research", "");
+    const ok = (json) => route.fulfill({ json });
+    if (path === "/auth/login")
+      return ok({ token: "mock-a", user: { id: 1, username: "a" } });
+    if (request.method() === "POST") sends.push(path);
+    if (path === "/projects") return ok([{ id: "alpha", title: "今年项目" }]);
+    if (path === "/models") return ok({});
+    if (path.endsWith("/tasks")) return ok([job]);
+    if (path.endsWith("/runs/run-older"))
+      return ok({
+        ...job,
+        runId: job.id,
+        origins: [
+          {
+            claimId: "c",
+            text: "原问题",
+            origins: [{ quote: "早期版本的原句" }],
+          },
+        ],
+        versions: [
+          {
+            versionId: "a",
+            parseRev: 2,
+            indexRev: "idx-x",
+            workId: "a",
+            workRev: 1,
+            sha256: paper.sha256,
+          },
+        ],
+        preparation: [
+          {
+            versionId: "a",
+            title: "早期版本",
+            status: "PARTIAL",
+            missingPages: [{ page: 2, reason: "PAGE_FAILED" }],
+          },
+        ],
+      });
     return ok([]);
   });
   await page.goto("/");
   await page.getByPlaceholder("请输入用户名").fill("a");
   await page.getByPlaceholder("请输入密码").fill("mock");
-  await button(page,"登录").click();
-  await button(page,"科研任务").click();
-  await button(page,"查看核验范围").click();
+  await button(page, "登录").click();
+  await button(page, "科研任务").click();
+  await button(page, "查看核验范围").click();
   await expect(page.locator(".scope")).toContainText("早期版本的原句");
   await expect(page.locator(".scope")).toContainText("第 2 页");
   expect(sends).toEqual([]);

@@ -100,6 +100,7 @@
       >
       <p>{{ question }}</p>
       <blockquote>{{ savedQuote }}</blockquote>
+      <p v-for="line in coverageNotes(plan)" :key="line">{{ line }}</p>
       <p>只准备以下版本，关闭外查、生成、向量和 OCR 服务。</p>
       <ol>
         <li v-for="v in plan.versions" :key="v.versionId">
@@ -134,6 +135,7 @@
       <strong v-else>正在核对范围，请稍候。</strong>
       <p>执行编号 {{ runId }}</p>
       <template v-if="result">
+        <p v-for="line in coverageNotes(result)" :key="line">{{ line }}</p>
         <p v-for="item in result.origins" :key="item.claimId">
           {{ item.text }} · 原句「{{ item.origins[0]?.quote }}」
         </p>
@@ -141,6 +143,10 @@
           <summary>查看冻结的 {{ result.versions.length }} 份版本</summary>
           <ol>
             <li v-for="v in result.versions" :key="v.versionId">
+              {{
+                result.preparation?.find((p) => p.versionId === v.versionId)
+                  ?.title
+              }}
               版本 {{ v.versionId }} · 研究 {{ v.workId }}（修订
               {{ v.workRev }}） · 解析 {{ v.parseRev }} · 索引
               {{ v.indexRev }} · SHA-256 {{ v.sha256 }}
@@ -170,6 +176,7 @@ const props = defineProps({
   papers: Array,
   selectedIds: Array,
   tasks: Array,
+  initialRun: String,
 });
 const emit = defineEmits(["refresh"]);
 const root = () => "/projects/" + props.projectId;
@@ -383,6 +390,46 @@ async function readRun() {
       error.value = e.message;
   }
 }
+function coverageNotes(source) {
+  const reasons = {
+    PAGE_FAILED: "解析失败",
+    BLANK: "空白页",
+    NEEDS_REVIEW: "需复核",
+    UNKNOWN: "状态未知",
+  };
+  return (source.preparation || []).flatMap((p) => {
+    const pages = p.missingPages || [];
+    if (pages.length) {
+      const text = pages
+        .slice(0, 12)
+        .map(
+          (item) =>
+            "第 " +
+            item.page +
+            " 页（" +
+            (reasons[item.reason] || "状态未知") +
+            "）",
+        )
+        .join("、");
+      return [
+        p.title +
+          " · " +
+          text +
+          (pages.length > 12 ? " 等共 " + pages.length + " 页" : ""),
+      ];
+    }
+    return p.pageStatusKnown === false || p.status === "PARTIAL"
+      ? [p.title + " · 页码信息不完整，需复核。"]
+      : [];
+  });
+}
+watch(
+  () => props.initialRun,
+  (id) => {
+    if (id) openRun(id);
+  },
+  { immediate: true },
+);
 onBeforeUnmount(() => {
   epoch++;
   readEpoch++;

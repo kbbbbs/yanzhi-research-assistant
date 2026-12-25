@@ -688,6 +688,7 @@
             :papers="papers"
             :selected-ids="selectedPaperIds"
             :tasks="tasks"
+            :initial-run="scopeTaskId"
             @refresh="refresh"
           />
           <div class="artifact-browser">
@@ -1027,12 +1028,17 @@
                   @click="taskAction(task, 'retry')"
                   >重试未完成步骤</el-button
                 ><el-button
-                  v-if="task.status === 'WAITING_INPUT'"
+                  v-if="task.type === 'verify_scope'"
+                  size="small"
+                  @click="openScope(task)"
+                  >查看核验范围</el-button
+                ><el-button
+                  v-else-if="task.status === 'WAITING_INPUT'"
                   size="small"
                   @click="resumeTask(task)"
                   >补充后继续</el-button
                 ><el-button
-                  v-if="task.result"
+                  v-if="task.result && task.type !== 'verify_scope'"
                   size="small"
                   @click="showResult(task)"
                   >查看结果</el-button
@@ -1300,6 +1306,7 @@ const projects = ref([]),
   projectId = ref(""),
   papers = ref([]),
   tasks = ref([]),
+  scopeTaskId = ref(""),
   artifacts = ref([]),
   subscriptions = ref([]),
   recommendations = ref([]);
@@ -1634,6 +1641,7 @@ async function login() {
 }
 
 function resetProject() {
+  scopeTaskId.value = "";
   invalidateRequests();
   ++projectSequence;
   ++readingRequest;
@@ -1928,6 +1936,10 @@ function applyResult(task) {
     else if (["CHART", "ARCHITECTURE"].includes(type)) tab.value = "plots";
   }
   resultActions.delete(task.id);
+}
+function openScope(task) {
+  scopeTaskId.value = task.id;
+  tab.value = "analysis";
 }
 function showResult(task) {
   applyResult(task);

@@ -50,18 +50,49 @@ final class FrozenSources {
     // Index rebuild counts and preferred reading version are not part of scholarly identity.
     private String fingerprint(Map<String,Object> p) {
         var relevant = new TreeMap<String,Object>();
-        for (String k : List.of("documentVersion","sourceVersion","status","failedPages","blocks","tables",
+        for (String k : List.of("documentVersion","sourceVersion","status","pageCount","pages","failedPages","blocks","tables",
                 "references","sourceVersionEvidence","year","published","metadata","doi","arxivId","textFingerprint","title")) {
             if (p.containsKey(k)) relevant.put(k,p.get(k));
         }
         return digest(relevant);
     }
 
-    record Manifest(List<Map<String,Object>> versions, Map<String,String> fingerprints) {}
+    record Manifest(List<Map<String,Object>> versions, Map<String,String> fingerprints,
+                    List<Map<String,Object>> preparation) {}
+
+    /** Preserve the availability known at confirmation without retaining parser exceptions or file paths. */
+    private Map<String,Object> coverage(Map<String,Object> paper) {
+        var pages=new TreeMap<Integer,String>();
+        if (paper.get("pages") instanceof List<?> rows) {
+            for (Object entry:rows) {
+                if (!(entry instanceof Map<?,?> row) || !(row.get("page") instanceof Number n) || n.intValue()<1) continue;
+                var status=Objects.toString(row.get("status"),"");
+                String reason=switch (status) {
+                    case "FAILED" -> "PAGE_FAILED";
+                    case "BLANK" -> "BLANK";
+                    case "READY","TEXT_READY","OCR_READY" -> row.get("error")==null ? "" : "NEEDS_REVIEW";
+                    default -> "UNKNOWN";
+                };
+                pages.put(n.intValue(),reason);
+            }
+        }
+        int count=paper.get("pageCount") instanceof Number number ? number.intValue() : 0;
+        for(int i=1;i<=Math.min(count,1000);i++) pages.putIfAbsent(i,"UNKNOWN");
+        var readable=new ArrayList<Integer>();
+        var missing=new ArrayList<Map<String,Object>>();
+        pages.forEach((page,reason)->{
+            if (reason.isEmpty()) readable.add(page);
+            else missing.add(Map.of("page",page,"reason",reason));
+        });
+        return Map.of("versionId",paper.get("id"),"title",Objects.toString(paper.get("title"),"未命名文献"),
+                "status",paper.get("status"),"readablePages",readable,"missingPages",missing,
+                "pageStatusKnown",!pages.isEmpty() && !pages.containsValue("UNKNOWN"));
+    }
 
     Manifest freeze(String project, List<Map<String,Object>> requested, Map<String,Object> previous) {
         if (requested.isEmpty() || requested.size() > 100) throw invalid("请选择 1–100 份文献版本");
         var pins = new ArrayList<Map<String,Object>>();
+        var preparation = new ArrayList<Map<String,Object>>();
         var digests = new LinkedHashMap<String,String>();
         for (var input : requested) {
             String id = required(input,"versionId");
@@ -74,8 +105,9 @@ final class FrozenSources {
             if (previous != null && !fingerprint.equals(previous.get(id))) throw stale();
             digests.put(id,fingerprint);
             pins.add(actual);
+            preparation.add(coverage(paper));
         }
-        return new Manifest(pins,digests);
+        return new Manifest(pins,digests,preparation);
     }
 
     Map<String,Object> resolve(String project, Map<String,Object> anchor) {
