@@ -80,6 +80,12 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         for(JsonNode origin:run.path("originDates")){
             assertEquals("2017-06-12",origin.path("start").asText());
             assertEquals(2,origin.path("versionIds").size());
+            assertEquals(2,origin.path("locations").size());
+            for(JsonNode a:origin.path("locations")){
+                assertEquals(10,a.path("page").asInt());
+                assertTrue(a.path("end").asInt()>a.path("start").asInt());
+                assertTrue(a.path("quote").asText().contains("local, restricted attention"));
+            }
         }
         assertEquals(1,json.valueToTree(f1).path("duplicateCandidates").size());
     }

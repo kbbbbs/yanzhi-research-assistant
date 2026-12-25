@@ -68,6 +68,30 @@ class ScopedMeasurementTest {
         noDirect(inspect(value(),table,"table",false));
     }
 
+    @Test void bothMethodsMustUseTheSameDeviceAndLoad(){
+        for(String row:List.of(
+                "表 4 图像建模峰值显存测量，GPU-A batch=32 下 Base-X 为 560 MiB，GPU-B batch=16 下 Block-S 为 430 MiB。",
+                "表 4 图像建模峰值显存测量，GPU-A batch=32 下 Base-X 为 560 MiB，GPU-B batch=32 下 Block-S 为 430 MiB。",
+                "表 4 图像建模峰值显存测量，GPU-A batch=32 下 Base-X 为 560 MiB，GPU-A batch=16 下 Block-S 为 430 MiB。")){
+            var finding=inspect(memory(),row,"paragraph",false);
+            noDirect(finding);
+            assertEquals("INCOMPARABLE",finding.getFirst().get("signal"));
+        }
+    }
+
+    @Test void structuredTableMustProveSplitAndExperimentalSetting(){
+        var claim=value();
+        var fields=new LinkedHashMap<String,Object>();
+        ((Map<?,?>)claim.get("conditions")).forEach((k,v)->fields.put(k.toString(),v));
+        fields.putAll(Map.of("split","split-A","environment","GPU-A","workload","batch=32"));
+        var checked=Map.<String,Object>of("conditions",fields,"claimType","VALUE");
+        String table="Table 4. Image modeling on CIFAR-10 split-A GPU-A batch=32\nbsize | NLL (bits/dim)\n256 | 2.99";
+        assertEquals("FOR",inspect(checked,table,"table",false).getFirst().get("signal"));
+        for(String unsafe:List.of(table.replace("split-A","split-B"),table.replace("GPU-A","GPU-B"),
+                table.replace("batch=32","batch=16"),table.replace("batch=32",""),table.replace("GPU-A","GPU-A GPU-B")))
+            noDirect(inspect(checked,unsafe,"table",false));
+    }
+
     @Test void tableReviewIsNotNumericalEvidence(){
         for(var rows:List.of(inspect(value(),NLL,"table",true),
                 inspect(value(),"表 4\n256 | 2.99","table",false),
