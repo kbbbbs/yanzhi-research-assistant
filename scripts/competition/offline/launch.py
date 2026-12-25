@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import accept
+import browser_suite
 import stage
 
 TMPFS = "rw,exec,nosuid,nodev,size=3g"
@@ -26,7 +27,8 @@ def docker(*args, timeout=30):
     env.update(DOCKER_CLI_TELEMETRY_DISABLED="true", DOCKER_CLI_HINTS="false")
     prefix = [] if args[0] == "context" else ["--host", "npipe:////./pipe/dockerDesktopLinuxEngine"]
     return subprocess.run(["docker", *prefix, *args], check=True, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, encoding="utf-8", timeout=timeout, env=env).stdout.strip()
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                          errors="replace", timeout=timeout, env=env).stdout.strip()
 
 
 def check_engine(host):
@@ -122,7 +124,8 @@ def run_container(image, paths):
         spec, = json.loads(docker("inspect", "--type", "container", cid))
         validate(spec, cid, image, paths)
         docker("start", cid)
-        status = docker("wait", cid, timeout=2100)
+        full = (paths["/inputs"]/"ui").is_dir()
+        status = docker("wait", cid, timeout=5500 if full else 2100)
         require(status == "0", "container stopped without passing; inspect results/summary.json")
         results = paths["/results"]
         report = json.loads((results / "summary.json").read_text("utf-8"))
@@ -137,18 +140,21 @@ def run_container(image, paths):
                                          classes, policy["minimum_tests"])
         require(all(report[k] == v for k, v in totals.items()), "JUnit receipt mismatch")
         verify_papers(json.loads((results / "t06.json").read_text("utf-8")))
-        return dict(report, image=image, network_mode="none", container=cid,
+        if full:
+            browser_suite.verify_receipt(report, results)
+        return dict(report, image=image, network_mode="none", container=cid, full_stack=full,
                     paper_proof_sha256=stage.digest(results / "t06.json"))
     finally:
         docker("rm", "--force", cid)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("inputs", "papers", "out"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--image", required=True, help="locally reviewed image ID, sha256:...")
-    args = parser.parse_args()
+    parser.add_argument("--with-ui", action="store_true", help="require frontend and real browser results")
+    args = parser.parse_args(argv)
     inputs, papers, out = args.inputs.resolve(), args.papers.resolve(), args.out.resolve()
     require(not out.exists() and not out.is_relative_to(inputs) and not out.is_relative_to(papers),
             "use a fresh output directory outside the inputs")
@@ -157,6 +163,9 @@ def main():
     src = HERE.parents[2] / "ai-learning-backend/src"
     accept.check_inputs(inputs, papers, policy)
     count = match_sources(inputs, src)
+    require(args.with_ui == (inputs/"ui").is_dir(), "frontend scope and frozen inputs differ")
+    if args.with_ui:
+        browser_suite.match(HERE.parents[2]/"research-frontend",inputs/"ui")
     require(accept.verify_manifest(papers, inputs / "papers.sha256") == stage.PAPERS,
             "acceptance paper revision changed")
     check_engine(docker("context", "inspect", "desktop-linux", "--format", "{{.Endpoints.docker.Host}}"))
@@ -166,11 +175,14 @@ def main():
     runner, results = out / "runner", out / "results"
     runner.mkdir()
     results.mkdir()
-    for name in ("accept.py", "OfflineSuite.java", "suite.json"):
+    for name in ("accept.py", "OfflineSuite.java", "suite.json", "browser_suite.py"):
         shutil.copyfile(HERE / name, runner / name)
     receipt = run_container(args.image, {"/runner": runner, "/inputs": inputs, "/papers": papers,
                                          "/results": results})
     require(count == receipt["source_count"] == match_sources(inputs, src), "sources changed during run")
+    if args.with_ui:
+        browser_suite.match(HERE.parents[2]/"research-frontend",inputs/"ui")
+        require(receipt["full_stack"], "missing full-stack receipt")
     (out / "verified.json").write_text(json.dumps(receipt, sort_keys=True)+"\n", encoding="utf-8")
     print("Verified successful JUnit cases:", receipt["succeeded"])
 

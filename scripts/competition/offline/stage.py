@@ -61,7 +61,9 @@ def manifest(path, entries):
     path.write_bytes(data.encode("utf-8"))
 
 
-def prepare(repo, args, out, papers, javac, m2, policy):
+def prepare(repo, args, out, papers, javac, m2, policy, *, with_ui=False):
+    if with_ui and javac is not None:
+        raise ValueError("browser acceptance requires source-only mode")
     if out.exists():
         raise FileExistsError(out)
     if out.is_relative_to(papers) or out.is_relative_to(repo):
@@ -121,6 +123,9 @@ def prepare(repo, args, out, papers, javac, m2, policy):
             subprocess.run([str(javac), "-proc:none", "--release", "21", "-encoding", "UTF-8",
                             "-parameters", "-d", "classes", "-cp", f"classes{os.pathsep}lib/*",
                             f"@{response}"], cwd=out, env=env, check=True)
+    if with_ui:
+        import browser_suite
+        browser_suite.freeze(repo/"research-frontend",out/"ui")
     manifest(out / "papers.sha256", PAPERS)
     hashes = {p.relative_to(out).as_posix(): digest(p) for p in out.rglob("*") if p.is_file()}
     manifest(out / "SHA256SUMS", hashes)
@@ -134,6 +139,7 @@ def parse_args(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--source-only", action="store_true", help="stage sources without executing a host compiler")
     mode.add_argument("--javac", type=Path, help="compile locally using this JDK compiler")
+    parser.add_argument("--with-ui", action="store_true", help="include frontend build, mock and live tests")
     return parser.parse_args(argv)
 
 
@@ -144,7 +150,7 @@ def main():
     compiler = None if options.source_only else options.javac.resolve(strict=True)
     counts = prepare(here.parents[2], options.args.resolve(), options.out.resolve(),
                      options.papers.resolve(), compiler,
-                     (Path.home() / ".m2/repository").resolve(), policy)
+                     (Path.home() / ".m2/repository").resolve(), policy, with_ui=options.with_ui)
     action = "Staged" if options.source_only else "Compiled"
     print(f"{action} %d sources, staged %d jars, hashed %d files. No JVM tests run." % counts)
 

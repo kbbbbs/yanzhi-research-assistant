@@ -187,7 +187,7 @@
     "com.cupk.research.analysis.CitationGraphTest": 4,
     "com.cupk.research.analysis.CitationRelevanceTest": 5,
     "com.cupk.research.analysis.ResearchAnalysisTest": 9,
-    "com.cupk.research.analysis.ResearchChartIntegrationTest": 1,
+    "com.cupk.research.analysis.ResearchChartIntegrationTest": 3,
     "com.cupk.research.core.CrossPageExperimentTest": 6,
     "com.cupk.research.core.DraftExportTest": 12,
     "com.cupk.research.core.LocalEvidenceAttributionTest": 5,
@@ -233,7 +233,7 @@
     "com.cupk.research.VerificationPartialHttpTest": 6,
     "com.cupk.research.VerificationReadingOrderHttpTest": 2,
     "com.cupk.research.VerificationRuleHistoryHttpTest": 2,
-    "com.cupk.research.VerificationScopeHttpTest": 27
+    "com.cupk.research.VerificationScopeHttpTest": 28
   },
   "resources": [
     "application-research.yml",

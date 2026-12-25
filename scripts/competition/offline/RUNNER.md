@@ -2,13 +2,30 @@
 
 容器的唯一研究套件入口是 `python3 -I -B /runner/accept.py`。宿主负责提供本地镜像、指定网络命名空间、准备只读输入和新建结果目录。入口不会拉取镜像、安装依赖或运行 Maven，也没有关闭隔离检查、只挑部分测试的命令行选项。
 
-## 在验收机上重建快照
+## 恢复整套验收
+
+在有本机 Docker Desktop Linux 引擎访问权限的 Windows 会话中，从仓库根目录执行。默认与仓库同级的 `work/research-args` 提供类路径，`work/docker-goal/papers` 提供五份原件。可用 `--work` 指定另一个验收目录，其父目录须有 `research-args`。目录不得位于源码或论文目录内。
+
+~~~powershell
+python -B scripts/competition/offline/resume.py --check
+~~~
+
+该命令只检查本机上下文、Linux 引擎和本机镜像 ID 列表，既不创建容器，也不拷贝依赖。若返回 `ENGINE_ACCESS_DENIED`，当前执行会话无法读取本机引擎。若返回 `IMAGE_NOT_CACHED`，缓存中没有可选镜像。出现 `SELECT_LOCAL_IMAGE` 后，使用经人工审查、符合下表的本地镜像完整 ID。启动器不会将第一个镜像视为可信镜像。
+
+~~~powershell
+python -B scripts/competition/offline/resume.py --check --image $localImageId
+python -B scripts/competition/offline/resume.py --image $localImageId
+~~~
+
+带 ID 的检查会核对镜像系统与 ID、论文摘要、本地依赖清单、共享类与前端源码是否就绪。`PREFLIGHT_ONLY` 仅表示宿主预检成功。镜像里的编译器、运行依赖和浏览器需要在容器内验证。正式执行会创建新的 `accept-<随机标识>` 目录，再按下述全栈流程冻结源码。仅当本次 `run/verified.json` 存在、`full_stack` 为真且所有证据复核通过时，整套自动化检查方可计为通过。脚本不拉镜像，不启动 Desktop，不变更管道权限。
+
+## 分步重建快照
 
 宿主仅运行 Python。先准备已启动的本地 Linux 引擎、经审查的本地镜像、构建生成的共享 aiacademy 类、已有 Maven 依赖缓存、Windows 研究模块的类路径文件以及核对过的五份原件。类路径文件只提取引号内的 JAR 路径，不执行其中的其他参数。禁止用项目根目录或用户目录代替输入目录。下列命令在仓库根目录执行，变量指向对应的本机路径，输入与结果目录每次使用全新路径。引擎不可用时不得将应用或 JVM 改在宿主运行。
 
 ~~~powershell
-python -B scripts/competition/offline/stage.py --source-only --args $classpathFile --out $inputs --papers $papers
-python -B scripts/competition/offline/launch.py --image $localImageId --inputs $inputs --papers $papers --out $newRun
+python -B scripts/competition/offline/stage.py --source-only --with-ui --args $classpathFile --out $inputs --papers $papers
+python -B scripts/competition/offline/launch.py --image $localImageId --with-ui --inputs $inputs --papers $papers --out $newRun
 ~~~
 
 镜像 ID 必须是本地完整的 sha256 摘要。启动器不会启动 Desktop 或拉取镜像。它固定连接本机命名管道，先创建容器、检查实际配置和挂载，再启动。结束后仅移除自己创建的容器。容器内编译所用源码必须与仓库的研究模块主程序和测试源码逐文件相同。旧编译模式只用于回顾历史数据，当前启动器不会接受只含字节码的快照。
@@ -19,6 +36,8 @@ python -B scripts/competition/offline/launch.py --image $localImageId --inputs $
 | --- | --- |
 | 网络与权限 | Linux，`--network none --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges --read-only`。不得暴露 Docker 套接字、宿主网络或凭据。 |
 | 镜像 | `java` 和 `javac` 均为 21，Python 3 可导入 matplotlib.pyplot 与 numpy。图表 worker 依赖见 `research-worker/requirements.txt`。 |
+| 前端环境 | 建议 Node 22.12 以上受 Vite 支持的版本及 npm。Linux 依赖位于 `/opt/research-ui/node_modules`，同级 `package-lock.json` 须匹配源码。与 Playwright 版本匹配的 Chromium 及系统库已离线安装，浏览器目录为 `/ms-playwright`。Windows 的 node_modules 不能复用。 |
+| 临时存储 | `/tmp` 为独立 3 GiB tmpfs。项目镜像若只有 JRE，不能用于本次源码编译。仅在两个分步命令中同时省略 `--with-ui` 才执行纯后端检查，此时不能认定全栈联调通过。 |
 | `/runner` | 本目录只读。`suite.json` 固化 JAR 顺序、资源与测试下限。 |
 | `/inputs` | 只读。包含扁平类路径 `classes/`、`lib/*.jar`、`research-worker/chart_worker.py`、`research-worker/pdf_tables.py`、`papers.sha256` 和 `SHA256SUMS`。 |
 | `/papers` | 只读。固定 5 份 PDF。文件名清单见 `accept.py` 中的 `PAPERS`。 |
@@ -33,15 +52,18 @@ python -B scripts/competition/offline/launch.py --image $localImageId --inputs $
 2. 在启动任何 Java 进程前核对两个清单、5 份不同 PDF 的文件头、必要工作脚本和测试资源，检查 182 个 JAR 的名称与 ZIP CRC，核对研究测试类基线。
 3. 建立临时工作树，使用独立环境检查 JDK 和图表包。以 JDK 21 联合编译启动器以及 sources/main 和 sources/test 中的研究模块源码。启用 -proc:none 与 -parameters，拒绝混用旧的研究模块字节码。
 4. 再次检查隔离。显式选择 `com.cupk.research` 下所有后缀为 `Test`、`Tests`、`IT` 的顶层类，包括 `MixedMultipartIT` 与 `RealPaperAcceptanceIT`。为 Mockito 配置本地 javaagent。测试进程最长 1800 秒。启动器单独运行时只负责写事件，必须通过 `accept.py` 判定结果。
-5. 50 个基线类至少包含 297 个方法，逐类核对下限。发现的新增类也必须有通过记录。当前用例以类名和方法名标识，未来引入参数化、重复或动态测试前须先扩展唯一标识和相应验证。
+5. 50 个基线类至少包含 300 个方法，逐类核对下限。发现的新增类也必须有通过记录。当前用例以类名和方法名标识，未来引入参数化、重复或动态测试前须先扩展唯一标识和相应验证。
 6. 宿主独立复核执行状态和 T06 回执。五次运行需具有不同的任务和范围 ID，A、C 的版本相同，B 与 D01 使用相同三份，F7 与 FT 补测排除早版。B 的方法页及实验页必须有可定位的证据。任一环节失败均不能产生最终 verified.json。
+
+7. 全栈模式运行至少 32 个前端单测、Vite 构建和 72 个模拟接口场景。仅在同一断网容器的回环地址上启动研究服务和 Vite，端口分别为 8091 和 24740，临时登录凭据不保存。至少 5 个真实服务场景必须全部通过，禁用重试。文件筛选按完整文件名匹配，避免模拟场景误选真实联调用例。
+8. 同时核对两份 Markdown 稿件、图表截图、两组 D02 摘要与图注。正确表末点 2.99，错行表末点 2.90，二者都应标明需对原表人工核实。复核输入摘要、行数、首末差、禁止直接采用。D11 与 T08 在同一场景中先确认混合写入被整体拒绝，再丢弃首次成功响应，从页面重试并比较回执、修订、句数和书目。换内容复用键与过期票据须分别返回 KEY_CONFLICT 和 REV_CONFLICT。全部合格句被手改后不能发核验稿下载票据。只在 `writing-safety.json` 保存状态码、公开错误码、计数和布尔结果。
 
 ## 判定与结果
 
 - 必须同时满足本次容器退出码为 0、`summary.json` 的 `status` 为 `PASS`、`tests.tsv` 的最终总计和逐方法记录一致。结果目录不可复用。
 - `tests.tsv` 以制表符分隔。`CASE` 记录类名、方法名、状态。`TOTAL` 依次记录发现、开始、通过、失败、跳过、中止、失败容器、跳过容器、中止容器的数量。此处容器指 JUnit 测试节点。`DIAG` 只保留异常类型和研究代码中的位置，不保留异常消息、原文或完整 Spring 日志。
 - 缺依赖、非零进程退出、超时、中断、记录不完整、跳过、中止、失败、重复记录、漏测类、低于方法下限均不能通过。前置检查即失败时可能没有 TSV，进程被强制终止时可能没有摘要。
-- 入口检查 5 份 PDF 的静态完整性。现有 `RealPaperAcceptanceIT` 实际处理两个 Attention 版本和 Image Transformer；仅凭本套件结果不能认定图片版、长书、真实远程 OCR、表格 worker 或浏览器联调已验收。
+- 入口检查 5 份 PDF 的静态完整性。现有 `RealPaperAcceptanceIT` 实际处理两个 Attention 版本和 Image Transformer。通过全栈检查只证明列入的自动化场景。图片版、长书、远程 OCR、跨账号操作及其余人工检查仍须独立证据。
 
 ## 主机无 JVM 回归
 

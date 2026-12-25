@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the research JUnit suite inside a disposable, network-disabled Linux container."""
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -251,6 +252,16 @@ def run_suite(scratch, policy, classes, report):
     report["java_exit"] = process.returncode
     require(process.returncode == 0, "JUnit process terminated abnormally")
     report.update(validate_results(tsv.read_text("utf-8"), classes, policy["minimum_tests"]))
+    if (INPUTS/"ui").is_dir():
+        report["stage"]="frontend"
+        # -I removes the script directory from sys.path. Load the reviewed read-only module by path.
+        spec = importlib.util.spec_from_file_location("browser_suite", RUNNER/"browser_suite.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        try:
+            module.execute(INPUTS, scratch, RESULTS, cp, env, report, check_isolation)
+        except module.BrowserCheck as exc:
+            raise Rejected(str(exc)) from exc
 
 
 def execute(report):
@@ -272,7 +283,7 @@ def execute(report):
 def main():
     report = {"status": "FAIL"}
     try:
-        if any((RESULTS / name).exists() for name in ("tests.tsv", "summary.json")):
+        if any(RESULTS.iterdir()):
             print("FAIL: previous output exists, use a fresh results directory", file=sys.stderr)
             return 1
         execute(report)
