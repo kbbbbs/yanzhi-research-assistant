@@ -41,23 +41,149 @@ public final class ResearchChronology {
                 || text(block,"text").matches("(?iu)^(?:references|bibliography|参考文献)[:：]?$");
     }
 
-    private static String clean(String line) {
+    private static String cleanGlyph(String line) {
         // Match printed Latin ligatures for chronology only. Do not conflate 10² with 102
         // or change stored source text, offsets, or the exact selection check.
         return line.replace("ﬀ","ff").replace("ﬁ","fi").replace("ﬂ","fl")
-                .replace("ﬃ","ffi").replace("ﬄ","ffl").replace("ﬅ","st").replace("ﬆ","st")
-                .replaceAll("(?U)\\s+"," ").strip();
+                .replace("ﬃ","ffi").replace("ﬄ","ffl").replace("ﬅ","st").replace("ﬆ","st");
     }
 
-    public static boolean containsOrigin(Map<String,Object> paper, String quote) {
-        if (quote == null || quote.isBlank()) return false;
-        String needle=clean(quote);
-        for (var value:blocks(paper)) {
-            if (!(value instanceof Map<?,?> block)) continue;
-            if (reference(block)) break;
-            if (clean(text(block,"text")).contains(needle)) return true;
+    private static String clean(String line) {
+        return cleanGlyph(line).replaceAll("(?U)\\s+"," ").strip();
+    }
+
+    private static final Pattern UNSAFE_PREFIX = Pattern.compile(
+            "(?iu)(?:不(?!仅|同)|未(?!来)|否认|并非|无意|取消|放弃|转述|已有研究|前人|没有|"
+            +"\\[\\d+(?:\\s*[,–-]\\s*\\d+)*]|\\b(?:not|never|no|without|neither|prior work|according to)\\b)"
+            +"[^。！？；;.!?]{0,80}$");
+    private static final Pattern GLYPH = Pattern.compile("(?U)\\s+|.");
+
+    private static boolean word(int c) {
+        return c>0 && c<128 && (Character.isLetterOrDigit(c) || c=='_');
+    }
+
+    private static boolean readable(Map<String,Object> paper,Map<?,?> block) {
+        boolean incomplete="PARTIAL".equals(paper.get("status"))
+                || paper.get("failedPages") instanceof Number n && n.intValue()>0;
+        if(!(block.get("page") instanceof Number at) || !(paper.get("pages") instanceof List<?> pages))
+            return !incomplete;
+        boolean found=false;
+        for(var entry:pages) {
+            if(!(entry instanceof Map<?,?> page) || !(page.get("page") instanceof Number p)
+                    || p.intValue()!=at.intValue())continue;
+            if(page.get("error")!=null || !Set.of("READY","TEXT_READY","OCR_READY").contains(text(page,"status")))
+                return false;
+            found=true;
         }
-        return false;
+        return found || !incomplete && !paper.containsKey("pageCount");
+    }
+
+    /** Map a normalized match back to the exact original code-point interval.
+     * Do not accept partial ligatures or a fragment of another number or word. */
+    private static Optional<Map<String,Object>> match(Map<String,Object> paper,String quote,boolean requireAnchor) {
+        if(quote==null || quote.isBlank())return Optional.empty();
+        String needle=clean(quote);
+        if(needle.isEmpty())return Optional.empty();
+        for(var item:blocks(paper)) {
+            if(!(item instanceof Map<?,?> b))continue;
+            if(reference(b))break;
+            if(Set.of("summary","translation","translated","bibliography","citation","related_work","background")
+                    .contains(text(b,"type").toLowerCase(Locale.ROOT)))continue;
+            if(requireAnchor && (text(paper,"id").isEmpty() || !(paper.get("parseRevision") instanceof Number)
+                    || text(b,"id").isEmpty()))continue;
+            String raw=Objects.toString(b.get("text"),"");
+            String normalized=clean(raw);
+            int at=normalized.indexOf(needle);
+            if(at<0 || !readable(paper,b))continue;
+            // Map only matching blocks. Leading whitespace is stripped by clean().
+            var offsets=new int[normalized.length()+1];
+            Arrays.fill(offsets,-1);
+            var glyph=GLYPH.matcher(raw);
+            int pos=0;
+            while(glyph.find() && pos<normalized.length()) {
+                var piece=glyph.group();
+                boolean space=Character.isWhitespace(piece.codePointAt(0)) || Character.isSpaceChar(piece.codePointAt(0))
+                        || piece.charAt(0)=='\u0085';
+                if(space && pos==0)continue;
+                offsets[pos]=glyph.start();
+                pos+=space ? 1 : cleanGlyph(piece).length();
+                if(pos<=normalized.length())offsets[pos]=glyph.end();
+            }
+            for(;at>=0;at=normalized.indexOf(needle,at+1)) {
+                int end=at+needle.length();
+                int a=offsets[at], z=offsets[end];
+                if(a<0 || z<=a)continue;
+                if(a>0 && word(raw.codePointBefore(a)) && word(raw.codePointAt(a)))continue;
+                if(z<raw.length() && word(raw.codePointBefore(z)) && word(raw.codePointAt(z)))continue;
+                if(UNSAFE_PREFIX.matcher(normalized.substring(Math.max(0,at-100),at)).find())continue;
+                String original=raw.substring(a,z);
+                if(!clean(original).equals(needle))continue;
+                var result=new LinkedHashMap<String,Object>();
+                result.put("versionId",paper.get("id"));
+                result.put("parseRev",paper.get("parseRevision"));
+                result.put("blockId",b.get("id"));
+                if(b.get("page") instanceof Number n && n.intValue()>0)result.put("page",n.intValue());
+                result.put("start",raw.codePointCount(0,a));
+                result.put("end",raw.codePointCount(0,z));
+                result.put("quote",original);
+                return Optional.of(result);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public static Optional<Map<String,Object>> locateOrigin(Map<String,Object> paper,String quote) {
+        return match(paper,quote,true);
+    }
+
+    public static boolean containsOrigin(Map<String,Object> paper,String quote) {
+        return match(paper,quote,false).isPresent();
+    }
+
+    private static final Pattern HEADER_ID=Pattern.compile("(?i)^arxiv:(\\d{4}\\.\\d{4,5}v[1-9]\\d*)$");
+    private static final Pattern MARGIN_ID=Pattern.compile("(?i)^arxiv:(\\d{4}\\.\\d{4,5}v[1-9]\\d*)"
+            +"\\[([a-z][a-z0-9.-]{0,29})](\\d{1,2})([a-z]{3})(\\d{4})$");
+    private static final Pattern LINE=Pattern.compile("[^\\r\\n]+");
+
+    /** A first-line identifier or a standalone, dated page-one stamp. Body
+     * mentions, citations and later pages do not establish document identity. */
+    public static Map<String,Object> firstPageIdentity(String raw) {
+        if(raw==null || raw.isBlank())return Map.of();
+        var lines=LINE.matcher(raw);
+        boolean first=true;
+        Map<String,Object> result=Map.of();
+        while(lines.find()) {
+            String line=lines.group().strip();
+            if(line.isEmpty())continue;
+            if(line.matches("(?iu)^(?:references|bibliography|参考文献)[:：]?$"))break;
+            boolean leading=first;
+            first=false;
+            if(line.length()>200 || !line.regionMatches(true,0,"a",0,1))continue;
+            var part=LINE.matcher(raw).region(lines.start(),Math.min(raw.length(),lines.start()+240));
+            StringBuilder compact=new StringBuilder();
+            while(part.find()) {
+                compact.append(part.group().replaceAll("(?U)\\s+",""));
+                String chunk=compact.toString().toLowerCase(Locale.ROOT);
+                if(!"arxiv:".startsWith(chunk) && !chunk.startsWith("arxiv:"))break;
+                var id=HEADER_ID.matcher(chunk);
+                var dated=MARGIN_ID.matcher(chunk);
+                String version, day="";
+                if(dated.matches()){
+                    version=dated.group(1);
+                    try {
+                        day=LocalDate.parse(dated.group(3)+" "+dated.group(4)+" "+dated.group(5),ENGLISH_DAY).toString();
+                    } catch(DateTimeException invalid) {break;}
+                } else if(leading && part.end()==lines.end() && id.matches())version=id.group(1);
+                else continue;
+                if(!result.isEmpty() && !version.equals(result.get("version")))return Map.of();
+                int start=raw.codePointCount(0,lines.start());
+                result=Map.of("version",version,"page",1,"start",start,
+                        "end",start+raw.codePointCount(lines.start(),part.end()),"quote",raw.substring(lines.start(),part.end()),
+                        "date",day);
+                break;
+            }
+        }
+        return result;
     }
 
     private record Range(LocalDate start, LocalDate end, String reported, String basis) {
@@ -124,6 +250,13 @@ public final class ResearchChronology {
 
     public static Map<String,Object> date(Map<String,Object> paper) {
         List<Range> found=new ArrayList<>();
+        if(metadata(paper).get("arxivStamp") instanceof Map<?,?> stamp) {
+            var verified=firstPageIdentity(Objects.toString(stamp.get("quote"),""));
+            if(!verified.isEmpty() && text(paper,"sourceVersion").equals(verified.get("version"))) {
+                var day=range(text(verified,"date"),"第 1 页 · "+text(stamp,"quote"));
+                if(day!=null)found.add(day);
+            }
+        }
         String pending="", previousLocation="";
         int number=0;
         scan: for (var entry:blocks(paper)) {
@@ -198,14 +331,22 @@ public final class ResearchChronology {
         return DOI.matcher(id).matches()?id:"";
     }
 
+    private static String arxiv(Map<String,Object> paper,String key) {
+        String id=normalized(paper,key).replaceFirst("^(?:https?://(?:www\\.)?arxiv\\.org/(?:pdf|abs)/|arxiv:\\s*)","")
+                .replaceFirst("\\.pdf$","");
+        Matcher m=ARXIV.matcher(id);
+        return m.matches()?m.group(1):"";
+    }
+
+    public static boolean inconsistentArxiv(Map<String,Object> paper) {
+        String original=arxiv(paper,"sourceVersion"), imported=arxiv(paper,"arxivId");
+        return !original.isEmpty() && !imported.isEmpty() && !original.equals(imported);
+    }
+
     private static String arxiv(Map<String,Object> paper) {
-        for (String key:List.of("sourceVersion","arxivId")) {
-            String id=normalized(paper,key).replaceFirst("^(?:https?://(?:www\\.)?arxiv\\.org/(?:pdf|abs)/|arxiv:\\s*)","")
-                    .replaceFirst("\\.pdf$","");
-            Matcher m=ARXIV.matcher(id);
-            if (m.matches()) return m.group(1);
-        }
-        return "";
+        if(inconsistentArxiv(paper))return "";
+        String original=arxiv(paper,"sourceVersion");
+        return original.isEmpty()?arxiv(paper,"arxivId"):original;
     }
 
     public static Map<String,String> identifiers(Map<String,Object> paper) {
@@ -238,6 +379,15 @@ public final class ResearchChronology {
         // S0 fills absent work IDs with each version's own ID. This is not an identity decision.
         if (confirmed(a) && confirmed(b)) return Identity.DISTINCT;
         String aDoi=doi(a), bDoi=doi(b), aArxiv=arxiv(a), bArxiv=arxiv(b);
+        if(inconsistentArxiv(a) || inconsistentArxiv(b)) {
+            if(!aDoi.isEmpty() && aDoi.equals(bDoi))return Identity.CONFLICT;
+            for(String key:List.of("sourceVersion","arxivId")){
+                String id=arxiv(a,key);
+                if(!id.isEmpty() && (id.equals(arxiv(b,"sourceVersion")) || id.equals(arxiv(b,"arxivId"))))
+                    return Identity.CONFLICT;
+            }
+            return Identity.DISTINCT;
+        }
         boolean bothDoi=!aDoi.isEmpty() && !bDoi.isEmpty();
         boolean bothArxiv=!aArxiv.isEmpty() && !bArxiv.isEmpty();
         boolean doiMatch=bothDoi && aDoi.equals(bDoi);

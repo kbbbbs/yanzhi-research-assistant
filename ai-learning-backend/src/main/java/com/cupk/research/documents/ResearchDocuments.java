@@ -27,7 +27,7 @@ import java.util.concurrent.CancellationException;
 /** Scientific documents use project-private originals and immutable source anchors. */
 @Service
 public class ResearchDocuments {
-    public static final String PARSER_VERSION="source-layout-v5-bibliography";
+    public static final String PARSER_VERSION="source-layout-v6-origin";
     public static final long MAX_BYTES=200L*1024*1024;
     public static final int MAX_PAGES=1000;
     private static final int MAX_PAGE_TEXT=200_000;
@@ -193,8 +193,6 @@ public class ResearchDocuments {
                         page=store.put(projectId,"page",pageId,page);
                         pages.add(page);
                     }
-                    String nativeVersion=sourceVersion(pages.stream().limit(3).map(page->Objects.toString(page.get("nativeText"),"")).reduce("",(a,b)->a+"\n"+b));
-                    if(!nativeVersion.isBlank()) {paper.put("sourceVersion",nativeVersion);paper.put("sourceVersionEvidence","ORIGINAL_PDF_NATIVE_TEXT");}
                     if(grobid.configured() && count<=80) {
                         checkpoint(task,"提取论文结构与参考文献",72);
                         try { mergeGrobid(projectId,paper,pages,warnings,grobid.extract(source,0,count-1)); }
@@ -230,8 +228,17 @@ public class ResearchDocuments {
             }
             paper.put("tables",tables);
             paper.put("textFingerprint",ScholarlyStructureParser.digest(ScholarlyStructureParser.normalized(text(blocks))));
-            String detectedVersion=sourceVersion(text(blocks));
-            if(!detectedVersion.isBlank() && Objects.toString(paper.get("sourceVersion"),"").isBlank())paper.put("sourceVersion",detectedVersion);
+            // Recompute only on a new parser revision. Keep the previous revision intact.
+            paper.put("sourceVersion","");
+            paper.remove("sourceVersionEvidence");
+            var info=new LinkedHashMap<>(map(paper.get("metadata")));
+            info.remove("arxivStamp");
+            paper.put("metadata",info);
+            if(!pages.isEmpty()) {
+                var first=pages.getFirst();
+                boolean plain="TEXT".equals(first.get("method"));
+                collectFirstPageVersion(paper,Objects.toString(first.get(plain?"text":"nativeText"),""),plain);
+            }
             var pageStatus=new ArrayList<Map<String,Object>>();int failed=0;
             for(var page:pages) {
                 var status=new LinkedHashMap<String,Object>();status.put("page",page.get("page"));status.put("status",page.get("status"));status.put("method",page.get("method"));
@@ -494,7 +501,8 @@ public class ResearchDocuments {
             restoreNativeVersion(project,other);
             var previous=ResearchChronology.identifiers(other);
             boolean common=ids.entrySet().stream().anyMatch(e->e.getValue().equals(previous.get(e.getKey())));
-            boolean conflict=ids.entrySet().stream().anyMatch(e->previous.containsKey(e.getKey())
+            boolean conflict=ResearchChronology.inconsistentArxiv(paper) || ResearchChronology.inconsistentArxiv(other)
+                    || ids.entrySet().stream().anyMatch(e->previous.containsKey(e.getKey())
                     && !e.getValue().equals(previous.get(e.getKey())));
             String body=text(list(other.get("blocks")));
             boolean comparable=content.length()>=200 && body.length()>=200;
@@ -543,15 +551,22 @@ public class ResearchDocuments {
 
     private boolean restoreNativeVersion(String project,Map<String,Object> paper) {
         if(!Objects.toString(paper.get("sourceVersion"),"").isBlank())return false;
-        StringBuilder raw=new StringBuilder();
-        for(int page=1;page<=3;page++) {
-            var cached=findPage(project,pageId(paper.get("id").toString(),page));
-            if(cached!=null)raw.append(Objects.toString(cached.get("nativeText"),"")).append('\n');
-        }
-        String version=sourceVersion(raw.toString());
-        if(version.isBlank())return false;
-        paper.put("sourceVersion",version);paper.put("sourceVersionEvidence","ORIGINAL_PDF_NATIVE_TEXT");
-        store.put(project,"paper",paper.get("id").toString(),paper);return true;
+        var cached=findPage(project,pageId(paper.get("id").toString(),1));
+        if(cached==null || !collectFirstPageVersion(paper,Objects.toString(cached.get("nativeText"),""),false))
+            return false;
+        store.put(project,"paper",paper.get("id").toString(),paper);
+        return true;
+    }
+
+    private static boolean collectFirstPageVersion(Map<String,Object> paper,String source,boolean text) {
+        var stamp=ResearchChronology.firstPageIdentity(source);
+        if(stamp.isEmpty())return false;
+        var metadata=new LinkedHashMap<>(map(paper.get("metadata")));
+        metadata.put("arxivStamp",stamp);
+        paper.put("metadata",metadata);
+        paper.put("sourceVersion",stamp.get("version"));
+        paper.put("sourceVersionEvidence",text?"ORIGINAL_TEXT_HEADER":"ORIGINAL_PDF_NATIVE_TEXT");
+        return true;
     }
 
     public Map<String,Object> ask(String project,List<String> paperIds,String question) {
@@ -755,13 +770,6 @@ public class ResearchDocuments {
             while((read=input.read(buffer))>=0) digest.update(buffer,0,read);
             return HexFormat.of().formatHex(digest.digest());
         } catch(Exception failure) { throw new IllegalStateException("无法校验原文件",failure); }
-    }
-    private static String sourceVersion(String text) {
-        // Rotated PDF margin text can arrive as one glyph per line. The marker and identifier
-        // remain source-derived after whitespace normalization, independently of the filename.
-        String compact=text.substring(0,Math.min(24000,text.length())).replaceAll("\\s+","");
-        var matcher=Pattern.compile("(?i)arxiv:?(\\d{4}\\.\\d{4,5}v\\d+)").matcher(compact);
-        return matcher.find()?matcher.group(1):"";
     }
     private static boolean sameArxiv(String first,String second) {
         return !first.isBlank() && first.replaceAll("v\\d+$","").equals(second.replaceAll("v\\d+$",""));
