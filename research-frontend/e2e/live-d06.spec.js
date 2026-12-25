@@ -2,9 +2,9 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test, expect } from "@playwright/test";
 
-test("D06 real uploads, split questions, two supported observations and both sides of a conflict", async ({
+test("D06 and T08 real adoption, evidence conflict, editing and both Markdown downloads", async ({
   page,
-}) => {
+}, testInfo) => {
   test.skip(
     !process.env.RESEARCH_LIVE_TEST,
     "Needs an isolated research backend.",
@@ -123,7 +123,12 @@ test("D06 real uploads, split questions, two supported observations and both sid
     const ready = page.waitForEvent("download");
     await button("下载" + mode).click();
     const file = await ready;
-    return readFile(await file.path(), "utf8");
+    const text = await readFile(await file.path(), "utf8");
+    await file.saveAs(testInfo.outputPath(mode + ".md"));
+    await page.locator(".verified-writing .exports").screenshot({
+      path: testInfo.outputPath(mode + ".png"),
+    });
+    return text;
   }
   const verified = await exported("核验稿");
   expect(verified).toContain("2.80");
@@ -132,4 +137,9 @@ test("D06 real uploads, split questions, two supported observations and both sid
   const working = await exported("工作稿");
   expect(working).toContain("待核");
   expect(working).toContain("9.99");
+  expect(verified).toContain("测试组乙");
+  expect(verified).toContain("测试组乙. 跨模态注意力比较与音频实验.");
+  expect(verified).toContain("2022");
+  expect(verified).toContain("D2.txt");
+  expect(verified).not.toContain("D1.txt");
 });
