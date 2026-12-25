@@ -1,5 +1,6 @@
 package com.cupk.research.documents;
 
+import com.cupk.research.core.ResearchChronology;
 import com.cupk.research.core.ResearchModel;
 import com.cupk.research.core.ResearchStore;
 import com.cupk.research.core.ResearchTasks;
@@ -476,42 +477,66 @@ public class ResearchDocuments {
                 "expectedRevision",paper.get("revision"),"expectedCandidateRevision",candidate.get("revision")));
     }
 
+    private static String excerpt(String body) {
+        String flat=body.replaceAll("(?U)\\s+"," ").strip();
+        return flat.substring(0,flat.offsetByCodePoints(0,Math.min(180,flat.codePointCount(0,flat.length()))));
+    }
+
     private List<Map<String,Object>> duplicates(String project,Map<String,Object> paper) {
-        var result=new ArrayList<Map<String,Object>>();String content=text(list(paper.get("blocks")));
-        if(content.length()<200)return result;
-        for(var other:store.list(project,"paper")) {
-            if(Objects.equals(paper.get("id"),other.get("id")) || list(other.get("blocks")).isEmpty())continue;
+        var result=new ArrayList<Map<String,Object>>();
+        String content=text(list(paper.get("blocks")));
+        var ids=ResearchChronology.identifiers(paper);
+        boolean embedded=semanticIdentityValid(paper);
+        for(var summary:store.listPaperSummaries(project)) {
+            if(Objects.equals(paper.get("id"),summary.get("id")) || Boolean.TRUE.equals(summary.get("archived")))continue;
+            var other=store.get(project,"paper",summary.get("id").toString());
+            if(list(other.get("blocks")).isEmpty())continue;
             restoreNativeVersion(project,other);
-            double similarity=ScholarlyStructureParser.overlap(content,text(list(other.get("blocks"))));
-            double vector=semanticIdentityValid(paper) && semanticIdentityValid(other)
-                    ?cosine(vector(paper.get("semanticVector")),other.get("semanticVector")):0;
-            if(similarity<.65 && vector<.93)continue;
-            var candidate=new LinkedHashMap<String,Object>();candidate.put("paperId",other.get("id"));candidate.put("title",other.get("title"));candidate.put("contentOverlap",similarity);
-            candidate.put("semanticSimilarity",vector);candidate.put("identityStatus",similarity>=.85?"HIGH_CONTENT_OVERLAP":"REVIEW_REQUIRED");
+            var previous=ResearchChronology.identifiers(other);
+            boolean common=ids.entrySet().stream().anyMatch(e->e.getValue().equals(previous.get(e.getKey())));
+            boolean conflict=ids.entrySet().stream().anyMatch(e->previous.containsKey(e.getKey())
+                    && !e.getValue().equals(previous.get(e.getKey())));
+            String body=text(list(other.get("blocks")));
+            boolean comparable=content.length()>=200 && body.length()>=200;
+            if(!common && !comparable)continue;
+            double similarity=ScholarlyStructureParser.overlap(content,body);
+            Double vector=null;
+            if(embedded && semanticIdentityValid(other)
+                    && Objects.equals(paper.get("semanticDimensions"),other.get("semanticDimensions")))
+                vector=cosine(vector(paper.get("semanticVector")),other.get("semanticVector"));
+            if(!common && similarity<.65 && (vector==null || vector<.93))continue;
+            var candidate=new LinkedHashMap<String,Object>();
+            candidate.put("paperId",other.get("id"));
+            candidate.put("title",other.get("title"));
+            candidate.put("contentOverlap",similarity);
+            if(vector!=null)candidate.put("semanticSimilarity",vector);
+            candidate.put("identifiers",ids);
+            candidate.put("otherIdentifiers",previous);
+            candidate.put("excerpt",excerpt(content));
+            candidate.put("otherExcerpt",excerpt(body));
+            candidate.put("identityStatus",conflict?"IDENTIFIER_CONFLICT":common?"SAME_IDENTIFIER":
+                    similarity>=.85?"HIGH_CONTENT_OVERLAP":"REVIEW_REQUIRED");
             String version=Objects.toString(paper.get("sourceVersion"),""),existing=Objects.toString(other.get("sourceVersion"),"");
-            String recommendation="内容高度重合，请核对论文身份后选择保留策略";
-            if(sameArxiv(version,existing) && versionNumber(existing)>versionNumber(version))recommendation="库中已有较新的arXiv版本，建议保留已有版本";
-            candidate.put("recommendation",recommendation);candidate.put("differences",differences(content,text(list(other.get("blocks")))));result.add(candidate);
+            String recommendation=common?"研究标识一致，请核对版本与原文":"正文或语义相似，请核对论文身份后选择保留策略";
+            if(conflict)recommendation="研究标识冲突，请对照 DOI 与 arXiv 主编号，人工确认归属";
+            else if(sameArxiv(version,existing) && versionNumber(existing)>versionNumber(version))
+                recommendation="库中已有较新的arXiv版本，建议保留已有版本";
+            candidate.put("recommendation",recommendation);
+            candidate.put("differences",differences(content,body));
+            result.add(candidate);
         }
+        result.sort(Comparator.comparingInt(c->switch(Objects.toString(c.get("identityStatus"))){
+            case "SAME_IDENTIFIER" -> 0;
+            case "IDENTIFIER_CONFLICT" -> 1;
+            default -> 2;
+        }));
         return result;
     }
 
     private Map<String,Object> repairCachedVersion(String project,Map<String,Object> paper) {
         boolean changed=restoreNativeVersion(project,paper);
-        var candidates=new ArrayList<Map<String,Object>>();
-        for(var original:list(paper.get("duplicateCandidates"))) {
-            var candidate=new LinkedHashMap<>(original);
-            try {
-                var other=store.get(project,"paper",candidate.get("paperId").toString());restoreNativeVersion(project,other);
-                String current=Objects.toString(paper.get("sourceVersion"),""),existing=Objects.toString(other.get("sourceVersion"),"");
-                if(sameArxiv(current,existing) && versionNumber(existing)>versionNumber(current)) {
-                    String advice="库中已有较新的arXiv版本，建议保留已有版本";
-                    if(!advice.equals(candidate.get("recommendation"))) {candidate.put("recommendation",advice);changed=true;}
-                }
-            } catch(org.springframework.web.server.ResponseStatusException missing) { }
-            candidates.add(candidate);
-        }
-        if(!changed)return paper;
+        var candidates=duplicates(project,paper);
+        if(!changed && candidates.equals(paper.get("duplicateCandidates")))return paper;
         paper.put("duplicateCandidates",candidates);
         return store.put(project,"paper",paper.get("id").toString(),paper);
     }

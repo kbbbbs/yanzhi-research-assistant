@@ -42,7 +42,11 @@ public final class ResearchChronology {
     }
 
     private static String clean(String line) {
-        return line.replaceAll("(?U)\\s+"," ").strip();
+        // Match printed Latin ligatures for chronology only. Do not conflate 10² with 102
+        // or change stored source text, offsets, or the exact selection check.
+        return line.replace("ﬀ","ff").replace("ﬁ","fi").replace("ﬂ","fl")
+                .replace("ﬃ","ffi").replace("ﬄ","ffl").replace("ﬅ","st").replace("ﬆ","st")
+                .replaceAll("(?U)\\s+"," ").strip();
     }
 
     public static boolean containsOrigin(Map<String,Object> paper, String quote) {
@@ -202,6 +206,14 @@ public final class ResearchChronology {
             if (m.matches()) return m.group(1);
         }
         return "";
+    }
+
+    public static Map<String,String> identifiers(Map<String,Object> paper) {
+        var ids=new LinkedHashMap<String,String>();
+        String doi=doi(paper),arxiv=arxiv(paper);
+        if(!doi.isEmpty()) ids.put("doi",doi);
+        if(!arxiv.isEmpty()) ids.put("arxivId",arxiv);
+        return ids;
     }
 
     private static boolean independent(Map<String,Object> a,Map<String,Object> b) {
