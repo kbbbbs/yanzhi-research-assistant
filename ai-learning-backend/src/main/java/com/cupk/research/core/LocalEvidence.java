@@ -1,0 +1,409 @@
+package com.cupk.research.core;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Extract auditable observations from a single pinned document. An observation
+ * is not a verdict. Version identity, chronology and quantifiers are evaluated
+ * outside this class. No generated text is searched.
+ */
+public final class LocalEvidence {
+    private LocalEvidence() {}
+
+    private static final String DECIMAL = "(?<![\\w.])[-+−]?\\d+(?:\\.\\d+)?(?![\\d.]*\\d)";
+    private static final Pattern NUMBER = Pattern.compile(DECIMAL);
+    private static final Pattern LINES = Pattern.compile("[^\\r\\n]+");
+    private static final Pattern EXCLUDE = rx(
+            "尚无(?:实验|数据)|未来|计划|拟验证|拟开展|有待|将检验|预计|预期|是否|假设|可能改善|未(?:能)?(?:开展|完成|进行|提供|验证|测试|报告|采用)"
+            + "|不(?:提供|报告|包含)|没有(?:实验|进行|报告|采用)|先前研究|已有研究|他人(?:实验|报告)|文献\\s*\\[\\d+\\]|据报道"
+            + "|\\b(?:future work|propos(?:e|ed) to|plan(?:ned)? to|aim to|intend to|will (?:study|test|evaluate)|"
+            + "expected|previous (?:studies|work)|prior work|reported by|et al\\.|not (?:tested|evaluated|measured|reported)|"
+            + "no experiments?|did not|do not|never tested|hypothesize|remains open)\\b");
+    private static final Pattern METRICS = rx(
+            "NLL|accuracy|precision|recall|perplexity|PSNR|SSIM|MAE|RMSE|MSE|AUC|F1(?:.score)?|IoU|BLEU|"
+            + "loss|error|latency|throughput|runtime|time|memory|负对数似然|准确率|正确率|精确率|召回率|"
+            + "误差|交并比|相关系数|损失|精度|耗时|延迟|显存|吞吐量|时延|得分|错误率");
+    private static final Pattern REPORTED = rx("测试|实验|观测|评测|结果|测量|实测|"
+            + "\\b(?:experiment\\w*|evaluat\\w+|tested|test set|benchmark\\w*|measured|achieved|obtained|results?)\\b");
+    private static final Pattern IMAGE = rx("图像|图象|图像建模|图片|image|CIFAR(?:-?10|100)?|vision");
+    private static final Pattern AUDIO = rx("声音|语音|音频|声学|audio|speech|sound");
+    private static final Pattern VIDEO = rx("视频|video");
+    private static final Pattern SET = rx("\\b(?:[A-Za-z][A-Za-z0-9-]*(?:Set|Image|Audio|Video)(?:-[\\w-]+)?|CIFAR-?\\d+|ImageNet)\\b");
+    private static final Pattern SPLIT = rx("\\bsplit[-_][\\w-]+\\b");
+    private static final Pattern LAYERS = rx("(?:[一二三四五六七八九十百两\\d]+\\s*层|\\d+[- ]layers?\\b)");
+    private static final String UNIT = "(?:bits?/(?:dim|d(?:imension)?|sample|pixel)|bpd|%|％|[mμnu]?s\\b|"
+            + "[KMGT]i?B\\b|(?:samples|tokens|images)/s\\b|毫秒|秒|分钟)";
+    private static final Pattern AMBIGUOUS_VALUE = rx(
+            "或\\s*[-+\\d]|\\bor\\s+[-+\\d]|\\bbits?/dim\\s+per\\s+\\w+|"
+            + "\\d\\s*[-~至到]\\s*\\d+(?:\\.\\d+)?\\s*"+UNIT);
+    private static final Pattern BAD_COMPARISON = rx("预算不同|评测协议不同|划分不同|不同(?:的)?(?:训练预算|评测协议|数据划分)|"
+            + "different (?:training budgets?|protocols?|splits?)");
+    private static final Set<String> SKIP = Set.of("heading","header","footer","biography","reference","bibliography",
+            "title","caption","table_caption","translated","translation","summary");
+    private static final Pattern MEASURE = rx("("+DECIMAL+")\\s*("+UNIT+")?");
+    private static final Pattern PREDICATE = rx("^(?:\\s|[:=：，,]|"
+            + "的|为|达到|取得|得到|测试集|验证集|报告|分别|得分|峰值|测得|结果|值|"
+            + "is\\b|of\\b|was\\b|has\\b|achieve[sd]?\\b|scored?\\b|obtained\\b|"
+            + "test\\b|validation\\b|with\\b|an?\\b|using\\b|on\\b)*$");
+    private static Pattern rx(String expression) { return Pattern.compile(expression, Pattern.CASE_INSENSITIVE); }
+
+    private record Span(String blockId, Integer page, String text, int start, int end) {
+        String quote() { return text.substring(start,end); }
+        Map<String,Object> located(Map<String,Object> paper,String role) {
+            var anchor=new LinkedHashMap<String,Object>();
+            anchor.put("versionId",paper.get("id"));
+            anchor.put("parseRev",paper.get("parseRevision"));
+            anchor.put("blockId",blockId);
+            anchor.put("start",text.codePointCount(0,start));
+            anchor.put("end",text.codePointCount(0,end));
+            if(page!=null && page>0) anchor.put("page",page);
+            var row=new LinkedHashMap<String,Object>();
+            row.put("anchor",anchor);
+            row.put("role",role);
+            row.put("quote",quote());
+            return row;
+        }
+    }
+
+    private record NumberAt(BigDecimal value, String unit, int position) {
+        String display() { return value.toPlainString() + (unit.isEmpty() ? "" : " "+unit); }
+    }
+
+    private static String get(Map<?,?> row,String key) { return Objects.toString(row.get(key),"").strip(); }
+    private static Pattern term(String value) {
+        String quoted=Pattern.quote(value.strip()).replace(" ","\\E\\s+\\Q");
+        return rx((value.matches("^[A-Za-z0-9].*")?"(?<![A-Za-z0-9_-])":"")+quoted+
+                (value.matches(".*[A-Za-z0-9]$")?"(?![A-Za-z0-9_-])":""));
+    }
+
+    private static boolean contains(String text,String expected) {
+        return !expected.isBlank() && term(expected).matcher(text).find();
+    }
+
+    private static boolean objectMatches(String text,String object) {
+        return switch (object.toLowerCase(Locale.ROOT)) {
+            case "图像","图像建模","图像任务","图片","image","image modeling","image modelling" -> IMAGE.matcher(text).find();
+            case "语音","音频","音频建模","音频任务","声音","audio","audio modeling" -> AUDIO.matcher(text).find();
+            case "视频","视频建模","视频任务","video","video modeling" -> VIDEO.matcher(text).find();
+            default -> contains(text,object);
+        };
+    }
+
+    private static boolean methodMatches(String text,String method) {
+        return contains(text,method) || (Set.of("局部注意力","local attention").contains(method.toLowerCase(Locale.ROOT))
+                && rx("局部(?:自)?注意力|\\blocal (?:self[- ])?attention\\b").matcher(text).find());
+    }
+
+    private static String first(Pattern pattern,String text) {
+        Matcher match=pattern.matcher(text);
+        return match.find() ? match.group() : "";
+    }
+
+    private static boolean mixedModalities(String text) {
+        int count=0;
+        for(Pattern modality:List.of(IMAGE,AUDIO,VIDEO))if(modality.matcher(text).find())count++;
+        return count>1;
+    }
+
+    private static boolean conflicting(Pattern pattern,String text,String expected) {
+        Matcher match=pattern.matcher(text);
+        String first=expected;
+        while(match.find()){
+            if(first.isEmpty())first=match.group();
+            else if(!first.equalsIgnoreCase(match.group()))return true;
+        }
+        return false;
+    }
+
+    private static boolean usableContext(String previous,String current) {
+        // Suppress modality bleed. A method description may supply the setting
+        // of the following result, never a missing result or baseline value.
+        if(previous.length()>1600 || EXCLUDE.matcher(previous).find() || hasMetricAndNumber(previous)) return false;
+        for(Pattern modality:List.of(IMAGE,AUDIO,VIDEO))
+            if(modality.matcher(current).find() && !modality.matcher(previous).find()) return false;
+        return true;
+    }
+
+    private static boolean hasMetricAndNumber(String text) {
+        return METRICS.matcher(text).find() && NUMBER.matcher(text).find();
+    }
+
+    private static List<Span> lines(Map<String,Object> paper,boolean includeReferences) {
+        var spans=new ArrayList<Span>();
+        if(!(paper.get("blocks") instanceof List<?> blocks)) return spans;
+        for(Object entry:blocks) {
+            if(!(entry instanceof Map<?,?> b) || get(b,"id").isEmpty() || !(b.get("text") instanceof String raw)) continue;
+            String kind=get(b,"type").toLowerCase(Locale.ROOT);
+            if(SKIP.contains(kind) && !(includeReferences && kind.equals("reference"))) {
+                spans.add(null);
+                continue;
+            }
+            Integer page=b.get("page") instanceof Number p ? p.intValue() : null;
+            Matcher lines=LINES.matcher(raw);
+            while(lines.find()){
+                int start=lines.start(), end=lines.end();
+                while(start<end && Character.isWhitespace(raw.charAt(start))) start++;
+                while(end>start && Character.isWhitespace(raw.charAt(end-1))) end--;
+                if(start<end)spans.add(new Span(get(b,"id"),page,raw,start,end));
+            }
+        }
+        return spans;
+    }
+
+    public static List<Map<String,Object>> find(Map<String,Object> claim, Map<String,Object> paper) {
+        if(!(claim.get("conditions") instanceof Map<?,?> c) || get(paper,"id").isBlank()
+                || !(paper.get("parseRevision") instanceof Number))return List.of();
+        String type=get(claim,"claimType");
+        if(type.equals("RELATION")) return relation(c,paper);
+        if(c.get("versionIds") instanceof List<?> ids && !ids.isEmpty() && !ids.contains(paper.get("id")))return List.of();
+        List<Map<String,Object>> result=new ArrayList<>();
+        Span previous=null;
+        for(Span current:lines(paper,false)) {
+            if(current!=null) {
+                String row=current.quote();
+                boolean excluded=EXCLUDE.matcher(row).find() || row.startsWith("[") && row.matches("^\\[\\d+].*");
+                boolean usePrevious=!excluded && previous!=null && usableContext(previous.quote(),row);
+                Map<String,Object> found=inspect(type,c,paper,current,null,excluded);
+                if(usePrevious && (found==null || "CONTEXT".equals(found.get("signal")))) {
+                    var combined=inspect(type,c,paper,current,previous,false);
+                    if(combined!=null)found=combined;
+                }
+                if(found!=null)result.add(found);
+            }
+            previous=current;
+        }
+        return result;
+    }
+
+    private static Map<String,Object> inspect(String type,Map<?,?> c,Map<String,Object> paper,Span line,
+                                               Span context,boolean excluded) {
+        String row=line.quote(), text=context==null ? row : context.quote()+" "+row;
+        String object=get(c,"object"), method=get(c,"method"), baseline=get(c,"baseline");
+        if(!objectMatches(text,object) || (!method.isBlank() && !methodMatches(text,method)))return null;
+        if(context!=null && !hasMetricAndNumber(row))return null;
+        var result=line.located(paper,"EXPERIMENT");
+        if(context!=null)result.put("evidenceParts",List.of(context.located(paper,"METHOD")));
+        if(mixedModalities(text))
+            return mark(result,"CONTEXT","AMBIGUOUS_MODALITY","LIMITATION");
+        if(excluded)return mark(result,"CONTEXT","EXCLUDED_INTENT","LIMITATION");
+
+        var actual=new LinkedHashMap<String,Object>();
+        actual.put("object",object);
+        if(!method.isEmpty())actual.put("method",method);
+        result.put("conditions",actual);
+        boolean differs=false;
+        for(String field:List.of("dataset","split","configuration","environment","workload")) {
+            String expected=get(c,field);
+            String seen=switch(field){
+                case "dataset" -> first(SET,text);
+                case "split" -> first(SPLIT,text);
+                case "configuration" -> first(LAYERS,text);
+                default -> "";
+            };
+            if(!expected.isEmpty()){
+                if(field.equals("configuration") && LAYERS.matcher(expected).matches() && conflicting(LAYERS,text,expected))
+                    differs=true;
+                else if(field.equals("split") && conflicting(SPLIT,text,expected))
+                    differs=true;
+                else if(contains(text,expected))seen=expected;
+                else if(seen.isEmpty() || field.equals("configuration") && !LAYERS.matcher(expected).matches())
+                    return mark(result,"CONTEXT","CONDITION_NOT_FOUND","LIMITATION");
+                else differs=true;
+            }
+            if(!seen.isEmpty())actual.put(field,seen);
+        }
+        String metric=get(c,"metric"),unit=get(c,"unit");
+        if(!metric.isEmpty() && !contains(text,metric))return mark(result,"CONTEXT","METRIC_NOT_FOUND","LIMITATION");
+        if(!metric.isEmpty())actual.put("metric",metric);
+        if(type.equals("EXISTS")) {
+            if(differs)return mark(result,"CONTEXT","CONDITION_MISMATCH","LIMITATION");
+            String work=get(c,"workType");
+            if(!Set.of("实验","实验报告","experiment","experiments","empirical","实证","实证实验").contains(work.toLowerCase(Locale.ROOT)))
+                return mark(result,"CONTEXT","WORK_TYPE_NOT_VERIFIED","LIMITATION");
+            if(!REPORTED.matcher(text).find() || !hasResult(row))return mark(result,"CONTEXT","NO_DIRECT","LIMITATION");
+            actual.put("workType",work);
+            result.put("observation",object+"的"+method+"实验已有报告。");
+            return mark(result,"FOR","DIRECT_SUPPORT","EXPERIMENT");
+        }
+        if(type.equals("VALUE")) {
+            if(AMBIGUOUS_VALUE.matcher(row).find() || conflicting(METRICS,row,""))
+                return mark(result,"CONTEXT","AMBIGUOUS_MEASUREMENT","LIMITATION");
+            if(differs)return mark(result,"CONTEXT","CONDITION_MISMATCH","LIMITATION");
+            return value(c,row,metric,unit,actual,result);
+        }
+        if(type.equals("EFFICIENCY")) {
+            String resource=get(c,"efficiencyType");
+            String pattern=switch(resource) {
+                case "MEMORY" -> "显存|内存|memory|VRAM";
+                case "TIME" -> "耗时|时延|延迟|时间|latency|runtime|time";
+                case "THROUGHPUT" -> "吞吐|throughput|samples/s|tokens/s";
+                default -> "";
+            };
+            if(pattern.isEmpty() || !rx(pattern).matcher(row).find())
+                return mark(result,"CONTEXT","NO_RESOURCE_MEASUREMENT","LIMITATION");
+            actual.put("efficiencyType",resource);
+            metric=first(rx(pattern),row);
+            actual.put("metric",metric);
+        } else if(!type.equals("EFFECT"))return null;
+        if(method.isEmpty() || baseline.isEmpty() || method.equalsIgnoreCase(baseline) || !contains(row,baseline))
+            return mark(result,"CONTEXT","NO_BASELINE","LIMITATION");
+        if(AMBIGUOUS_VALUE.matcher(row).find() || conflicting(METRICS,row,""))
+            return mark(result,"CONTEXT","AMBIGUOUS_MEASUREMENT","LIMITATION");
+        if(conflicting(LAYERS,text,"") || conflicting(SPLIT,text,""))differs=true;
+        actual.put("baseline",baseline);
+        NumberAt subject=assigned(row,method,metric), reference=assigned(row,baseline,metric);
+        if(subject==null || reference==null || subject.position==reference.position)
+            return mark(result,"CONTEXT",reference==null?"NO_BASELINE":"NO_DIRECT","LIMITATION");
+        if(!compatible(subject,unit) || !compatible(reference,unit) || !subject.unit.equals(reference.unit))
+            return mark(result,"INCOMPARABLE","UNIT_MISMATCH","LIMITATION");
+        if(!subject.unit.isEmpty())actual.put("unit",subject.unit);
+        if(differs || BAD_COMPARISON.matcher(text).find())return mark(result,"INCOMPARABLE","CONDITION_MISMATCH","RESULT");
+        String direction=get(c,"direction");
+        if(!Set.of("LOWER","HIGHER","EQUAL").contains(direction))
+            return mark(result,"CONTEXT","MISSING_DIRECTION","LIMITATION");
+        BigDecimal delta=subject.value.subtract(reference.value);
+        result.put("delta",delta.toPlainString());
+        String observed=delta.signum()<0?"LOWER":delta.signum()>0?"HIGHER":"EQUAL";
+        actual.put("direction",observed);
+        result.put("observation",setting(actual)+"的 "+metric+" 观测值为 "+method+" "+subject.display()+
+                "，"+baseline+" "+reference.display()+"。");
+        return direction.equals(observed) ? mark(result,"FOR","DIRECT_SUPPORT","RESULT")
+                : mark(result,"AGAINST","DIRECT_COUNTER","COUNTER");
+    }
+
+    private static String setting(Map<String,Object> actual) {
+        var parts=new ArrayList<String>();
+        for(String key:List.of("object","dataset","split","configuration","environment","workload"))
+            if(actual.containsKey(key))parts.add(get(actual,key));
+        return String.join(" / ",parts);
+    }
+
+    private static boolean hasResult(String text) {
+        Matcher metric=METRICS.matcher(text);
+        while(metric.find()) {
+            int from=metric.end();
+            var values=MEASURE.matcher(text).region(from,Math.min(from+70,text.length()));
+            if(!values.find())continue;
+            String gap=text.substring(from,values.start());
+            if(gap.matches(".*[。；！？;].*") || gap.matches(".*(?:含|样本|images|samples).*"))continue;
+            if(PREDICATE.matcher(gap).matches() || hasValueVerb(gap))return true;
+        }
+        return false;
+    }
+
+    private static boolean hasValueVerb(String gap) {
+        return gap.matches("(?i).*(?:为|[:=：]|达到|取得|得分|测得|\\bis|\\bwas|\\bof)\\s*");
+    }
+
+    /** Bind a number to its local subject, never to a different method in the same paragraph. */
+    private static NumberAt assigned(String text,String subject,String metric) {
+        if(subject.isEmpty())return null;
+        Matcher names=term(subject).matcher(text);
+        NumberAt result=null;
+        while(names.find()) {
+            int start=names.end();
+            Matcher number=MEASURE.matcher(text).region(start,Math.min(start+90,text.length()));
+            if(!number.find())continue;
+            String relation=text.substring(start,number.start());
+            if(!metric.isEmpty())relation=term(metric).matcher(relation).replaceAll("");
+            if(!PREDICATE.matcher(relation).matches())continue;
+            if(result!=null)return null;
+            result=measurement(number);
+        }
+        return result;
+    }
+
+    private static NumberAt measurement(Matcher m) {
+        return new NumberAt(new BigDecimal(m.group(1).replace('−','-')),Objects.toString(m.group(2),""),m.start());
+    }
+
+    private static boolean compatible(NumberAt number,String expected) {
+        if(expected.isEmpty())return true;
+        if(Set.of("无量纲","unitless","1").contains(expected))return number.unit.isEmpty();
+        return number.unit.replace('％','%').equals(expected.replace('％','%'));
+    }
+
+    private static Map<String,Object> value(Map<?,?> c,String row,String metric,String unit,
+                                            Map<String,Object> actual,Map<String,Object> result) {
+        String configuration=get(c,"configuration");
+        int configAt=configuration.isEmpty() ? -1 : row.indexOf(configuration);
+        var observed=assigned(row,metric,"");
+        if(configAt<0 || observed==null || configAt>observed.position)
+            return mark(result,"CONTEXT","ROW_NOT_ALIGNED","LIMITATION");
+        String prefix=row.substring(configAt+configuration.length(),observed.position);
+        if(prefix.matches(".*[。;；].*") || NUMBER.matcher(prefix).find())
+            return mark(result,"CONTEXT","ROW_NOT_ALIGNED","LIMITATION");
+        if(!compatible(observed,unit))return mark(result,"CONTEXT","UNIT_MISMATCH","LIMITATION");
+        String target=get(c,"target");
+        if(!(c.get("precision") instanceof Number p) || p.intValue()<0 || p.intValue()>32
+                || !target.matches("[-+−]?\\d+(?:\\.\\d+)?"))return mark(result,"CONTEXT","INVALID_TARGET","LIMITATION");
+        int precision=p.intValue();
+        if(observed.value.scale()<precision)return mark(result,"CONTEXT","PRECISION_UNKNOWN","LIMITATION");
+        BigDecimal expected=new BigDecimal(target.replace('−','-'));
+        boolean matches=observed.value.setScale(precision,RoundingMode.HALF_UP).compareTo(expected)==0;
+        actual.put("target",observed.value.toPlainString());
+        actual.put("precision",observed.value.scale());
+        if(!unit.isEmpty())actual.put("unit",unit);
+        result.put("observation",setting(actual)+" 的 "+metric+" 报告值为 "+observed.display()+"。");
+        return matches ? mark(result,"FOR","DIRECT_SUPPORT","RESULT")
+                : mark(result,"AGAINST","DIRECT_COUNTER","COUNTER");
+    }
+
+    private static Map<String,Object> mark(Map<String,Object> row,String signal,String reason,String role) {
+        row.put("signal",signal);row.put("reason",reason);row.put("role",role);
+        return row;
+    }
+
+    private static List<Map<String,Object>> relation(Map<?,?> c,Map<String,Object> paper) {
+        if(!(c.get("versionIds") instanceof List<?> ids) || ids.size()!=2 || !ids.getFirst().equals(paper.get("id")))
+            return List.of();
+        String title=get(paper,"relationTargetTitle"), doi=get(paper,"relationTargetDoi");
+        String goal=get(c,"relationType");
+        var rows=new ArrayList<Map<String,Object>>();
+        var markers=new LinkedHashMap<String,Map<String,Object>>();
+        var spans=lines(paper,true);
+        for(Span line:spans) {
+            if(line==null || !matchesReference(line.quote(),title,doi))continue;
+            String raw=line.quote();
+            Matcher index=Pattern.compile("^\\s*\\[(\\d+)\\]").matcher(raw);
+            var ref=line.located(paper,"REFERENCE");
+            if(index.find())markers.put(index.group(),ref);
+            else if(!referenceBlock(paper,line.blockId))continue;
+            ref.put("conditions",c);
+            if(goal.equals("CITES"))rows.add(mark(ref,"FOR","DIRECT_SUPPORT","REFERENCE"));
+            else rows.add(mark(ref,"CONTEXT","REFERENCE_ONLY","REFERENCE"));
+        }
+        if(goal.equals("CITES"))return rows;
+        for(Span line:spans) {
+            if(line==null || referenceBlock(paper,line.blockId))continue;
+            for(var marker:markers.entrySet()){
+                String raw=line.quote();
+                if(!raw.contains(marker.getKey()) || raw.startsWith(marker.getKey()) || !contains(raw,get(c,"object"))
+                        || EXCLUDE.matcher(raw.replace("文献","")).find())continue;
+                String verb=goal.equals("ADOPTS") ? "本文采用|我们采用|本研究采用|we (?:adopt|use)" :
+                        goal.equals("RESPONDS") ? "直接回应|回应了|we (?:directly )?(?:address|respond to)" : "";
+                if(verb.isEmpty() || !rx("(?:"+verb+")[^。；;.!?]{0,60}"+Pattern.quote(marker.getKey())).matcher(raw).find())continue;
+                var support=line.located(paper,"METHOD");
+                support.put("conditions",c);
+                support.put("evidenceParts",List.of(marker.getValue()));
+                rows.add(mark(support,"FOR","DIRECT_SUPPORT","METHOD"));
+            }
+        }
+        return rows;
+    }
+
+    private static boolean referenceBlock(Map<String,Object> paper,String blockId){
+        if(paper.get("blocks") instanceof List<?> blocks)for(Object item:blocks)
+            if(item instanceof Map<?,?> b && blockId.equals(b.get("id")))return "reference".equals(b.get("type"));
+        return false;
+    }
+
+    private static boolean matchesReference(String raw,String title,String doi) {
+        if(!doi.isEmpty() && rx("10\\.\\d{4,9}/").matcher(raw).find())return contains(raw,doi);
+        return !title.isEmpty() && contains(raw,title);
+    }
+}

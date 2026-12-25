@@ -100,6 +100,8 @@ public class ResearchTasks {
         if (active.contains(id)) throw new IllegalArgumentException("上次执行正在停止，请稍后重试");
         var task = store.get(project, "task", id);
         if (!Set.of("FAILED", "PARTIAL", "CANCELLED").contains(task.get("status"))) throw new IllegalArgumentException("只能重试失败、部分完成或取消的任务");
+        if (VerificationScopes.TASK.equals(task.get("type")) && ((Number)task.get("attempts")).intValue()==0)
+            task.put("attempts",1); // A queued cancellation still consumed the first confirmed attempt.
         task.remove("error"); task.put("status", "QUEUED"); task.put("step", "等待续跑");
         return store.put(project, "task", id, task);
     }
@@ -130,6 +132,17 @@ public class ResearchTasks {
         public int ownerId() { return owner; }
         public String taskId() { return task; }
         public boolean cancelled() { return Thread.currentThread().isInterrupted() || "CANCELLED".equals(store.get(project, "task", task).get("status")); }
+        public void step(String stepId, String detail, String status, int progress) {
+            synchronized(ResearchTasks.this) {
+                checkpoint(detail,progress);
+                var current=store.get(project,"task",task);
+                var events=new ArrayList<Object>();
+                if(current.get("timeline") instanceof List<?> previous) events.addAll(previous);
+                events.add(Map.of("stepId",stepId,"detail",detail,"status",status,
+                        "attempt",current.get("attempts"),"seq",events.size()+1,"time",java.time.Instant.now().toString()));
+                update(project,task,Map.of("timeline",events));
+            }
+        }
         public void checkpoint(String step, int progress) {
             if (cancelled()) throw new CancellationException();
             auth.requireActive(owner); store.requireProject(project, owner);

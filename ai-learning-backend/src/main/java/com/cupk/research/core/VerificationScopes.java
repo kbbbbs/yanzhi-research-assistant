@@ -14,8 +14,8 @@ import static com.cupk.research.core.VerificationProblem.*;
 import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 /**
- * First V1.1 milestone. Freeze scope S0 and prepare its batches. No scholarly
- * verdict, adoption or provider call is produced by this preparation task.
+ * Freeze S0, then run the approved local verification steps. Existing receipts
+ * for preparation-only tasks remain readable, without implicit re-execution.
  */
 @Service
 public class VerificationScopes {
@@ -34,11 +34,13 @@ public class VerificationScopes {
     private final ResearchStore store;
     private final ResearchTasks tasks;
     private final FrozenSources sources;
+    private final VerificationEngine engine;
 
     public VerificationScopes(ResearchStore store, ResearchTasks tasks, FrozenSources sources) {
         this.store=store;
         this.tasks=tasks;
         this.sources=sources;
+        this.engine=new VerificationEngine(store,sources);
     }
 
     @PostConstruct void register() {
@@ -188,9 +190,9 @@ public class VerificationScopes {
         view.put("claims",refs);
         view.put("grants",LOCAL_ONLY);
         view.put("maxExternalCalls",0);
-        view.put("steps",List.of(Map.of("stepId","s1","tool","prepare","dependsOn",List.of(),
-                "inputs",List.of("versions","claims"),"when","ALWAYS","onFailure","STOP")));
-        view.put("warnings",List.of("当前仅核对原句和文献范围，不产生科研结论。"));
+        view.put("steps",VerificationEngine.steps());
+        view.put("warnings",List.of("只查所选版本。当前采用本地关键词和原文规则，未启用向量查询、外部补查或自动写稿。"));
+        snapshot.put("rules",VerificationEngine.RULES);
         snapshot.putAll(view);
         snapshot.put("fingerprints",manifest.fingerprints());
         snapshot.put("claimSnapshots",claims);
@@ -226,11 +228,7 @@ public class VerificationScopes {
             throw new ResearchInputRequired("计划快照无法对应此任务，请重新预览");
         try {
             revalidate(project,plan);
-            var batches=FrozenSources.batches(rows(plan,"versions"));
-            ctx.checkpoint("复核范围快照",90);
-            revalidate(project,plan);
-            return Map.of("stage","SCOPE_READY","scopeId",plan.get("scopeId"),"batches",batches,
-                    "externalCalls",0,"decisions",List.of());
+            return engine.run(ctx,plan,()->revalidate(project,plan));
         } catch (VerificationProblem | ResponseStatusException stale) {
             throw new ResearchInputRequired("原句或文献版本已变化，请新建关联执行并确认范围");
         }
@@ -240,6 +238,19 @@ public class VerificationScopes {
         var task=store.get(project,"task",runId);
         if (!TASK.equals(task.get("type"))) throw new ResponseStatusException(NOT_FOUND);
         return task;
+    }
+
+    public Map<String,Object> evidence(String project,String id) {
+        var record=store.get(project,VerificationEngine.EVIDENCE,id);
+        var payload=map(record,"payload");
+        var task=task(project,required(record,"runId"));
+        String scope=required(payload,"scopeId");
+        if(!scope.equals(map(task,"input").get("scopeId")) || !id.equals(payload.get("evidenceId")))
+            throw new ResponseStatusException(NOT_FOUND);
+        var initial=store.find(project,"verification_review",VerificationEngine.key(scope,"INITIAL",VerificationEngine.RULES));
+        if(initial==null || rows(initial,"decisions").stream().noneMatch(d->ResearchOperations.stringList(d.get("evidenceIds")).contains(id)))
+            throw new ResponseStatusException(NOT_FOUND);
+        return payload;
     }
 
     public Map<String,Object> snapshot(String project,String runId) {
@@ -260,6 +271,14 @@ public class VerificationScopes {
                 "claimId",c.get("id"),"claimRev",c.get("revision"),"text",c.get("text"),
                 "origins",c.get("origins"))).toList());
         if ("WAITING_INPUT".equals(task.get("status"))) view.put("waitingFor",task.get("step"));
+        if(VerificationEngine.RULES.equals(plan.get("rules"))){
+            boolean valid=!"WAITING_INPUT".equals(task.get("status"));
+            if ("SUCCEEDED".equals(task.get("status"))) {
+                try { revalidate(project,plan); }
+                catch (VerificationProblem | ResponseStatusException stale) { valid=false; }
+            }
+            engine.populate(project,plan,task,view,valid);
+        }
         return view;
     }
 }

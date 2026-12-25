@@ -51,7 +51,8 @@ final class FrozenSources {
     private String fingerprint(Map<String,Object> p) {
         var relevant = new TreeMap<String,Object>();
         for (String k : List.of("documentVersion","sourceVersion","status","pageCount","pages","failedPages","blocks","tables",
-                "references","sourceVersionEvidence","year","published","metadata","doi","arxivId","textFingerprint","title")) {
+                "references","sourceVersionEvidence","year","published","metadata","doi","arxivId","textFingerprint","title",
+                "matchedVersionId","publicationDate","dateBasis","dateSource","publishedAt")) {
             if (p.containsKey(k)) relevant.put(k,p.get(k));
         }
         return digest(relevant);
@@ -114,6 +115,21 @@ final class FrozenSources {
         only(anchor,"versionId","parseRev","blockId","start","end","page");
         String id = required(anchor,"versionId");
         var paper = current(project,id,false);
+        var result=excerpt(paper,anchor);
+        result.put("fingerprint",fingerprint(paper));
+        return result;
+    }
+
+    Map<String,Object> pinned(String project, Map<String,Object> plan, Map<String,Object> expected) {
+        String id=required(expected,"versionId");
+        var paper=current(project,id,true);
+        if(!pin(paper).equals(expected) || !fingerprint(paper).equals(ResearchOperations.map(plan,"fingerprints").get(id)))
+            throw stale();
+        return paper;
+    }
+
+    Map<String,Object> excerpt(Map<String,Object> paper, Map<String,Object> anchor) {
+        if(!Objects.equals(required(anchor,"versionId"),paper.get("id")))throw stale();
         if (!Objects.equals(positive(anchor,"parseRev"),paper.get("parseRevision"))) throw stale();
         String blockId = required(anchor,"blockId");
         var blocks = rows(paper,"blocks").stream().filter(b -> blockId.equals(b.get("id"))).toList();
@@ -129,7 +145,6 @@ final class FrozenSources {
         var result = new LinkedHashMap<>(anchor);
         if (block.containsKey("page")) result.put("page",block.get("page"));
         result.put("quote",quote);
-        result.put("fingerprint",fingerprint(paper));
         return result;
     }
 

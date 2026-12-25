@@ -196,6 +196,12 @@ public class ResearchController {
         return scopeView(request,view);
     }
 
+    @GetMapping("/projects/{project}/evidence/{id}")
+    public Map<String,Object> evidence(HttpServletRequest request,@PathVariable String project,@PathVariable String id){
+        owner(request,project);
+        return verification.evidence(project,id);
+    }
+
     @GetMapping("/projects/{project}/runs/{id}")
     public Map<String,Object> snapshot(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
         owner(request,project);
@@ -208,7 +214,8 @@ public class ResearchController {
         var view=new LinkedHashMap<>(response);
         view.remove("preparation");
         if (view.containsKey("runId"))
-            view.keySet().removeAll(Set.of("claims","grants","origins","batches","stage"));
+            view.keySet().retainAll(Set.of("runId","scopeId","attempt","planId","planRev","parentRunId",
+                    "versions","status","lastSeq","stepId","decisions","externalCalls","warnings","waitingFor"));
         return view;
     }
 
@@ -258,7 +265,7 @@ public class ResearchController {
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String,Object>> responseFailure(HttpServletRequest request, ResponseStatusException failure) {
         int status=failure.getStatusCode().value();
-        if (request.getRequestURI().matches(".*/projects/[^/]+/(claims|plans|runs)(/[^/]+)?")) {
+        if (request.getRequestURI().matches(".*/projects/[^/]+/(claims|plans|runs|evidence)(/[^/]+)?")) {
             String code=switch(status) {
                 case 401 -> "AUTH_REQUIRED";
                 case 404 -> "NOT_FOUND";
