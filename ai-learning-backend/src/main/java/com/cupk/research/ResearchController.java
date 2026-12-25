@@ -217,6 +217,12 @@ public class ResearchController {
         return drafts.insert(owner(request,project),project,id,request.getHeader("Idempotency-Key"),input);
     }
 
+    @PostMapping("/projects/{project}/drafts/{id}/undo")
+    public Map<String,Object> undoDraft(HttpServletRequest request,@PathVariable String project,
+                                        @PathVariable String id,@RequestBody Map<String,Object> input) {
+        return drafts.undo(owner(request,project),project,id,request.getHeader("Idempotency-Key"),input);
+    }
+
     @PutMapping("/projects/{project}/drafts/{id}")
     public Map<String,Object> saveDraft(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
                                          @RequestBody Map<String,Object> input) {

@@ -135,6 +135,9 @@ public class VerificationDrafts {
             result.put("references",refs);
             result.put("revisions",IntStream.rangeClosed(1,latest).boxed().toList());
             result.put("lastInsertion",draft.get("lastInsertion"));
+            result.put("reviewIssues",rows(draft,"lines").stream()
+                    .filter(line->!"VERIFIED".equals(line.get("status")))
+                    .map(DraftProof::reviewIssue).toList());
         }
         return result;
     }
@@ -145,7 +148,9 @@ public class VerificationDrafts {
         int latest=positive(draft,"revision");
         if(rev==null) refresh(project,draft);
         else draft=map(store.get(project,HISTORY,historyId(id,rev)),"snapshot");
-        return view(draft,details,latest);
+        var result=view(draft,details,latest);
+        if(details && rev==null)result.put("undoPreview",undoPreview(project,draft));
+        return result;
     }
 
     private Map<String,Object> commit(String project,Map<String,Object> draft,List<String> added,List<String> invalidated){
@@ -195,25 +200,45 @@ public class VerificationDrafts {
             var rejected=new ArrayList<Map<String,Object>>();
             var added=new ArrayList<String>();
             for(var choice:selected){
-                checkSelection(choice);
+            var expected=new LinkedHashMap<>(choice);
+            String target=null;
+            int targetRevision=0;
+            if(choice.containsKey("replaceLineId") || choice.containsKey("replaceLineRev")){
+                target=id(choice,"replaceLineId");
+                targetRevision=positive(choice,"replaceLineRev");
+                expected.remove("replaceLineId");
+                expected.remove("replaceLineRev");
+            }
+            checkSelection(expected);
                 String sentence=required(choice,"sentenceId");
-                var item=active?proof.resolve(choice):null;
+            var item=active?proof.resolve(expected):null;
                 String reason=!sameScope?"OUT_OF_SCOPE":!sameRev?"ARTIFACT_CHANGED":!active?"SOURCE_INVALID":
                         item==null?"NOT_VERIFIED":!used.add(sentence)?"DUPLICATE":null;
+            int position=-1;
+            if(reason==null && target!=null){
+                position=lines.stream().map(l->l.get("lineId")).toList().indexOf(target);
+                if(position<0 || positive(lines.get(position),"lineRev")!=targetRevision)
+                    throw conflict(positive(draft,"revision"));
+                var existing=lines.get(position);
+                if(!Set.of("UNVERIFIED","INVALIDATED").contains(existing.get("status"))
+                        || !item.get("text").equals(existing.get("text")))reason="REPLACEMENT_MISMATCH";
+            }
                 if(reason!=null){
                     rejected.add(Map.of("id",sentence,"reasonCodes",List.of(reason)));
                     continue;
                 }
-                var lineId=newId();
+            var lineId=target==null?newId():target;
                 item.put("lineId",lineId);
-                item.put("lineRev",1);
-                lines.add(index++,item);
+            item.put("lineRev",targetRevision+1);
+            if(target==null)lines.add(index++,item);
+            else lines.set(position,item);
                 added.add(lineId);
             }
             if(!rejected.isEmpty())throw new VerificationProblem(422,"NOT_ADOPTABLE",
                     "所选句子已失效或重复，本次未写入",Map.of("invalidItems",rejected));
             draft.put("lines",lines);
             draft.put("lastInsertion",added);
+        draft.put("lastInsertionRev",positive(draft,"revision")+1);
             return commit(project,draft,added,List.of());
         });
     }
@@ -249,9 +274,88 @@ public class VerificationDrafts {
             lines.add(row);
         }
         draft.put("lines",lines);
-        draft.put("lastInsertion",List.of());
+        // Older snapshots only retained lastInsertion until the first subsequent save.
+        if(!stringList(draft.get("lastInsertion")).isEmpty())
+            draft.putIfAbsent("lastInsertionRev",positive(draft,"revision"));
         refresh(project,draft);
         return commit(project,draft,List.of(),changed);
+    }
+
+    private record UndoItem(String id,String action,String originalText,String text,Map<String,Object> before) {
+        boolean reversible(){return action.equals("REMOVE") || action.equals("RESTORE");}
+        Map<String,Object> preview(){
+            return Map.of("lineId",id,"action",action,"originalText",originalText,"text",text);
+        }
+    }
+
+    private static Map<String,Map<String,Object>> byId(Map<String,Object> draft){
+        var result=new LinkedHashMap<String,Map<String,Object>>();
+        for(var row:rows(draft,"lines"))result.put(required(row,"lineId"),row);
+        return result;
+    }
+
+    /** Derive the inverse operation from immutable server history, never from submitted text. */
+    private List<UndoItem> undoItems(String project,Map<String,Object> draft) {
+        var ids=stringList(draft.get("lastInsertion"));
+        if(ids.isEmpty())return List.of();
+        String id=required(draft,"id");
+        int current=positive(draft,"revision");
+        int revision=draft.containsKey("lastInsertionRev")?positive(draft,"lastInsertionRev"):current;
+        if(revision<2 || revision>current)throw conflict(current);
+        var inserted=map(store.get(project,HISTORY,historyId(id,revision)),"snapshot");
+        if(!ids.equals(stringList(inserted.get("insertedLineIds"))))throw conflict(current);
+        var previous=byId(map(store.get(project,HISTORY,historyId(id,revision-1)),"snapshot"));
+        var initial=byId(inserted);
+        var latest=byId(draft);
+        var items=new ArrayList<UndoItem>();
+        for(String key:ids){
+            var atInsertion=initial.get(key);
+            if(atInsertion==null)throw conflict(current);
+            var now=latest.get(key);
+            var before=previous.get(key);
+            String action;
+            if(now==null)action="ALREADY_REMOVED";
+            else if(!now.get("lineRev").equals(atInsertion.get("lineRev"))
+                    || !now.get("text").equals(atInsertion.get("text")))action="KEEP_EDIT";
+            else action=before==null?"REMOVE":"RESTORE";
+            items.add(new UndoItem(key,action,required(atInsertion,"text"),now==null?"":required(now,"text"),before));
+        }
+        return items;
+    }
+
+    private Map<String,Object> undoPreview(String project,Map<String,Object> draft) {
+        var items=undoItems(project,draft);
+        return Map.of("canUndo",items.stream().anyMatch(UndoItem::reversible),
+                "changedSinceInsert",draft.containsKey("lastInsertionRev")
+                        && positive(draft,"lastInsertionRev")<positive(draft,"revision"),
+                "items",items.stream().map(UndoItem::preview).toList());
+    }
+
+    public Map<String,Object> undo(int owner,String project,String id,String key,Map<String,Object> input) {
+        return scopes.once(owner,project,"drafts/"+id+"/undo",key,input,()->{
+            only(input,"draftRev","confirmed");
+            if(!Boolean.TRUE.equals(input.get("confirmed")))throw invalid("请先确认撤销差异");
+            var draft=current(project,id,input);
+            var actions=new HashMap<String,UndoItem>();
+            for(var item:undoItems(project,draft))if(item.reversible())actions.put(item.id(),item);
+            if(actions.isEmpty())throw invalid("没有可撤销的写入，已保留手改");
+            var lines=new ArrayList<Map<String,Object>>();
+            for(var row:rows(draft,"lines")){
+                var action=actions.get(row.get("lineId"));
+                if(action==null)lines.add(row);
+                else if(action.action().equals("RESTORE")){
+                    var restored=new LinkedHashMap<>(action.before());
+                    if("VERIFIED".equals(restored.get("status")))throw conflict(positive(draft,"revision"));
+                    restored.put("lineRev",positive(row,"lineRev")+1);
+                    lines.add(restored);
+                }
+            }
+            draft.put("lines",lines);
+            draft.put("lastInsertion",List.of());
+            draft.remove("lastInsertionRev");
+            refresh(project,draft);
+            return commit(project,draft,List.of(),List.of());
+        });
     }
 
     private String fingerprint(Map<String,Object> draft,String mode){

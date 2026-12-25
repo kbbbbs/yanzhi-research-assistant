@@ -18,6 +18,7 @@ final class DraftProof {
     private final Map<String,Map<String,Object>> decisions=new HashMap<>();
     private final Map<String,List<String>> dateSources=new HashMap<>();
     private final int artifactRev;
+    private final boolean published;
 
     DraftProof(ResearchStore store,FrozenSources sources,String project,Map<String,Object> draft) {
         this.store=store;
@@ -27,12 +28,17 @@ final class DraftProof {
         scope=required(draft,"scopeId");
         plan=store.find(project,"verification_plan",required(draft,"planId"));
         var task=store.find(project,"task",run);
+        published=task!=null && VerificationEngine.published(task);
+        // A retry does not retract the previously published independent sentences.
+        // They must still reproduce exactly, and no new adoption is possible here.
+        boolean retryingPartial=task!=null && Set.of("QUEUED","RUNNING").contains(task.get("status"))
+                && "PARTIAL".equals(map(task,"result").get("status"));
         var result=store.find(project,"verification_review",VerificationEngine.key(scope,"FINAL",VerificationEngine.RULES));
         var initial=store.find(project,"verification_review",VerificationEngine.key(scope,"INITIAL",VerificationEngine.RULES));
         if(plan==null || task==null || initial==null || result==null || !"FINAL".equals(result.get("stage"))
                 || !scope.equals(result.get("scopeId")) || !scope.equals(plan.get("scopeId"))
                 || !VerificationEngine.RULES.equals(plan.get("rules"))
-                || !run.equals(map(plan,"receipt").get("runId")) || !VerificationEngine.published(task)
+                || !run.equals(map(plan,"receipt").get("runId")) || !(published || retryingPartial)
                 || !VerificationScopes.TASK.equals(task.get("type"))
                 || !scope.equals(map(task,"input").get("scopeId")) ||
                 !plan.get("id").equals(map(task,"input").get("planId"))) {
@@ -51,7 +57,7 @@ final class DraftProof {
 
     /** Validate an entire scope on adoption. Existing sentences retain their own dependency set. */
     boolean currentScope(VerificationScopes scopes) {
-        if(artifactRev==0)return false;
+        if(artifactRev==0 || !published)return false;
         try {
             // Exactly the same claim and document checks as the run view.
             scopes.revalidate(project,plan);
@@ -137,6 +143,10 @@ final class DraftProof {
     /** A successful ANY/EXISTS sentence uses its first qualifying observation. Do
      * not cite unrelated experiments, the proposed question or counterexamples. */
     Map<String,Object> resolve(Map<String,Object> expected) {
+        return published?reconstruct(expected):null;
+    }
+
+    private Map<String,Object> reconstruct(Map<String,Object> expected) {
         try {
             var cid=required(expected,"claimId");
             var decision=decisions.get(cid);
@@ -189,17 +199,59 @@ final class DraftProof {
 
     void recheck(Map<String,Object> line) {
         if(!"VERIFIED".equals(line.get("status")))return;
-        var updated=resolve(map(line,"selected"));
+        var updated=reconstruct(map(line,"selected"));
         if(updated==null || !line.entrySet().containsAll(updated.entrySet())){
+            line.put("sourceInvalid",true);
             invalidate(line);
         }
     }
 
     static void invalidate(Map<String,Object> line){
+        // Retain the published wording for comparison, never an active citation.
+        line.putIfAbsent("originalText",line.get("text"));
         line.put("status","INVALIDATED");
         line.put("evidenceIds",List.of());
         line.remove("sources");
         line.remove("selected");
         line.remove("artifactRev");
+    }
+
+    private static final java.util.regex.Pattern NUMBER=java.util.regex.Pattern.compile(
+            "[+−-]?\\d+(?:[.,]\\d+)?(?:[eE][+−-]?\\d+)?");
+    private static final java.util.regex.Pattern MODALITIES=java.util.regex.Pattern.compile(
+            "(?:三种|三类|三个|3种|3个|多|全|所有|全部|各|跨)模态|all three modalities",java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** Explain conservative blocks, never upgrade a claim from lexical similarities. */
+    static Map<String,Object> reviewIssue(Map<String,Object> line) {
+        var reasons=new LinkedHashMap<String,String>();
+        String original=Objects.toString(line.get("originalText"),"");
+        String text=required(line,"text");
+        if(Boolean.TRUE.equals(line.get("sourceInvalid")))reasons.put("SOURCE_INVALID","引用依据或修订已失效，请重新核验。");
+        if(original.isBlank()) {
+            reasons.put("NO_VERIFIED_SOURCE","尚未绑定可采用的终检依据。");
+        } else if(original.equals(text)) {
+            if(reasons.isEmpty())reasons.put("RECONFIRM","已恢复原句，请重新预览并确认终检依据。");
+        } else {
+            if(original.contains("图像") || original.toLowerCase(Locale.ROOT).contains("image")){
+                boolean expanded=MODALITIES.matcher(text).find();
+                for(var name:List.of("音频","视频")){
+                    String english=name.equals("音频")?"audio":"video";
+                    if(!original.contains(name) && !original.toLowerCase(Locale.ROOT).contains(english)
+                            && (expanded || text.contains(name) || text.toLowerCase(Locale.ROOT).contains(english)))
+                        reasons.put("MISSING_"+english.toUpperCase(Locale.ROOT),"原句未覆盖"+name+"，需另核"+name+"实证。");
+                }
+            }
+            if(!numbers(original).equals(numbers(text)))
+                reasons.put("VALUE_CHANGED","数值已改变，须核对原表行列、方法配置和单位。");
+            if(text.matches("(?is).*(?:配置|层|批量|批次|数据集|batch|layers?|bits/dim|表\\s*\\d+).*"))
+                reasons.put("CHECK_CONFIGURATION","需重新核对数据集、配置与指标条件。");
+            if(reasons.isEmpty())reasons.put("TEXT_CHANGED","表述已改变，请核对原句、方法和适用范围。");
+        }
+        return Map.of("lineId",required(line,"lineId"),"originalText",original,
+                "reasonCodes",List.copyOf(reasons.keySet()),"message",String.join("",reasons.values()));
+    }
+
+    private static List<String> numbers(String text){
+        return NUMBER.matcher(text).results().map(java.util.regex.MatchResult::group).toList();
     }
 }
