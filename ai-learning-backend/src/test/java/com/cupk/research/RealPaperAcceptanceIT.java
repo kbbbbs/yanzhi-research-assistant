@@ -20,7 +20,7 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
     com.cupk.research.documents.PdfTableExtractor offlineTable;
 
     private Map<String,Object> parsePdf(String file,String uploadedName) throws Exception {
-        Path path=Path.of(Objects.requireNonNull(System.getProperty("research.acceptance.dir")),file);
+        Path path=Path.of(Objects.requireNonNull(System.getProperty("research.acceptance.dir"))).resolve(file);
         try(var data=Files.newInputStream(path)){
             var accepted=documents.upload(project,uploadedName,data);
             var paper=documents.parse(project,accepted.get("id").toString());
@@ -54,6 +54,25 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
     }
 
     @Test void twoOriginalEditionsKeepTheEarliestSupportedDateAndNoIndependentOutcome() throws Exception {
+        verify(false);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="research.acceptance.ft",matches=".+")
+    void addAndRemoveTheActualFollowUpWhileKeepingOldEvidenceReadable() throws Exception {
+        verify(true);
+    }
+
+    private JsonNode extend(JsonNode parent,List<Map<String,Object>> refs,List<Map<String,Object>> docs) throws Exception {
+        var request=plan(refs.getFirst(),docs.stream().map(this::pin).toList());
+        request.put("claims",refs);
+        request.put("parentRunId",parent.get("runId").asText());
+        var run=runUntilDone(send(owner,"/plans",UUID.randomUUID().toString(),request,201));
+        assertEquals(parent.get("runId"),run.get("parentRunId"));
+        return run;
+    }
+
+    private void verify(boolean includeFollowUp) throws Exception {
         var f7=parsePdf("1706.03762v7.pdf","later.pdf");
         var f1=parsePdf("1706.03762v1.pdf","renamed.pdf");
         String quote=proposal(f7);
@@ -88,5 +107,35 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
             }
         }
         assertEquals(1,json.valueToTree(f1).path("duplicateCandidates").size());
+        if(!includeFollowUp)return;
+        var ft=parsePdf(System.getProperty("research.acceptance.ft"),"study.pdf");
+        assertEquals(10,((Number)ft.get("pageCount")).intValue());
+        var b=extend(run,refs,List.of(late,early,ft));
+        var verdicts=finals(b,"SUPPORTED","INSUFFICIENT","INSUFFICIENT");
+        assertTrue(verdicts.getFirst().path("adoptable").asBoolean());
+        for(int i=0;i<3;i++){
+            assertEquals(3,verdicts.get(i).path("checkedCount").asInt());
+            assertEquals(i==0,verdicts.get(i).path("adoptable").asBoolean());
+        }
+        assertEquals(1,verdicts.getFirst().path("laterWorkCount").asInt());
+        var c=extend(b,refs,List.of(late,early));
+        for(var item:finals(c,"INSUFFICIENT","INSUFFICIENT","INSUFFICIENT")){
+            assertEquals(2,item.path("checkedCount").asInt());
+            assertEquals(0,item.path("laterWorkCount").asInt());
+            assertFalse(item.path("adoptable").asBoolean());
+        }
+        var previous=readRun(b.get("runId").asText());
+        assertEquals(b.get("decisions"),previous.get("decisions"));
+        var pages=new TreeSet<Integer>();
+        for(var id:verdicts.getFirst().path("evidenceIds")){
+            var req=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(root+"/evidence/"+id.asText());
+            var res=http.perform(req.header("Authorization",owner)).andReturn().getResponse();
+            assertEquals(200,res.getStatus());
+            var item=json.readTree(res.getContentAsByteArray());
+            if("FOR".equals(item.path("direction").asText()) && ft.get("id").equals(item.at("/anchor/versionId").asText()))
+                pages.add(item.at("/anchor/page").asInt());
+        }
+        assertTrue(pages.containsAll(List.of(5,6)),pages.toString());
+        System.out.printf("T06 A=%s B=%s C=%s pages=%s%n",run.get("runId"),b.get("runId"),c.get("runId"),pages);
     }
 }
