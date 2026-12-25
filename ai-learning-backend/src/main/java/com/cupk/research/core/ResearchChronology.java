@@ -248,6 +248,75 @@ public final class ResearchChronology {
         if (result!=null) candidates.add(result);
     }
 
+    // Publication notices can be below the abstract. Require the whole formal
+    // notice on page one; a venue mention, volume or copyright alone is insufficient.
+    private static final Pattern CONFERENCE=Pattern.compile(
+            "(?iU)^Proceedings of the [1-9]\\d{0,2} ?(?:st|nd|rd|th) International Conference on "
+            +"[\\p{L} &'\\-]{2,100}(?:, [\\p{L} .’'\\-]{2,60}){1,3}, PMLR [1-9]\\d{0,4}, "
+            +"((?:19|20)\\d{2})\\. Copyright (?:© ?|\\(c\\) ?)?((?:19|20)\\d{2})"
+            +"(?: by the author(?:s|\\(s\\))?)?\\.?$");
+    private static final Pattern PUBLICATION_EXCLUSION=Pattern.compile(
+            "(?iU)^(?:\\d+(?:\\.\\d+)*\\.?\\s+)?(?:references|bibliography|related work|background|"
+            +"literature review|参考文献|研究背景|相关工作|文献综述)\\s*[:：]?$");
+    private static final Pattern ATTRIBUTION_LEAD=Pattern.compile(
+            "(?iU)(?:\\baccording to\\b|\\bas (?:reported|cited) in\\b|\\bet al\\.|"
+            +"文献|转述|\\[\\d+(?:[-,， ]+\\d+)*])[^。！？.!?]{0,80}[:：,，]?$");
+    private static final Set<String> VENUE_BLOCKS=Set.of("","paragraph","text","header","footer","footnote","publication","copyright");
+
+    /** False denotes an ambiguous formal notice, not merely an absent notice. */
+    private static boolean proceedings(Map<String,Object> paper,List<Range> dates) {
+        StringBuilder notice=new StringBuilder();
+        var locations=new LinkedHashSet<String>();
+        boolean attributed=false;
+        int blockNo=0;
+        String matched="";
+        for(var entry:blocks(paper)) {
+            blockNo++;
+            if(!(entry instanceof Map<?,?> block))continue;
+            if(block.get("page") instanceof Number n && n.intValue()>1)break;
+            String kind=text(block,"type").toLowerCase(Locale.ROOT);
+            String body=text(block,"text");
+            if(reference(block) || PUBLICATION_EXCLUSION.matcher(body).matches())break;
+            if(!(block.get("page") instanceof Number page) || page.intValue()!=1 || !VENUE_BLOCKS.contains(kind)
+                    || Boolean.TRUE.equals(block.get("needsReview")) || !readable(paper,block)) {
+                notice.setLength(0);
+                attributed=Set.of("citation","related_work","background","bibliography").contains(kind);
+                continue;
+            }
+            String location="段 "+blockNo+(text(block,"id").isEmpty()?"":" ("+text(block,"id")+")");
+            for(String raw:body.split("\\R")) {
+                String line=raw.strip();
+                if(line.isEmpty())continue;
+                if(PUBLICATION_EXCLUSION.matcher(line).matches())return true;
+                boolean cited=attributed;
+                attributed=ATTRIBUTION_LEAD.matcher(line).find();
+                if(line.regionMatches(true,0,"Proceedings",0,11)) {
+                    notice.setLength(0);
+                    locations.clear();
+                    if(cited)continue;
+                } else if(notice.isEmpty())continue;
+                if(notice.length()+line.length()>420) {
+                    notice.setLength(0);
+                    continue;
+                }
+                if(!notice.isEmpty())notice.append('\n');
+                notice.append(line);
+                locations.add(location);
+                String normalized=clean(notice.toString());
+                var footer=CONFERENCE.matcher(normalized);
+                if(!footer.matches())continue;
+                if(!footer.group(1).equals(footer.group(2)) || !matched.isEmpty() && !matched.equals(normalized))
+                    return false;
+                if(matched.isEmpty()) {
+                    matched=normalized;
+                    dates.add(range(footer.group(1),"第 1 页 · "+String.join(" → ",locations)+" · "+notice));
+                }
+                notice.setLength(0);
+            }
+        }
+        return true;
+    }
+
     public static Map<String,Object> date(Map<String,Object> paper) {
         List<Range> found=new ArrayList<>();
         if(metadata(paper).get("arxivStamp") instanceof Map<?,?> stamp) {
@@ -278,7 +347,9 @@ public final class ResearchChronology {
                 } else if (line.length()<=1500) header(line,location,found);
             }
         }
-        if (found.isEmpty()) {
+        int headerCount=found.size();
+        if(!proceedings(paper,found))return Map.of();
+        if (found.isEmpty() || found.size()>headerCount) {
             fromMetadata(paper,found);
             fromMetadata(metadata(paper),found);
         }
