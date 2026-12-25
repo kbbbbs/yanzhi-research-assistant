@@ -40,6 +40,34 @@ class ScopedMeasurementTest {
         assertEquals(NLL.replace("2.99","2.90"),rejected.get("quote"));
         assertTrue(opposite.stream().noneMatch(r->"FOR".equals(r.get("signal"))));
     }
+    @Test void exactHeaderAndConfigurationAreAuditableSeparatelyFromTheCell(){
+        var claim=value();
+        var constraints=new LinkedHashMap<String,Object>();
+        ((Map<?,?>)claim.get("conditions")).forEach((k,v)->constraints.put(k.toString(),v));
+        constraints.put("configuration","layers=8, attention=1D local, distribution=categorical, bsize=256");
+        var checked=Map.<String,Object>of("conditions",constraints,"claimType","VALUE");
+        String heading="Table 4. Image modeling on CIFAR-10";
+        String header="layers | attention | distribution | bsize | NLL (bits/dim)";
+        String data="8 | 1D local | categorical | 256 | 2.99";
+        String alt="8 | 2D local | categorical | 256 | 2.90";
+        String table=String.join("\n",heading,header,alt,data);
+        var proof=inspect(checked,table,"table",false).getFirst();
+        assertEquals("FOR",proof.get("signal"));
+        assertEquals(data,proof.get("quote"));
+        assertEquals(2,((List<?>)proof.get("evidenceParts")).size());
+        var anchor=(Map<?,?>)proof.get("anchor");
+        assertEquals(6,anchor.get("page"));
+        assertEquals(table.indexOf(data),anchor.get("start"));
+        constraints.put("target","2.90");
+        assertEquals("AGAINST",inspect(checked,table,"table",false).getFirst().get("signal"));
+        for(String unsafe:List.of(table.replace(header,""),table.replace("bits/dim","bits/pixel"),
+                table.replace("1D local","2D local"),table.replace("256 | 2.99","256 | 2.99*"),
+                table+"\n"+data,table.replace("Table 4","Table 14"),table.replace("CIFAR-10","CIFAR-100")))
+            noDirect(inspect(checked,unsafe,"table",false));
+        noDirect(inspect(checked,table,"table",true));
+        noDirect(inspect(value(),table,"table",false));
+    }
+
     @Test void tableReviewIsNotNumericalEvidence(){
         for(var rows:List.of(inspect(value(),NLL,"table",true),
                 inspect(value(),"表 4\n256 | 2.99","table",false),
