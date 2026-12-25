@@ -1,6 +1,8 @@
 package com.cupk.research;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.cupk.research.core.ResearchStore;
+import org.mockito.Mockito;
 import org.junit.jupiter.api.Test;
 import java.nio.file.*;
 import java.util.*;
@@ -18,6 +20,58 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
     com.cupk.research.documents.GrobidAdapter offlineGrobid;
     @org.springframework.test.context.bean.override.mockito.MockitoBean
     com.cupk.research.documents.PdfTableExtractor offlineTable;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    ResearchStore observedStore;
+
+    // The store is a Spring transactional bean. Record invocations on the actual
+    // spy, without stubbing its reads or replacing the database with a mock.
+    private ResearchStore observedTarget() {
+        ResearchStore target=org.springframework.test.util.AopTestUtils.getUltimateTargetObject(observedStore);
+        return Mockito.mockingDetails(target).isSpy()?target:observedStore;
+    }
+
+    private void beginReadAudit() {
+        Mockito.clearInvocations(observedTarget(),offlineDiscovery,offlineModel);
+    }
+
+    private Map<String,Object> auditReads(JsonNode run) throws Exception {
+        var expected=new TreeSet<String>();
+        for(var entry:run.path("versions"))expected.add(entry.get("versionId").asText());
+        var seen=new TreeSet<String>();
+        int bulk=0, outside=0;
+        for(var call:Mockito.mockingDetails(observedTarget()).getInvocations()){
+            Object[] args=call.getArguments();
+            String name=call.getMethod().getName();
+            if("all".equals(name) && "paper".equals(args[0]))bulk++;
+            if(args.length==0 || !project.equals(args[0]))continue;
+            if("listPaperSummaries".equals(name) || "file".equals(name)
+                    || ("list".equals(name) && "paper".equals(args[1])))bulk++;
+            String id=null;
+            if("lockPaper".equals(name))id=(String)args[1];
+            if(("get".equals(name) || "find".equals(name)) && "paper".equals(args[1]))id=(String)args[2];
+            if(id!=null){
+                seen.add(id);
+                if(!expected.contains(id))outside++;
+            }
+        }
+        // Nonempty equality matters. A detached spy must not certify zero unselected reads.
+        assertFalse(seen.isEmpty());
+        assertEquals(expected,seen);
+        assertEquals(0,outside);
+        assertEquals(0,bulk);
+        int external=Mockito.mockingDetails(offlineDiscovery).getInvocations().size()
+                +Mockito.mockingDetails(offlineModel).getInvocations().size();
+        assertEquals(0,external);
+        var request=org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get(root+"/runs/"+run.get("runId").asText()).param("include","scope");
+        var denied=http.perform(request.header("Authorization",other)).andReturn().getResponse();
+        assertEquals(404,denied.getStatus());
+        String error=denied.getContentAsString();
+        assertFalse(error.contains(run.get("scopeId").asText()));
+        assertTrue(expected.stream().noneMatch(error::contains));
+        return Map.of("readVersionIds",seen,"unselectedReads",outside,"bulkReads",bulk,
+                "externalInvocations",external,"foreignStatus",denied.getStatus());
+    }
 
     private Map<String,Object> parsePdf(String file,String uploadedName) throws Exception {
         Path path=Path.of(Objects.requireNonNull(System.getProperty("research.acceptance.dir"))).resolve(file);
@@ -136,10 +190,26 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         assertEquals(decision.get("sentenceId"),denied.at("/invalidItems/0/id"));
         var after=draftSnapshot(path);
         assertEquals(before,after);
-        return Map.of("sourceScope",source,"targetScope",target,"acceptedRev",accepted.get("draftRev"),
+        // The caller might update the outer scope while accidentally retaining B's selection.
+        var rebound=new LinkedHashMap<String,Object>(body);
+        rebound.put("scopeId",target);
+        rebound.put("runId",c.get("runId").asText());
+        rebound.put("artifactRev",c.get("artifactRev").asInt());
+        var invalid=send(owner,path+"/insert",UUID.randomUUID().toString(),rebound,422);
+        assertEquals("NOT_ADOPTABLE",invalid.path("code").asText());
+        assertEquals("NOT_VERIFIED",invalid.at("/invalidItems/0/reasonCodes/0").asText());
+        assertEquals(decision.get("sentenceId"),invalid.at("/invalidItems/0/id"));
+        var retained=draftSnapshot(path);
+        assertEquals(before,retained);
+        var result=new LinkedHashMap<String,Object>(Map.of("sourceScope",source,"targetScope",target,"acceptedRev",accepted.get("draftRev"),
                 "targetRevBefore",before.get("draftRev"),"targetRevAfter",after.get("draftRev"),
                 "status",422,"code",denied.get("code"),"reason",denied.at("/invalidItems/0/reasonCodes/0"),
-                "unchanged",before.equals(after));
+                "unchanged",before.equals(after)));
+        result.put("retaggedStatus",422);
+        result.put("retaggedCode",invalid.get("code"));
+        result.put("retaggedReason",invalid.at("/invalidItems/0/reasonCodes/0"));
+        result.put("unchangedAfterRetag",before.equals(retained));
+        return result;
     }
 
     private void verify(boolean includeFollowUp) throws Exception {
@@ -173,7 +243,9 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         for(String target:List.of("图像","音频","视频")){
             refs.add(register(late,quote,"EXISTS","ANY",Map.of("method","局部注意力","object",target,"workType","实验")));
         }
+        beginReadAudit();
         var run=runUntilDone(enginePreview(refs,List.of(late,early)));
+        var auditA=auditReads(run);
         checkSelection(run,excluded,Set.of(late.get("id"),early.get("id")));
         if(ft!=null)assertFalse(run.toString().contains(ft.get("id").toString()));
         assertEquals(3,run.path("originDates").size());
@@ -196,7 +268,9 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         }
         assertEquals(1,json.valueToTree(f1).path("duplicateCandidates").size());
         if(!includeFollowUp)return;
+        beginReadAudit();
         var b=extend(run,refs,List.of(late,early,ft));
+        var auditB=auditReads(b);
         checkSelection(b,excluded,Set.of(late.get("id"),early.get("id"),ft.get("id")));
         var verdicts=finals(b,"SUPPORTED","INSUFFICIENT","INSUFFICIENT");
         assertTrue(verdicts.getFirst().path("adoptable").asBoolean());
@@ -206,7 +280,9 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
             assertEquals(i==0,verdicts.get(i).path("adoptable").asBoolean());
         }
         assertEquals(1,verdicts.getFirst().path("laterWorkCount").asInt());
+        beginReadAudit();
         var c=extend(b,refs,List.of(late,early));
+        var auditC=auditReads(c);
         checkSelection(c,excluded,Set.of(late.get("id"),early.get("id")));
         for(var item:finals(c,"INSUFFICIENT","INSUFFICIENT","INSUFFICIENT")){
             assertEquals("FULL",item.path("coverage").asText());
@@ -253,7 +329,8 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         var output=System.getProperty("research.acceptance.receipt");
         if(output!=null)Files.writeString(Path.of(output),json.writeValueAsString(Map.of(
                 "A",receipt(run),"B",receipt(b),"C",receipt(c),"F7_FT",receipt(onlyLate),
-                "D01",receipt(d01),"D13",d13,"anchors",anchors)),StandardOpenOption.CREATE_NEW);
+                "D01",receipt(d01),"D13",d13,"anchors",anchors,
+                "readAudit",Map.of("A",auditA,"B",auditB,"C",auditC))),StandardOpenOption.CREATE_NEW);
         System.out.printf("T06 A=%s B=%s C=%s pages=%s%n",run.get("runId"),b.get("runId"),c.get("runId"),pages);
     }
 }

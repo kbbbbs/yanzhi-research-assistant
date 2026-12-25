@@ -119,13 +119,31 @@ class LaunchTests(unittest.TestCase):
             good[tag] = dict(runId=tag+"-id", scopeId=tag+"-scope", versionIds=list(ids),
                              verdicts=verdicts, externalCalls=0)
         good["anchors"] = [dict(page=n, start=0, end=5, blockId=str(n), evidenceId=str(n)) for n in [5, 6]]
+        good["readAudit"] = {
+            tag: dict(readVersionIds=good[tag]["versionIds"], unselectedReads=0, bulkReads=0,
+                      externalInvocations=0, foreignStatus=404)
+            for tag in ("A", "B", "C")
+        }
         good["D13"] = dict(sourceScope="B-scope", targetScope="C-scope", acceptedRev=2,
                            targetRevBefore=1, targetRevAfter=1, status=422, code="NOT_ADOPTABLE",
-                           reason="OUT_OF_SCOPE", unchanged=True)
+                           reason="OUT_OF_SCOPE", unchanged=True, retaggedStatus=422,
+                           retaggedCode="NOT_ADOPTABLE", retaggedReason="NOT_VERIFIED",
+                           unchangedAfterRetag=True)
         launch.verify_papers(good)
+        for tag in ("A","B","C"):
+            for change in (None, {"foreignStatus":200}, {"bulkReads":1}, {"externalInvocations":1},
+                           {"unselectedReads":1}, {"readVersionIds":["1","2","archived"]}):
+                bad = deepcopy(good)
+                if change is None:
+                    del bad["readAudit"][tag]
+                else:
+                    bad["readAudit"][tag].update(change)
+                with self.subTest(tag=tag, change=change), self.assertRaises(ValueError):
+                    launch.verify_papers(bad)
         for change in (None, {"targetScope":"B-scope"}, {"sourceScope":"A-scope"}, {"acceptedRev":1},
                        {"targetRevAfter":2}, {"status":200}, {"code":"OK"}, {"reason":"NOT_VERIFIED"},
-                       {"unchanged":False}):
+                       {"unchanged":False}, {"retaggedStatus":200}, {"retaggedCode":"OK"},
+                       {"retaggedReason":"OUT_OF_SCOPE"}, {"unchangedAfterRetag":False}):
             bad = deepcopy(good)
             if change is None:
                 del bad["D13"]

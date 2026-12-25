@@ -113,9 +113,18 @@ def verify_papers(proof):
             "T06 scope mismatch")
     d13 = dict(sourceScope=proof["B"]["scopeId"], targetScope=proof["C"]["scopeId"],
                acceptedRev=2, targetRevBefore=1, targetRevAfter=1, status=422,
-               code="NOT_ADOPTABLE", reason="OUT_OF_SCOPE", unchanged=True)
+               code="NOT_ADOPTABLE", reason="OUT_OF_SCOPE", unchanged=True,
+               retaggedStatus=422, retaggedCode="NOT_ADOPTABLE", retaggedReason="NOT_VERIFIED",
+               unchangedAfterRetag=True)
     require(json.dumps(proof.get("D13"), sort_keys=True) == json.dumps(d13, sort_keys=True),
             "missing positive adoption or failed B-to-C isolation")
+    expected_reads = {
+        tag: dict(readVersionIds=sorted(versions[tag]), unselectedReads=0, bulkReads=0,
+                  externalInvocations=0, foreignStatus=404)
+        for tag in ("A", "B", "C")
+    }
+    require(json.dumps(proof.get("readAudit"), sort_keys=True) == json.dumps(expected_reads, sort_keys=True),
+            "missing or inconsistent T06 reads, external invocations or access checks")
     anchors = proof["anchors"]
     require({5, 6}.issubset({a["page"] for a in anchors})
             and all(a["blockId"] and a["evidenceId"] and 0 <= a["start"] < a["end"] for a in anchors),
