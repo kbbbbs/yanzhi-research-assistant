@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test, expect } from "@playwright/test";
 
@@ -105,4 +106,30 @@ test("D06 real uploads, split questions, two supported observations and both sid
   await conflict.getByRole("button", { name: "对照正反证据" }).click();
   await expect(conflict.locator(".opposite")).toContainText("3.00 bits/dim");
   await expect(conflict.locator(".opposite")).toContainText("3.40 bits/dim");
+  // Verify the downloaded bytes after the server has rechecked the saved revision.
+  await button("写入与导出").click({ timeout: 6500 });
+  await label("草稿标题").fill("双向证据记录");
+  await button("创建草稿").click();
+  await label("采用命题 1").check();
+  await label("采用命题 3").check();
+  await button("预览写入").click();
+  await button("确认写入").click();
+  await expect(label("第 1 句")).toHaveValue(/图像|TestImage/);
+  await expect(label("第 2 句")).toHaveValue(/音频|TestAudio/);
+  await label("第 1 句").fill("编辑后未核实的数字 9.99");
+  await button("保存修改").click();
+  async function exported(mode) {
+    await button("预检" + mode).click();
+    const ready = page.waitForEvent("download");
+    await button("下载" + mode).click();
+    const file = await ready;
+    return readFile(await file.path(), "utf8");
+  }
+  const verified = await exported("核验稿");
+  expect(verified).toContain("2.80");
+  expect(verified).not.toContain("9.99");
+  expect(verified).not.toContain("3.00");
+  const working = await exported("工作稿");
+  expect(working).toContain("待核");
+  expect(working).toContain("9.99");
 });
