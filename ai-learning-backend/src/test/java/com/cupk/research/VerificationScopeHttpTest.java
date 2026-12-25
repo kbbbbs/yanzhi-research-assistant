@@ -57,6 +57,7 @@ class VerificationScopeHttpTest {
 
     JsonNode send(String who,String route,String key,Object input,int status) throws Exception {
         var request = post(root+route).contentType("application/json").content(json.writeValueAsBytes(input));
+        if (route.equals("/plans")) request.param("include","scope");
         if (who!=null) request.header("Authorization",who);
         if (key!=null) request.header("Idempotency-Key",key);
         var response=http.perform(request).andReturn().getResponse();
@@ -170,7 +171,7 @@ class VerificationScopeHttpTest {
     }
 
     JsonNode readRun(String id) throws Exception {
-        var res=http.perform(get(root+"/runs/"+id).header("Authorization",owner)).andReturn().getResponse();
+        var res=http.perform(get(root+"/runs/"+id).param("include","scope").header("Authorization",owner)).andReturn().getResponse();
         assertEquals(200,res.getStatus());
         return json.readTree(res.getContentAsByteArray());
     }
@@ -369,5 +370,34 @@ class VerificationScopeHttpTest {
         store.put(project,"paper",original.get("id").toString(),original);
         send(owner,"/runs","pages",confirmation(view),409);
         assertTrue(store.list(project,"task").isEmpty());
+    }
+    @Test void defaultResponsesHaveOnlyV11FieldsAndErrorsHaveRequestIds() throws Exception {
+        var body=plan(claim(),List.of(pin(original)));
+        var url=root+"/plans";
+        var created=http.perform(post(url).header("Authorization",owner).header("Idempotency-Key","strict")
+                .contentType("application/json").content(json.writeValueAsBytes(body)))
+                .andReturn().getResponse();
+        assertEquals(201,created.getStatus());
+        var preview=json.readTree(created.getContentAsByteArray());
+        var run=send(owner,"/runs","confirm",confirmation(preview),202);
+        String path=root+"/runs/"+run.path("runId").asText();
+        var snapshot=http.perform(get(path).header("Authorization",owner)).andReturn().getResponse();
+        var result=json.readTree(snapshot.getContentAsByteArray());
+        var denied=http.perform(get(path).header("Authorization",other)).andReturn().getResponse();
+        var error=json.readTree(denied.getContentAsByteArray());
+        assertAll(
+            ()->assertEquals(Set.of("planId","planRev","scopeId","versions","claims","steps","grants","maxExternalCalls","warnings"), keys(preview)),
+            ()->assertEquals(Set.of("runId","scopeId","attempt","planId","planRev","versions","status","lastSeq","decisions","externalCalls","warnings"),keys(result)),
+            ()->assertEquals(404,denied.getStatus()),
+            ()->assertTrue(error.path("code").isTextual()),
+            ()->assertFalse(error.path("requestId").asText().isBlank()),
+            ()->assertFalse(error.toString().contains(project)),
+            ()->assertTrue(readRun(run.path("runId").asText()).has("preparation"))
+        );
+    }
+    private Set<String> keys(JsonNode body) {
+        var names=new TreeSet<String>();
+        body.fieldNames().forEachRemaining(names::add);
+        return names;
     }
 }
