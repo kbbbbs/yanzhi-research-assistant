@@ -5,7 +5,7 @@
       <span>仅限所选文献 · 外部调用 0 次</span>
     </header>
     <p>
-      先固定原句和文献版本。本阶段只准备核验范围，不判定研究进展，也不会写入综述。
+      每条命题独立核对。确认后只检查选中的原文，分别保留初核与终检，不自动写入综述。
     </p>
     <p v-if="!selectedIds.length">
       请在上方选择原文及需要一同检查的文献，最多 100 份。
@@ -24,10 +24,38 @@
           </li>
         </ol>
       </details>
+
+      <nav class="line questions" aria-label="待核验命题">
+        <button
+          v-for="(item, i) in items"
+          :key="i"
+          :aria-pressed="i === active"
+          @click="active = i"
+        >
+          命题 {{ i + 1 }}
+        </button>
+        <el-button @click="add" :disabled="busy">新增命题</el-button>
+      </nav>
+      <div class="line">
+        <strong>原文依据</strong
+        ><small>每条命题可以绑定多处原文。编辑问法不会修改已绑定的内容。</small>
+      </div>
+      <div v-for="(entry, i) in current.sources" :key="i" class="bound">
+        <blockquote>{{ entry.quote }}</blockquote>
+        <div class="line">
+          <small
+            >{{ title(entry.anchor.versionId) }} · {{ entry.anchor.blockId }} ·
+            解析 {{ entry.anchor.parseRev }}</small
+          >
+          <el-button link type="danger" @click="current.sources.splice(i, 1)"
+            >移除此处</el-button
+          >
+        </div>
+      </div>
       <div class="pair">
         <label
           >原句所在文献
-          <select v-model="sourceId">
+          <select v-model="current.sourceId" @change="resetSource">
             <option
               v-for="v in scope.pins"
               :key="v.versionId"
@@ -39,7 +67,11 @@
         </label>
         <label
           >原文段落
-          <select v-model="blockId" :disabled="!blocks.length">
+          <select
+            v-model="current.blockId"
+            @change="current.quote = ''"
+            :disabled="!blocks.length"
+          >
             <option v-for="(b, i) in blocks" :key="b.id" :value="b.id">
               {{ b.page ? "第 " + b.page + " 页 · " : "" }}段 {{ i + 1 }}　{{
                 b.text.slice(0, 26)
@@ -56,58 +88,164 @@
           link
           type="primary"
           :disabled="!block"
-          @click="quote = block.text"
+          @click="current.quote = block.text"
           >使用整段</el-button
         >
       </div>
       <textarea
         id="scope-quote"
-        v-model="quote"
+        v-model="current.quote"
         rows="2"
         placeholder="从上方原文复制需要核验的句子"
       ></textarea>
-      <div class="pair">
-        <label
-          >研究对象<input v-model.trim="subject" placeholder="例如，地震反演"
-        /></label>
-        <label
-          >研究方法<input v-model.trim="method" placeholder="例如，局部注意力"
-        /></label>
+
+      <div class="line">
+        <el-button
+          @click="bindSource"
+          :disabled="!current.quote.trim() || !block"
+          >绑定此处原句</el-button
+        ><small>预览时也会确认输入框中尚未绑定的原句。</small>
       </div>
       <label
-        >核验问题<input
-          v-model.trim="question"
-          placeholder="是否已有文献对该方法开展实验？"
-      /></label>
-      <small
-        >当前支持登记一个实验是否存在的问题。至少一个符合条件的研究即可支持该命题。</small
-      >
+        >核验问题<textarea
+          v-model="current.text"
+          rows="2"
+          placeholder="每个问题只核对一个目标。多句可用问号或换行分隔。"
+        ></textarea>
+      </label>
+      <div class="line">
+        <el-button @click="split" :disabled="busy || !current.text.trim()"
+          >拆分问题</el-button
+        >
+        <el-button v-if="active > 0" @click="merge" :disabled="busy"
+          >与上一条合并</el-button
+        >
+        <el-button v-if="items.length > 1" @click="remove" :disabled="busy"
+          >删除命题</el-button
+        >
+      </div>
+      <div class="pair">
+        <label
+          >命题类型<select v-model="current.claimType" aria-label="命题类型">
+            <option v-for="(name, code) in types" :key="code" :value="code">
+              {{ name }}
+            </option>
+          </select></label
+        >
+        <label
+          >量词<select v-model="current.quantifier" aria-label="量词">
+            <option
+              v-for="(name, code) in quantifiers"
+              :key="code"
+              :value="code"
+            >
+              {{ name }}
+            </option>
+          </select></label
+        >
+        <label v-for="key in visibleFields" :key="key"
+          >{{ labels[key] }}{{ spec.optional.includes(key) ? "（可选）" : "" }}
+          <select
+            v-if="choices[key]"
+            :aria-label="labels[key]"
+            v-model="current.conditions[key]"
+          >
+            <option value="">请选择</option>
+            <option
+              v-for="(name, value) in choices[key]"
+              :key="value"
+              :value="value"
+            >
+              {{ name }}
+            </option>
+          </select>
+          <input
+            v-else
+            v-model="current.conditions[key]"
+            :aria-label="labels[key]"
+            :placeholder="examples[key] || ''"
+          />
+        </label>
+      </div>
+      <fieldset v-if="spec.required.includes('versionIds')">
+        <legend>目标版本</legend>
+        <small v-if="current.claimType === 'RELATION'"
+          >按顺序勾选两份。第一份为发起方，第二份为引用、采用或回应的对象。</small
+        >
+        <label v-for="v in scope.pins" :key="v.versionId" class="tick"
+          ><input
+            type="checkbox"
+            :value="v.versionId"
+            v-model="current.conditions.versionIds"
+          />{{ title(v.versionId) }} · {{ v.versionId.slice(0, 8) }}</label
+        >
+        <ol>
+          <li v-for="id in current.conditions.versionIds" :key="id">
+            {{ title(id)
+            }}<button
+              type="button"
+              v-if="!selectedIds.includes(id)"
+              @click="
+                current.conditions.versionIds =
+                  current.conditions.versionIds.filter((x) => x !== id)
+              "
+            >
+              移出已失效的版本
+            </button>
+          </li>
+        </ol>
+      </fieldset>
+      <small v-if="validation.message">{{ validation.message }}</small>
+      <div class="line">
+        <el-button :disabled="busy || !current.text.trim()" @click="saveDraft"
+          >保存当前命题</el-button
+        ><span role="status">{{ notice }}</span>
+      </div>
     </template>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="line">
-      <el-button :disabled="!available || busy" @click="preview"
+      <el-button :disabled="!validation.ready || busy" @click="preview"
         >预览核验范围</el-button
-      >
-      <el-button v-if="plan" type="primary" :loading="busy" @click="confirm"
-        >确认并冻结范围</el-button
       >
       <el-button v-if="loadFailed" @click="loadPaper">重新加载原文</el-button>
     </div>
     <section v-if="plan" class="receipt" aria-live="polite">
       <strong
-        >待确认 · 第 {{ plan.planRev }} 版计划 ·
+        >待确认 · 第 {{ plan.planRev }} 版计划 · {{ items.length }} 条命题 ·
         {{ plan.versions.length }} 份版本</strong
       >
-      <p>{{ question }}</p>
-      <blockquote>{{ savedQuote }}</blockquote>
+      <ol>
+        <li v-for="(item, i) in prepared" :key="i">
+          <strong>{{ item.body.text }}</strong> ·
+          {{ types[item.body.claimType] }} ·
+          {{ quantifiers[item.body.quantifier] }}
+          <blockquote v-for="(s, n) in item.sources" :key="n">
+            {{ s.quote }} · {{ title(s.anchor.versionId) }}
+          </blockquote>
+          <p>{{ conditionText(item.body.conditions) }}</p>
+        </li>
+      </ol>
       <p v-for="line in coverageNotes(plan)" :key="line">{{ line }}</p>
-      <p>只准备以下版本，关闭外查、生成、向量和 OCR 服务。</p>
+      <p>关闭外查、生成、向量和 OCR 服务。确认后依次准备原文、初核与终检。</p>
+      <div v-if="result" class="changes">
+        <p
+          v-for="(ids, key) in versionDelta(result.versions, plan.versions)"
+          :key="key"
+        >
+          {{ categories[key] }} {{ ids.length }} 份　{{
+            ids.map(snapshotTitle).join("、")
+          }}
+        </p>
+      </div>
       <ol>
         <li v-for="v in plan.versions" :key="v.versionId">
           {{ title(v.versionId) }} · {{ v.versionId }} · 解析 {{ v.parseRev }} ·
           索引 {{ v.indexRev }}
         </li>
       </ol>
+      <el-button type="primary" :loading="busy" @click="confirm"
+        >确认并冻结范围</el-button
+      >
     </section>
     <label v-if="history.length"
       >查看已确认的范围
@@ -130,15 +268,53 @@
         >版本已变化，请按当前选择重新预览。</strong
       >
       <strong v-else-if="['FAILED', 'CANCELLED'].includes(result?.status)"
-        >准备未完成，请重新预览。</strong
+        >核验未完成。若资料没有变化，可重试本次任务。</strong
       >
+      <strong v-else-if="result?.stage === 'COMPLETE'">本次核验已结束</strong>
+      <strong v-else-if="result?.stage === 'INITIAL'">正在初核</strong>
+      <strong v-else-if="result?.stage === 'FINAL'">正在终检</strong>
       <strong v-else>正在核对范围，请稍候。</strong>
+      <p v-if="snapshotError" role="alert">{{ snapshotError }}</p>
+      <el-button v-if="snapshotError" @click="readRun">重新读取快照</el-button>
+      <el-button
+        v-if="
+          ['FAILED', 'CANCELLED'].includes(result?.status) &&
+          result.scopeValid !== false
+        "
+        :disabled="busy"
+        @click="retry"
+        >重试本次核验</el-button
+      >
       <p>执行编号 {{ runId }}</p>
       <template v-if="result">
         <p v-for="line in coverageNotes(result)" :key="line">{{ line }}</p>
-        <p v-for="item in result.origins" :key="item.claimId">
-          {{ item.text }} · 原句「{{ item.origins[0]?.quote }}」
+        <p v-if="result.scopeValid === false" role="alert">
+          核验依据已变更。历史结果只供回看，请重新预览。
         </p>
+        <p v-if="result.waitingFor">{{ result.waitingFor }}</p>
+        <template v-if="!result.decisions?.length"
+          ><div v-for="item in result.origins" :key="item.claimId">
+            <p>{{ item.text }}</p>
+            <blockquote v-for="(s, i) in item.origins" :key="i">
+              {{ s.quote }}
+            </blockquote>
+          </div></template
+        >
+        <VerificationDecisions
+          v-if="result.decisions?.length"
+          :key="runId"
+          :result="result"
+          :project-id="projectId"
+        />
+        <details v-if="result.timeline?.length">
+          <summary>执行记录 · 第 {{ result.attempt }} 次尝试</summary>
+          <ol>
+            <li v-for="(event, i) in result.timeline" :key="i">
+              {{ event.stepId }} · 第 {{ event.attempt }} 次 ·
+              {{ event.status }}　{{ event.detail }}
+            </li>
+          </ol>
+        </details>
         <details>
           <summary>查看冻结的 {{ result.versions.length }} 份版本</summary>
           <ol>
@@ -171,6 +347,18 @@ import {
   confirmBody,
 } from "./verificationScope.js";
 
+import VerificationDecisions from "./VerificationDecisions.vue";
+import {
+  row,
+  splitQuestions,
+  types,
+  quantifiers,
+  fields,
+  choices,
+  labels,
+  serialize,
+  versionDelta,
+} from "./verificationClaims.js";
 const props = defineProps({
   projectId: String,
   papers: Array,
@@ -180,19 +368,37 @@ const props = defineProps({
 });
 const emit = defineEmits(["refresh"]);
 const root = () => "/projects/" + props.projectId;
-const sourceId = ref(""),
-  blockId = ref(""),
-  blocks = ref([]),
-  quote = ref("");
-const subject = ref(""),
-  method = ref(""),
-  question = ref(""),
-  error = ref("");
-const loading = ref(false),
+const examples = {
+  object: "例如，图像建模",
+  method: "例如，局部注意力",
+  configuration: "例如，八层、相同训练预算",
+  split: "例如，split-A",
+  precision: "例如，2",
+  baseline: "例如，Global-A",
+};
+const categories = {
+  kept: "保留",
+  added: "新增",
+  removed: "移出",
+  changed: "修订变化",
+};
+const items = ref([row()]),
+  active = ref(0),
+  current = computed(() => items.value[active.value]);
+const spec = computed(() => fields(current.value));
+const visibleFields = computed(() =>
+  [...spec.value.required, ...spec.value.optional].filter(
+    (k) => k !== "versionIds",
+  ),
+);
+const error = ref(""),
+  notice = ref(""),
+  snapshotError = ref(""),
+  loading = ref(false),
   loadFailed = ref(false),
   busy = ref(false);
 const plan = ref(null),
-  savedQuote = ref(""),
+  prepared = ref([]),
   runId = ref(""),
   result = ref(null);
 const history = computed(() =>
@@ -200,7 +406,23 @@ const history = computed(() =>
 );
 const paper = (id) => props.papers.find((p) => p.id === id);
 const title = (id) => paper(id)?.title || paper(id)?.filename || id;
-const block = computed(() => blocks.value.find((b) => b.id === blockId.value));
+const snapshotTitle = (id) =>
+  result.value?.preparation?.find((p) => p.versionId === id)?.title ||
+  title(id);
+const conditionText = (c) =>
+  Object.entries(c)
+    .map(
+      ([k, v]) =>
+        labels[k] +
+        " " +
+        (Array.isArray(v) ? v.map(title).join("、") : choices[k]?.[v] || v),
+    )
+    .join(" · ");
+const docs = ref({});
+const blocks = computed(() => docs.value[current.value.sourceId]?.blocks || []);
+const block = computed(() =>
+  blocks.value.find((b) => b.id === current.value.blockId),
+);
 const scope = computed(() => {
   try {
     return { pins: selection(props.papers, props.selectedIds) };
@@ -209,16 +431,96 @@ const scope = computed(() => {
   }
 });
 const signature = computed(() => scopeKey(props.projectId, scope.value.pins));
-const available = computed(
-  () =>
-    !loading.value &&
-    !scope.value.error &&
-    block.value &&
-    quote.value.trim() &&
-    question.value &&
-    subject.value &&
-    method.value,
-);
+function origin(item) {
+  const p = paper(item.sourceId),
+    doc = docs.value[item.sourceId];
+  if (
+    !p ||
+    !doc ||
+    !props.selectedIds.includes(p.id) ||
+    doc.pin !== pinFor(p.id)
+  )
+    throw new Error("原文修订已变化，请重新选取。");
+  const b = doc.blocks.find((b) => b.id === item.blockId);
+  return { quote: item.quote, anchor: originFromQuote(p, b, item.quote) };
+}
+function sourcesOf(item) {
+  const all = [...item.sources];
+  if (item.quote.trim()) all.push(origin(item));
+  for (const s of all)
+    if (paper(s.anchor.versionId)?.parseRevision !== s.anchor.parseRev)
+      throw new Error("绑定的原文修订已变化，请移除后重新确认。");
+  return [...new Map(all.map((s) => [JSON.stringify(s.anchor), s])).values()];
+}
+function build(item, draft = false) {
+  const sources = sourcesOf(item);
+  return {
+    sources,
+    body: serialize({ ...item, sources }, props.selectedIds, draft),
+  };
+}
+const validation = computed(() => {
+  if (loading.value || scope.value.error) return {};
+  const built = [];
+  for (const [i, item] of items.value.entries()) {
+    try {
+      built.push(build(item));
+    } catch (e) {
+      return { message: "命题 " + (i + 1) + " · " + e.message };
+    }
+  }
+  return { ready: true, built };
+});
+function bindSource() {
+  try {
+    current.value.sources = sourcesOf(current.value);
+    current.value.quote = "";
+  } catch (e) {
+    error.value = e.message;
+  }
+}
+function add() {
+  items.value.push({
+    ...row(),
+    sourceId: current.value.sourceId,
+    blockId: current.value.blockId,
+  });
+  active.value = items.value.length - 1;
+}
+function remove() {
+  const i = active.value;
+  active.value = Math.max(0, i - 1);
+  items.value.splice(i, 1);
+}
+function split() {
+  const parts = splitQuestions(current.value);
+  if (parts.length < 2) {
+    error.value = "请用问号、换行或分号区分各个问题。";
+    return;
+  }
+  items.value.splice(active.value, 1, ...parts);
+  notice.value = "已按问句拆分。请逐条确认原句、对象和条件。";
+}
+function merge() {
+  const previous = items.value[active.value - 1];
+  try {
+    const all = [...sourcesOf(previous), ...sourcesOf(current.value)];
+    previous.sources = [
+      ...new Map(all.map((s) => [JSON.stringify(s.anchor), s])).values(),
+    ];
+    previous.quote = "";
+    previous.text += " " + current.value.text;
+    remove();
+    notice.value =
+      "已保留两条命题的原文依据，沿用上一条的条件，请将问法整理为一个验证目标。";
+  } catch (e) {
+    error.value = e.message;
+  }
+}
+function resetSource() {
+  current.value.blockId = "";
+  current.value.quote = "";
+}
 let epoch = 0,
   readEpoch = 0,
   snapshotEpoch = 0,
@@ -234,59 +536,58 @@ function invalidate() {
     };
   plan.value = null;
   error.value = "";
+  notice.value = "";
   keys = {};
 }
-watch(
-  [signature, sourceId, blockId, quote, subject, method, question],
-  invalidate,
-  { flush: "sync" },
-);
+watch([signature, items], invalidate, { deep: true, flush: "sync" });
+function pinFor(id) {
+  return JSON.stringify(scope.value.pins.find((p) => p.versionId === id));
+}
 watch(
   signature,
   () => {
-    const pins = scope.value.pins;
-    if (!pins.some((v) => v.versionId === sourceId.value))
-      sourceId.value = pins[0]?.versionId || "";
+    const selected = scope.value.pins;
+    for (const item of items.value) {
+      if (
+        !selected.some((v) => v.versionId === item.sourceId) ||
+        (docs.value[item.sourceId] &&
+          docs.value[item.sourceId].pin !== pinFor(item.sourceId))
+      ) {
+        if (!selected.some((v) => v.versionId === item.sourceId))
+          item.sourceId = selected[0]?.versionId || "";
+        item.blockId = "";
+        item.quote = "";
+      }
+    }
   },
   { immediate: true, flush: "sync" },
 );
-watch(
-  () =>
-    JSON.stringify(
-      scope.value.pins.find((p) => p.versionId === sourceId.value),
-    ),
-  loadPaper,
-  { immediate: true },
-);
-watch(
-  blockId,
-  () => {
-    quote.value = "";
-  },
-  { flush: "sync" },
-);
+watch([current, () => pinFor(current.value.sourceId)], loadPaper, {
+  immediate: true,
+});
 async function loadPaper() {
-  const n = ++readEpoch;
-  blocks.value = [];
-  blockId.value = "";
-  quote.value = "";
+  const n = ++readEpoch,
+    item = current.value,
+    id = item.sourceId,
+    pin = pinFor(id);
   loading.value = false;
   loadFailed.value = false;
-  const id = sourceId.value;
-  if (!id || scope.value.error) return;
+  if (!pin) return;
+  const existing = docs.value[id];
+  if (existing?.pin === pin) {
+    item.blockId ||= existing.blocks[0].id;
+    return;
+  }
   loading.value = true;
   try {
     const doc = await request(root() + "/papers/" + id);
     if (n !== readEpoch) return;
-    if (
-      scopeKey(props.projectId, selection([doc], [id])) !==
-      scopeKey(props.projectId, selection(props.papers, [id]))
-    )
-      throw new Error("原文已更新，请刷新文献列表后重新选择。");
-    blocks.value = (doc.blocks || []).filter((b) => b.id && b.text?.trim());
-    if (!blocks.value.length)
-      throw new Error("这份文献暂时没有可定位的文字，请在文献库检查解析。");
-    blockId.value = blocks.value[0].id;
+    if (JSON.stringify(selection([doc], [id])[0]) !== pin)
+      throw new Error("原文已更新，请刷新列表后重新选择。");
+    const blocks = (doc.blocks || []).filter((b) => b.id && b.text?.trim());
+    if (!blocks.length) throw new Error("没有可定位的原文，请检查解析状态。");
+    docs.value[id] = { pin, blocks };
+    item.blockId = blocks[0].id;
   } catch (e) {
     if (n === readEpoch && e.code !== "STALE_CONTEXT") {
       error.value = e.message;
@@ -296,8 +597,8 @@ async function loadPaper() {
     if (n === readEpoch) loading.value = false;
   }
 }
-function post(path, body) {
-  const key = (keys[path] ??= crypto.randomUUID());
+function post(path, body, operation = path) {
+  const key = (keys[operation] ??= crypto.randomUUID());
   const endpoint = path === "plans" ? "plans?include=scope" : path;
   return request(root() + "/" + endpoint, {
     method: "POST",
@@ -324,39 +625,67 @@ async function execute(action) {
     busy.value = false;
   }
 }
-function preview() {
-  if (!available.value) return;
+async function register(entry, index) {
+  const c = await post("claims", entry.body, "claim-" + index);
+  if (
+    c.quotes.length !== entry.sources.length ||
+    c.quotes.some((v, i) => v !== entry.sources[i].quote)
+  )
+    throw new Error("定位原句与原文存在差异，请重新选取。");
+  return c;
+}
+function saveDraft() {
   execute(async (valid) => {
-    const origin = originFromQuote(
-      paper(sourceId.value),
-      block.value,
-      quote.value,
-    );
-    const c = await post("claims", {
-      text: question.value,
-      claimType: "EXISTS",
-      quantifier: "ANY",
-      conditions: {
-        object: subject.value,
-        method: method.value,
-        workType: "实验",
-      },
-      origins: [origin],
-    });
-    if (!valid()) return;
-    if (c.quotes[0] !== quote.value)
-      throw new Error("定位原句与原文存在差异，请重新选取。");
+    const c = await register(build(current.value, true), active.value);
+    if (valid())
+      notice.value =
+        "已保存命题 " +
+        c.claimId.slice(0, 8) +
+        (c.missingFields?.length
+          ? "。还需填写" + c.missingFields.map((k) => labels[k] || k).join("、")
+          : "。");
+  });
+}
+function preview() {
+  if (!validation.value.ready) return;
+  execute(async (valid) => {
+    const built = validation.value.built,
+      claims = [];
+    for (const [i, entry] of built.entries()) {
+      const c = await register(entry, i);
+      if (!valid()) return;
+      if (c.missingFields?.length)
+        throw new Error(
+          "命题 " +
+            (i + 1) +
+            " 还需填写" +
+            c.missingFields.map((k) => labels[k] || k).join("、"),
+        );
+      claims.push({ claimId: c.claimId, claimRev: c.claimRev });
+    }
     const value = await post("plans", {
       goal: "VERIFY",
       versions: scope.value.pins,
-      claims: [{ claimId: c.claimId, claimRev: c.claimRev }],
+      claims,
       grants: { externalSearch: false, generation: [], embedding: [], ocr: [] },
       ...(runId.value ? { parentRunId: runId.value } : {}),
       ...replacement,
     });
     if (valid()) {
       plan.value = value;
-      savedQuote.value = c.quotes[0];
+      prepared.value = built;
+    }
+  });
+}
+function retry() {
+  execute(async (valid) => {
+    await request(root() + "/tasks/" + runId.value + "/retry", {
+      method: "POST",
+      body: {},
+    });
+    if (valid()) {
+      emit("refresh");
+      await readRun();
     }
   });
 }
@@ -378,17 +707,20 @@ function openRun(id) {
 }
 async function readRun() {
   clearTimeout(timer);
+  snapshotError.value = "";
   const n = ++snapshotEpoch;
   if (!runId.value) return;
   try {
-    const value = await request(root() + "/runs/" + runId.value + "?include=scope");
+    const value = await request(
+      root() + "/runs/" + runId.value + "?include=scope",
+    );
     if (n !== snapshotEpoch) return;
     result.value = value;
     if (["QUEUED", "RUNNING"].includes(value.status))
       timer = setTimeout(readRun, 1800);
   } catch (e) {
     if (n === snapshotEpoch && e.code !== "STALE_CONTEXT")
-      error.value = e.message;
+      snapshotError.value = e.message;
   }
 }
 function coverageNotes(source) {
@@ -482,7 +814,7 @@ summary {
   line-height: 1.7;
 }
 .scope details {
-  max-height: 220px;
+  max-height: 340px;
   overflow: auto;
 }
 .scope summary {
@@ -543,5 +875,41 @@ summary {
   .scope {
     padding: 14px;
   }
+}
+.questions button[aria-pressed] {
+  border: 1px solid #cadfdb;
+  color: #20584f;
+  background: #fff;
+  padding: 7px 12px;
+  font: inherit;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.questions button[aria-pressed="true"] {
+  background: #17695c;
+  border-color: #17695c;
+  color: white;
+}
+.scope label.tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.scope .tick input {
+  width: 16px;
+}
+.scope fieldset {
+  min-width: 0;
+  border: 1px solid #dce6e4;
+  border-radius: 8px;
+}
+.scope .bound {
+  padding: 8px 12px;
+  background: #f7f9f8;
+}
+.scope .changes {
+  border-block: 1px solid #cddbd9;
+  padding: 10px 0;
 }
 </style>
