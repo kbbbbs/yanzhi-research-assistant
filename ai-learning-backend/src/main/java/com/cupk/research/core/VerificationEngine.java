@@ -13,7 +13,10 @@ import static com.cupk.research.core.VerificationProblem.*;
  * leave this process. A completed version is the durable unit of recovery.
  */
 final class VerificationEngine {
-    static final String RULES="V1.1-local-1";
+    static final String RULES="V1.1-local-2";
+    static boolean readableRules(Object value) {
+        return RULES.equals(value) || "V1.1-local-1".equals(value);
+    }
     private static final String SLICE="verification_slice", REVIEW="verification_review";
     static final String EVIDENCE="verification_evidence";
     private static final List<String> TOOLS=List.of("prepare","select","retrieve","check","decide","finalize");
@@ -416,10 +419,11 @@ final class VerificationEngine {
     void populate(String project,Map<String,Object> plan,Map<String,Object> task,Map<String,Object> view,
                   boolean scopeValid) {
         var scope=required(plan,"scopeId");
-        var initial=store.find(project,REVIEW,key(scope,"INITIAL",RULES));
+        String rules=required(plan,"rules");
+        var initial=store.find(project,REVIEW,key(scope,"INITIAL",rules));
         boolean published=published(task);
         boolean previousPartial="PARTIAL".equals(map(task,"result").get("status"));
-        var complete=published || previousPartial?store.find(project,REVIEW,key(scope,"FINAL",RULES)):null;
+        var complete=published || previousPartial?store.find(project,REVIEW,key(scope,"FINAL",rules)):null;
         view.put("scopeValid",scopeValid);
         view.put("timeline",task.getOrDefault("timeline",List.of()));
         view.put("steps",plan.get("steps"));

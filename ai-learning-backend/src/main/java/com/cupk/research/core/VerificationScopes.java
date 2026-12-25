@@ -224,6 +224,7 @@ public class VerificationScopes {
         var plan=store.get(project,PLAN,id);
         if (!Objects.equals(positive(input,"planRev"),plan.get("planRev"))) throw stale();
         if (plan.containsKey("receipt")) return map(plan,"receipt");
+        if (!VerificationEngine.RULES.equals(plan.get("rules"))) throw stale();
         revalidate(project,plan);
         var task=tasks.submit(project,owner,TASK,Map.of("planId",id,"planRev",plan.get("planRev"),"scopeId",plan.get("scopeId")));
         var receipt=Map.of("runId",task.get("id"),"scopeId",plan.get("scopeId"),"attempt",1,"status","QUEUED");
@@ -259,7 +260,10 @@ public class VerificationScopes {
         String scope=required(payload,"scopeId");
         if(!scope.equals(map(task,"input").get("scopeId")) || !id.equals(payload.get("evidenceId")))
             throw new ResponseStatusException(NOT_FOUND);
-        var initial=store.find(project,"verification_review",VerificationEngine.key(scope,"INITIAL",VerificationEngine.RULES));
+        var plan=store.get(project,PLAN,required(map(task,"input"),"planId"));
+        if(!scope.equals(plan.get("scopeId")) || !VerificationEngine.readableRules(plan.get("rules")))
+            throw new ResponseStatusException(NOT_FOUND);
+        var initial=store.find(project,"verification_review",VerificationEngine.key(scope,"INITIAL",required(plan,"rules")));
         if(initial==null || rows(initial,"decisions").stream().noneMatch(d->ResearchOperations.stringList(d.get("evidenceIds")).contains(id)))
             throw new ResponseStatusException(NOT_FOUND);
         return payload;
@@ -290,6 +294,9 @@ public class VerificationScopes {
                 catch (VerificationProblem | ResponseStatusException stale) { valid=false; }
             }
             engine.populate(project,plan,task,view,valid);
+        } else if(VerificationEngine.readableRules(plan.get("rules"))){
+            view.put("readOnly",true);
+            engine.populate(project,plan,task,view,false);
         }
         return view;
     }
