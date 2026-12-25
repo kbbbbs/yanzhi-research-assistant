@@ -51,7 +51,7 @@ final class FrozenSources {
     private String fingerprint(Map<String,Object> p) {
         var relevant = new TreeMap<String,Object>();
         for (String k : List.of("documentVersion","sourceVersion","status","pageCount","pages","failedPages","blocks","tables",
-                "references","sourceVersionEvidence","year","published","metadata","doi","arxivId","textFingerprint","title",
+                "references","citationMarkers","sourceVersionEvidence","year","published","metadata","doi","arxivId","textFingerprint","title",
                 "publicationDate","dateBasis","dateSource","publishedAt")) {
             if (p.containsKey(k)) relevant.put(k,p.get(k));
         }

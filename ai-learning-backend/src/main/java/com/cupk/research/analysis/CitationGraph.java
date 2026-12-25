@@ -81,7 +81,7 @@ public final class CitationGraph {
                 "algorithm", Map.of("pageRankDamping", .85, "pageRankTolerance", 1e-10, "betweenness", "directed Brandes, normalized"));
     }
 
-    private static double[] pageRank(List<Set<Integer>> adjacency) {
+    static double[] pageRank(List<Set<Integer>> adjacency) {
         int n = adjacency.size();
         double[] rank = new double[n];
         if (n == 0) return rank;

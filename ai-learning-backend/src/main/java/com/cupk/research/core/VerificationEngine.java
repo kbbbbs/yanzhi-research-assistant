@@ -1,5 +1,7 @@
 package com.cupk.research.core;
 
+import com.cupk.research.analysis.ReadingPriorities;
+
 import java.time.Instant;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +47,8 @@ final class VerificationEngine {
 
     private record Source(Map<String,Object> identity,Map<String,Object> date,String work,
                           Set<String> matchingClaims) {}
-    private record Selection(Map<String,Source> sources,List<Map<String,Object>> starts,Set<String> ambiguous) {}
+    private record Selection(Map<String,Source> sources,List<Map<String,Object>> starts,Set<String> ambiguous,
+                             Map<String,ReadingPriorities.Origin> cues,Map<String,Set<String>> origins) {}
 
     /** Connected identifiers are resolved before dating any claim. A bridge cannot
      * silently overrule an explicit separation or contradictory identifiers. */
@@ -85,6 +88,7 @@ final class VerificationEngine {
     // Retain identity metadata only. A hundred PDF bodies need not be resident at once.
     private Selection select(String project,Map<String,Object> plan,List<Map<String,Object>> claims) {
         Map<String,Source> selected=new LinkedHashMap<>();
+        var links=new HashMap<String,List<ReadingPriorities.Link>>();
         for(var pin:rows(plan,"versions")) {
             String id=required(pin,"versionId");
             var doc=sources.pinned(project,plan,pin);
@@ -92,6 +96,7 @@ final class VerificationEngine {
             for(String f:List.of("id","title","doi","arxivId","metadata","workId","workRev","sha256",
                     "duplicateDecision","matchedVersionId","sourceVersion"))
                 if(doc.containsKey(f))identity.put(f,doc.get(f));
+            links.put(id,ReadingPriorities.references(doc));
             var matches=new HashSet<String>();
             for(var c:claims) for(var origin:rows(c,"origins")){
                 if(id.equals(origin.get("versionId")) || ResearchChronology.containsOrigin(doc,required(origin,"quote")))
@@ -118,7 +123,20 @@ final class VerificationEngine {
             start.put("versionIds",dateVersions);
             starts.add(start);
         }
-        return new Selection(selected,starts,ambiguous);
+        var cues=new LinkedHashMap<String,ReadingPriorities.Origin>();
+        selected.forEach((id,source)->{
+            var identifiers=new LinkedHashMap<>(source.identity());
+            identifiers.putAll(ResearchChronology.identifiers(source.identity()));
+            cues.put(id,ReadingPriorities.entry(source.work(),identifiers,links.get(id),
+                    Objects.toString(source.date().get("start"),"")));
+        });
+        var origins=new HashMap<String,Set<String>>();
+        for(var claim:claims){
+            var works=new HashSet<String>();
+            for(var anchor:rows(claim,"origins"))works.add(selected.get(required(anchor,"versionId")).work());
+            origins.put(required(claim,"id"),works);
+        }
+        return new Selection(selected,starts,ambiguous,cues,origins);
     }
 
     private boolean isOriginWork(Source candidate, Map<String,Object> claim, Map<String,Source> sources) {
@@ -390,7 +408,10 @@ final class VerificationEngine {
         if(retryChecks>0)detail+="。重查 "+retryChecks+" 项缺页记录";
         ctx.step("s3",detail,"SUCCEEDED",70);
         revalidate.run();
-        var traces=checked.stream().flatMap(Collection::stream).map(row->map(row,"trace")).toList();
+        // Reading order is distinct from manifest and recovery order. Preserve every checked row.
+        var traces=checked.stream().flatMap(Collection::stream)
+                .<Map<String,Object>>map(row->new LinkedHashMap<>(map(row,"trace"))).toList();
+        ReadingPriorities.annotate(selection.cues(),selection.origins(),traces);
         var initial=judge(project,scope,"INITIAL",claims,checked,selection.starts(),traces,attempt);
         ctx.step("s4","初核完成，尚无可采用句","SUCCEEDED",80);
         if(partial && initial.stream().allMatch(d->"PENDING".equals(d.get("verdict"))))
