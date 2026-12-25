@@ -52,9 +52,13 @@ final class FrozenSources {
         var relevant = new TreeMap<String,Object>();
         for (String k : List.of("documentVersion","sourceVersion","status","pageCount","pages","failedPages","blocks","tables",
                 "references","sourceVersionEvidence","year","published","metadata","doi","arxivId","textFingerprint","title",
-                "matchedVersionId","publicationDate","dateBasis","dateSource","publishedAt")) {
+                "publicationDate","dateBasis","dateSource","publishedAt")) {
             if (p.containsKey(k)) relevant.put(k,p.get(k));
         }
+        // A preference update may reverse the comparison pair without changing
+        // membership. Only a declared separation affects scholarly identity here.
+        if ("INDEPENDENT".equals(p.get("duplicateDecision")))
+            relevant.put("independentFrom",p.get("matchedVersionId"));
         return digest(relevant);
     }
 
