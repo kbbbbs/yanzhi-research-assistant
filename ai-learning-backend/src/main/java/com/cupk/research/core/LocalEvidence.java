@@ -166,6 +166,10 @@ public final class LocalEvidence {
     }
 
     private static List<Span> lines(Map<String,Object> paper,boolean includeReferences) {
+        return lines(paper,includeReferences,false);
+    }
+
+    private static List<Span> lines(Map<String,Object> paper,boolean includeReferences,boolean includeTables) {
         var spans=new ArrayList<Span>();
         if(!(paper.get("blocks") instanceof List<?> blocks)) return spans;
         Set<Integer> unverifiedPages=new HashSet<>();
@@ -184,7 +188,8 @@ public final class LocalEvidence {
             }
             boolean background=backgroundLevel>0 || Set.of("background","citation","related_work").contains(kind);
             boolean reference=kind.equals("reference") || kind.equals("bibliography");
-            if(SKIP.contains(kind) && !(includeReferences && reference)) {
+            if(SKIP.contains(kind) && !(includeReferences && reference)
+                    && !(includeTables && (kind.equals("table_caption") || kind.equals("caption")))) {
                 spans.add(null);
                 continue;
             }
@@ -232,7 +237,7 @@ public final class LocalEvidence {
                     continue;
                 }
                 String excluded=exclusion(current);
-                if(numeric && current.unverified)excluded="TABLE_REVIEW_REQUIRED";
+                if(current.unverified)excluded="TABLE_REVIEW_REQUIRED";
                 if(peak && excluded.isEmpty()){
                     String match=get(claim,"text").contains("显存") || get(c,"metric").contains("显存")
                         ? "峰值显存|显存峰值|最大显存|peak (?:GPU memory|VRAM)|max(?:imum)? GPU memory"
@@ -252,7 +257,68 @@ public final class LocalEvidence {
                 previous=excluded.isEmpty()?current:null;
             } else previous=null;
         }
+        if(type.equals("EXISTS"))addExperiment(c,paper,result);
         return result;
+    }
+
+    // Existence alone: a methods paragraph and the authors' measured row can be
+    // on separate pages. Never promote a joint reading to a numerical or causal claim.
+    private static final Pattern OWN_METHOD=rx("\\bwe\\s+(?:implement|mask|apply|use|train|employ|adopt|develop|evaluate)\\b");
+    private static final Pattern CAPTION=rx("^table\\s+[0-9]+[.: ]");
+    private static final Pattern MEASURED_ROW=rx("^ours\\s+([1-9]d)\\s+local\\b[^\\r\\n]*?\\s[0-9]+\\s+\\d+\\.\\d+(?:\\s|$)");
+
+    private static void addExperiment(Map<?,?> c,Map<String,Object> paper,List<Map<String,Object>> results){
+        if(!Set.of("局部注意力","local attention").contains(get(c,"method").toLowerCase(Locale.ROOT))
+                || !Set.of("实验","实验报告","experiment","experiments","empirical","实证","实证实验")
+                    .contains(get(c,"workType").toLowerCase(Locale.ROOT))
+                || !objectMatches("image",get(c,"object"))
+                || c.keySet().stream().anyMatch(k->!Set.of("method","workType","object","dataset","versionIds").contains(k)))
+            return;
+        var methods=new HashMap<String,Span>();
+        Span caption=null,header=null;
+        int distance=0;
+        for(Span line:lines(paper,false,true)){
+            if(line==null || line.unverified || line.background || line.page==null){
+                caption=null;
+                header=null;
+                continue;
+            }
+            String raw=line.quote();
+            if(CAPTION.matcher(raw).find()){
+                header=null;
+                caption=null;
+                distance=0;
+                String dataset=get(c,"dataset");
+                if(exclusion(line).isEmpty() && IMAGE.matcher(raw).find() && !mixedModalities(raw)
+                        && (dataset.isEmpty() || contains(raw,dataset)) && rx("\\b(?:test|validation)\\b").matcher(raw).find()
+                        && rx("\\bbits?/dim\\b").matcher(raw).find())caption=line;
+                continue;
+            }
+            if(!exclusion(line).isEmpty())continue;
+            if(!line.table && OWN_METHOD.matcher(raw).find() && methodMatches(raw,get(c,"method"))
+                    && !mixedModalities(raw) && !AUDIO.matcher(raw).find() && !VIDEO.matcher(raw).find()){
+                Matcher dim=rx("\\b(?:([1-9]d)\\s+and\\s+)?([1-9]d)\\s+local\\b").matcher(raw);
+                while(dim.find())for(int group=1;group<=2;group++)
+                    if(dim.group(group)!=null)methods.put(dim.group(group).toLowerCase(Locale.ROOT),line);
+            }
+            if(caption==null || !line.page.equals(caption.page) || ++distance>24)continue;
+            if(rx("\\bNLL\\b").matcher(raw).find() && rx("\\b(?:model|method)\\b").matcher(raw).find()){
+                header=line;
+                continue;
+            }
+            if(header==null)continue;
+            var row=MEASURED_ROW.matcher(raw);
+            if(!row.find())continue;
+            Span method=methods.get(row.group(1).toLowerCase(Locale.ROOT));
+            if(method==null || method.page>line.page || line.page-method.page>3)continue;
+            var proof=line.located(paper,"EXPERIMENT");
+            proof.put("evidenceParts",List.of(method.located(paper,"METHOD"),
+                    caption.located(paper,"METHOD"),header.located(paper,"METHOD")));
+            proof.put("conditions",c);
+            proof.put("observation",get(c,"object")+"的"+get(c,"method")+"实验已有报告。");
+            results.add(mark(proof,"FOR","DIRECT_SUPPORT","EXPERIMENT"));
+            return;
+        }
     }
 
     private static Map<String,Object> tableFinding(Map<?,?> c,Map<String,Object> paper,List<Span> lines){

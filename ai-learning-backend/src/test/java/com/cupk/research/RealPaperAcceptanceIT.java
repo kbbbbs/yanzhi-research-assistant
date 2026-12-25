@@ -128,8 +128,8 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         assertEquals(b.get("decisions"),previous.get("decisions"));
         var pages=new TreeSet<Integer>();
         for(var id:verdicts.getFirst().path("evidenceIds")){
-            var req=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(root+"/evidence/"+id.asText());
-            var res=http.perform(req.header("Authorization",owner)).andReturn().getResponse();
+            var evidenceRequest=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(root+"/evidence/"+id.asText());
+            var res=http.perform(evidenceRequest.header("Authorization",owner)).andReturn().getResponse();
             assertEquals(200,res.getStatus());
             var item=json.readTree(res.getContentAsByteArray());
             if("FOR".equals(item.path("direction").asText()) && ft.get("id").equals(item.at("/anchor/versionId").asText()))
