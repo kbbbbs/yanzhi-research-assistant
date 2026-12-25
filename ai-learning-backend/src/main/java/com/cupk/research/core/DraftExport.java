@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 final class DraftExport {
     private DraftExport() {}
 
-    private record Paragraph(String id, String text, List<Integer> numbers) {}
+    private record Paragraph(String id, String text, List<Integer> numbers, String reviewReason) {}
     private record Reference(int number, List<Map<String,Object>> excerpts) {}
     private record Selection(List<Paragraph> included, List<Map<String,String>> excluded,
                              Map<String,Reference> works, boolean hasBody) {}
@@ -49,7 +49,9 @@ final class DraftExport {
                 if (previous == null) ref.excerpts().add(src);
                 else if (!previous.equals(src)) throw new IllegalArgumentException("同一证据编号对应不同材料");
             }
-            included.add(new Paragraph(id,text,List.copyOf(cites)));
+            String reason = work && "INVALIDATED".equals(status)
+                    ? value(DraftProof.reviewIssue(line), "message") : "";
+            included.add(new Paragraph(id,text,List.copyOf(cites),reason));
             if ("BODY".equals(line.getOrDefault("kind","BODY"))) hasBody = true;
         }
         return new Selection(included,List.copyOf(excluded),works,hasBody);
@@ -104,6 +106,8 @@ final class DraftExport {
             out.append(plain(paragraph.text()));
             for (int n : paragraph.numbers()) out.append(" [").append(n).append(']');
             out.append("\n\n");
+            if (!paragraph.reviewReason().isBlank())
+                out.append("复核原因：").append(plain(paragraph.reviewReason())).append("\n\n");
         }
         if (!selection.works().isEmpty()) out.append("## 来源\n\n");
         for (var entry : selection.works().entrySet()) {

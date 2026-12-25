@@ -1,8 +1,9 @@
 import { test, expect } from "@playwright/test";
+import { readFile, writeFile } from "node:fs/promises";
 
 test("local papers keep separate versions and a confirmed scope excludes an unselected study", async ({
   page,
-}) => {
+}, testInfo) => {
   test.skip(
     !process.env.RESEARCH_LIVE_TEST,
     "Needs an isolated research backend.",
@@ -101,4 +102,121 @@ test("local papers keep separate versions and a confirmed scope excludes an unse
   await expect(final.locator(".check-row")).toHaveCount(2);
   await expect(final).not.toContainText("unselected-study");
   await expect(final).toContainText("后续研究 0");
+  const received = page.waitForEvent("download");
+  await button("下载核验结果 Markdown").click();
+  const download = await received;
+  expect(download.suggestedFilename()).toBe(`核验结果-${run.runId || run.id}.md`);
+  const exported = testInfo.outputPath("核验结果.md");
+  await download.saveAs(exported);
+  const body = await readFile(exported, "utf8");
+  for (const edition of run.versions) expect(body).toContain(edition.versionId);
+  expect(body).toContain("future ablation experiment");
+  expect(body).toMatch(/第\s*1\s*页/);
+  expect(body).not.toContain("unselected-study");
+});
+
+function twoPagePdf(quote) {
+  const pages = ["First page for the offline research reader.", quote];
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+  ];
+  for (const [i, text] of pages.entries()) {
+    const contents = `BT /F1 14 Tf 72 670 Td (${text}) Tj ET\n`;
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents ${4 + 2 * i} 0 R >>`,
+      `<< /Length ${contents.length} >>\nstream\n${contents}endstream`,
+    );
+  }
+  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  let document = "%PDF-1.4\n";
+  const offsets = [0];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(document.length);
+    document += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = document.length;
+  document += `xref\n0 ${offsets.length}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) {
+    document += String(offset).padStart(10, "0") + " 00000 n \n";
+  }
+  document += `trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(document, "ascii");
+}
+
+test("P06 reopens a real second PDF page and preserves a text-only location", async ({ page }, testInfo) => {
+  test.skip(!process.env.RESEARCH_LIVE_TEST, "Needs an isolated research backend.");
+  test.setTimeout(150000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const quote = "A grounded paragraph reports a repeated image measurement.";
+  await page.goto("/");
+  await page.getByPlaceholder("请输入用户名").fill(process.env.RESEARCH_TEST_USER || "teacher");
+  await page.getByPlaceholder("请输入密码").fill(process.env.RESEARCH_TEST_PASSWORD);
+  await button("登录").click();
+  await button("＋ 新建项目").click();
+  await page.getByPlaceholder("例如，视觉语言模型文献研究").fill("Reader " + Date.now());
+  await button("创建项目").click();
+  await button("进入论文库").click();
+  await page.locator('input[type="file"][multiple]').setInputFiles([
+    { name: "OriginalPages.pdf", mimeType: "application/pdf", buffer: twoPagePdf(quote) },
+    { name: "TextOnly.txt", mimeType: "text/plain", buffer: Buffer.from(quote) },
+  ]);
+  const rows = page.locator(".paper-row");
+  await expect(rows.locator(".status-pill").filter({ hasText: /可阅读|部分完成/ })).toHaveCount(2, { timeout: 50000 });
+  const proof = {};
+  for (const [kind, name, number] of [["pdf", "OriginalPages", 2], ["text", "TextOnly", 1]]) {
+    await rows.filter({ hasText: name }).getByRole("button", { name: "阅读", exact: true }).click();
+    if (kind === "pdf") {
+      await expect(page.locator(".reader-shell canvas")).toBeVisible();
+      await button("下一页").click();
+      await expect(page.locator(".pager input")).toHaveValue("2");
+    }
+    const selector = kind === "pdf" ? ".textLayer span" : ".source-paragraph";
+    const text = page.locator(selector).filter({ hasText: quote }).first();
+    await expect(text).toBeAttached();
+    await text.evaluate((el, selected) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const start = node.textContent.indexOf(selected);
+        if (start < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + selected.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        return;
+      }
+      throw new Error("Source quote missing");
+    }, quote);
+    await expect(page.locator(".selection-card small")).toHaveText(quote);
+    await button("核验选段").click();
+    await expect(page.locator(".scope .bound blockquote")).toHaveText(quote);
+    await button("回到选段").click();
+    await expect(page.locator(".reading-block.active")).toContainText(quote);
+    await expect(page.locator(".pager input")).toHaveValue(String(number));
+    const box = page.locator(".source-highlight");
+    if (kind === "pdf" && await box.count()) {
+      const highlight = await box.boundingBox();
+      const line = await page.locator(".textLayer span").filter({ hasText: quote }).first().boundingBox();
+      expect(highlight.width).toBeGreaterThan(0);
+      expect(highlight.height).toBeGreaterThan(0);
+      expect(highlight.x).toBeLessThan(line.x + line.width);
+      expect(highlight.x + highlight.width).toBeGreaterThan(line.x);
+      expect(highlight.y).toBeLessThan(line.y + line.height);
+      expect(highlight.y + highlight.height).toBeGreaterThan(line.y);
+      proof.pdf = { page: number, quote, mode: "overlapping-box", highlight, line };
+    } else {
+      await expect(box).toHaveCount(0);
+      await expect(page.locator(".location-message")).toContainText("暂无可靠坐标");
+      await expect(page.locator(".location-message")).toContainText(quote);
+      proof[kind] = { page: number, quote, mode: "page-and-quote" };
+    }
+    if (kind === "pdf") {
+      await page.locator(".reader-shell").screenshot({ path: testInfo.outputPath("pdf-page-two.png") });
+      await button("← 论文库").click();
+    }
+  }
+  await writeFile(testInfo.outputPath("reader-location.json"), JSON.stringify(proof));
 });

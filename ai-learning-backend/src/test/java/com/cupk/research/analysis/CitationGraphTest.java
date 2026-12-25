@@ -43,5 +43,14 @@ class CitationGraphTest {
             Map.<String,Object>of("id", "b", "title", "Follow up", "references", List.of(Map.of("raw", "Smith. Graph networks for scientific discovery. 2020."))),
             Map.<String,Object>of("id", "c", "title", "Different", "references", List.of(Map.of("doi", "10.1/conflicting", "title", "Graph networks for scientific discovery", "raw", "Graph networks for scientific discovery"))));
         assertEquals(1, ((List<?>)CitationGraph.build(papers).get("edges")).size());
+        var shortTitle = Map.<String,Object>of("id", "s", "title", "题名　短篇模型研究");
+        var citing = Map.<String,Object>of("id", "p", "references", List.of(
+                Map.of("raw", "课题组. 短篇模型研究. 2020."),
+                Map.of("raw", "课题组. 新的短篇模型研究进展. 2020.")));
+        var graph = CitationGraph.build(List.of(shortTitle, citing));
+        assertEquals(1, ((List<?>) graph.get("edges")).size());
+        assertEquals(1, ((List<?>) graph.get("unresolvedReferences")).size());
+        var other = Map.<String,Object>of("id", "u", "title", "短篇模型研究");
+        assertTrue(((List<?>) CitationGraph.build(List.of(shortTitle, other, citing)).get("edges")).isEmpty());
     }
 }

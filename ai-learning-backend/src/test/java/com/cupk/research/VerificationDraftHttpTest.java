@@ -145,6 +145,57 @@ class VerificationDraftHttpTest extends VerificationHttpFixture {
         assertEquals(2,read(first+"?include=details").get("revisions").size());
     }
 
+    @Test void wrongConfigurationWithTheActualMeasurementKeepsOnlyTheIndependentAudioCitation() throws Exception {
+        create();
+        var adopted=send(owner,path+"/insert",key(),insert(1,0,2),200);
+        var image=adopted.at("/lines/0");
+        var audio=adopted.at("/lines/1");
+        assertEquals("VERIFIED",image.get("status").asText());
+        assertEquals("VERIFIED",audio.get("status").asText());
+        String original=download(owner,preview(2,"VERIFIED"),200);
+        String imageSource=json.valueToTree(d1).path("blocks").toString();
+        assertTrue(imageSource.contains("均为八层") && imageSource.contains("3.00 bits/dim"));
+        assertTrue(original.contains("3.00 bits/dim"));
+        assertTrue(original.contains("TestAudio") && original.contains("2.80 bits/dim"));
+
+        String mismatched=image.get("text").asText()+" 十六层配置下，Local-A 的测试集 NLL 为 3.00 bits/dim。";
+        var saved=edit(2,List.of(line(image,mismatched),line(audio,audio.get("text").asText())),200);
+        assertEquals("INVALIDATED",saved.at("/lines/0/status").asText());
+        assertEquals("VERIFIED",saved.at("/lines/1/status").asText());
+        assertEquals(audio.get("lineRev"),saved.at("/lines/1/lineRev"));
+        var issues=read(path+"?include=details").get("reviewIssues");
+        assertEquals(1,issues.size());
+        assertEquals(image.get("lineId"),issues.get(0).get("lineId"));
+        assertTrue(json.convertValue(issues.get(0).get("reasonCodes"),List.class).contains("CHECK_CONFIGURATION"));
+        String reason=issues.get(0).get("message").asText();
+        assertFalse(reason.isBlank());
+
+        var workTicket=preview(3,"WORK");
+        String work=download(owner,workTicket,200);
+        assertTrue(work.contains("待核") && work.contains("十六层配置") && work.contains("3.00 bits/dim"));
+        assertTrue(work.contains(reason),"Working manuscript must retain the server's configuration review reason");
+        var vetted=preview(3,"VERIFIED");
+        assertEquals(List.of(audio.get("lineId").asText()),json.convertValue(vetted.get("included"),List.class));
+        assertEquals(image.get("lineId"),vetted.at("/excluded/0/lineId"));
+        assertEquals(List.of(d2.get("id")),json.convertValue(vetted.get("referenceIds"),List.class));
+        String verified=download(owner,vetted,200);
+        assertTrue(verified.contains(audio.get("text").asText()) && verified.contains("TestAudio"));
+        assertTrue(verified.contains("2.80 bits/dim") && verified.contains(d2.get("id").toString()));
+        assertFalse(verified.contains("十六层配置") || verified.contains("3.00 bits/dim")
+                || verified.contains(d1.get("id").toString()));
+        assertEquals(adopted,read(path+"?rev=2"));
+        String receipt=System.getProperty("research.acceptance.receipt");
+        if(receipt!=null){
+            var proof=Map.of("controlledSource","D06/D1","trueConfiguration","八层","editedConfiguration","十六层",
+                    "actualMeasurement","3.00 bits/dim","reviewCodes",issues.get(0).get("reasonCodes"),
+                    "workRetainsReason",work.contains(reason),"verifiedIncluded",vetted.get("included"),
+                    "verifiedExcluded",vetted.get("excluded"),"referenceIds",vetted.get("referenceIds"),
+                    "independentMeasurement","2.80 bits/dim");
+            java.nio.file.Files.writeString(java.nio.file.Path.of(receipt).resolveSibling("wrong-config-draft.json"),
+                    json.writeValueAsString(proof),java.nio.file.StandardOpenOption.CREATE_NEW);
+        }
+    }
+
     @Test void failingBibliographyRollsBackDraftHistoryAndReceipt() throws Exception {
         var empty=create();
         var req=insert(1,0);

@@ -15,9 +15,9 @@ import static com.cupk.research.core.VerificationProblem.*;
  * leave this process. A completed version is the durable unit of recovery.
  */
 final class VerificationEngine {
-    static final String RULES="V1.1-local-3";
+    static final String RULES="V1.1-local-4";
     static boolean readableRules(Object value) {
-        return RULES.equals(value) || "V1.1-local-2".equals(value) || "V1.1-local-1".equals(value);
+        return RULES.equals(value) || "V1.1-local-3".equals(value) || "V1.1-local-2".equals(value) || "V1.1-local-1".equals(value);
     }
     private static final String SLICE="verification_slice", REVIEW="verification_review";
     static final String EVIDENCE="verification_evidence";

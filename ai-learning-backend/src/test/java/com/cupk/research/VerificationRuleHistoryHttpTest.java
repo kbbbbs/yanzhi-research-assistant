@@ -11,6 +11,7 @@ class VerificationRuleHistoryHttpTest extends VerificationHttpFixture {
         return UUID.nameUUIDFromBytes(String.join("/",scope,stage,rules).getBytes(StandardCharsets.UTF_8)).toString();
     }
     @Test void previousRulesRemainReadableWithoutConferringWritePrivileges() throws Exception {
+        verifyArchivedRules("V1.1-local-3");
         verifyArchivedRules("V1.1-local-1");
     }
     @Test void preGroupingSnapshotsAreReadOnlyAndIsolatedByOwner() throws Exception {

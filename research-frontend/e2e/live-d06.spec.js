@@ -244,4 +244,47 @@ test("D06 and T08 real adoption, evidence conflict, editing and both Markdown do
   proof.emptyVerified = empty.downloadable;
   proof.noTicket = !Object.hasOwn(empty, "ticket");
   await writeFile(testInfo.outputPath("writing-safety.json"), JSON.stringify(proof));
+  if (process.env.RESEARCH_TEST_EXPIRED_SESSION) {
+    const saved = await (await page.request.get(draft, {headers:auth})).json();
+    const privateText = "只在本标签页的未同步修改 " + randomUUID();
+    const login = async (name) => {
+      await page.getByPlaceholder("请输入用户名").fill(name);
+      await page.getByPlaceholder("请输入密码").fill(process.env.RESEARCH_TEST_PASSWORD);
+      await button("登录").click();
+    };
+    const expireSave = async (text) => {
+      await page.route(draft, async (route) => {
+        if (route.request().method() !== "PUT") return route.fallback();
+        await route.continue({headers:{...await route.request().allHeaders(),
+          authorization:"Bearer " + process.env.RESEARCH_TEST_EXPIRED_SESSION}});
+      });
+      const reply = page.waitForResponse(r => r.url() === draft && r.request().method() === "PUT");
+      await label("第 1 句").fill(text);
+      await button("保存修改").click();
+      expect((await reply).status()).toBe(401);
+      await page.unroute(draft);
+      await expect(page.getByText("登录已失效，请重新登录。")).toBeVisible();
+    };
+    await expireSave(privateText);
+    await login("teacher");
+    await expect(button("恢复到编辑区")).toBeVisible();
+    expect(await (await page.request.get(draft, {headers:auth})).json()).toEqual(saved);
+    await button("恢复到编辑区").click();
+    await expect(label("第 1 句")).toHaveValue(privateText);
+    expect(await (await page.request.get(draft, {headers:auth})).json()).toEqual(saved);
+    await expireSave(privateText + " 第二次");
+    await login("admin");
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect(button("恢复到编辑区")).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText(privateText);
+    const foreign = await page.evaluate(async (path) => {
+      const response = await fetch(path, {headers:{Authorization:"Bearer " + sessionStorage.getItem("research-token")}});
+      return [response.status, (await response.json()).code];
+    }, new URL(draft).pathname);
+    expect(foreign).toEqual([404, "NOT_FOUND"]);
+    await writeFile(testInfo.outputPath("session-recovery.json"), JSON.stringify({
+      rejectedSaves:[401,401], serverRevision:saved.draftRev, unchanged:true, restoredByOwner:true,
+      otherAccountRecovery:false, otherAccountDraft:foreign,
+    }));
+  }
 });

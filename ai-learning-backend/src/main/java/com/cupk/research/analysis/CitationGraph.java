@@ -2,10 +2,13 @@ package com.cupk.research.analysis;
 
 import java.util.*;
 import java.util.regex.Pattern;
+import com.cupk.research.documents.ScholarlyStructureParser;
 
 /** Directed bibliographic graph. Only explicit reference identity creates an edge. */
 public final class CitationGraph {
     private CitationGraph() { }
+    private static final Pattern AUTHOR_TITLE_YEAR = Pattern.compile(
+            "^[^.。]{1,250}[.。]\\h*([^.。]{1,350})[.。]\\h*(?:18|19|20)\\d{2}[a-z]?[.。]?\\h*$");
     private static final Pattern DOI_PREFIX = Pattern.compile("^(?:https?://(?:dx\\.)?doi\\.org/|doi:\\s*)", Pattern.CASE_INSENSITIVE);
 
     public static Map<String,Object> build(List<Map<String,Object>> papers) {
@@ -37,10 +40,16 @@ public final class CitationGraph {
                 }
                 matches.removeIf(target -> !compatibleStrongIdentity(reference, papers.get(target)));
                 if (matches.isEmpty()) {
-                    String raw = normalizedTitle(text(reference, "raw"));
+                    String printed = text(reference, "raw");
+                    String raw = normalizedTitle(printed);
+                    var fields = AUTHOR_TITLE_YEAR.matcher(printed);
+                    String exactTitle = fields.matches() ? normalizedTitle(fields.group(1)) : "";
                     for (int target = 0; target < papers.size(); target++) {
-                        String title = normalizedTitle(text(papers.get(target), "title"));
-                        if (title.length() >= 16 && raw.contains(title) && compatibleStrongIdentity(reference, papers.get(target))) matches.add(target);
+                        var targetPaper = papers.get(target);
+                        String title = normalizedTitle(ScholarlyStructureParser.printedTitle(text(targetPaper, "title")));
+                        boolean printedMatch = (title.length() >= 6 && title.equals(exactTitle))
+                                || (title.length() >= 16 && raw.contains(title));
+                        if (printedMatch && compatibleStrongIdentity(reference, targetPaper)) matches.add(target);
                     }
                     if (!matches.isEmpty()) matchKind = "EXACT_TITLE_IN_REFERENCE";
                 }
@@ -134,7 +143,7 @@ public final class CitationGraph {
         List<String> keys = new ArrayList<>();
         String doi = DOI_PREFIX.matcher(text(merged,"doi").strip()).replaceFirst("").toLowerCase(Locale.ROOT).replaceAll("[.,;]+$", "");
         String arxiv = text(merged,"arxivId").replaceAll("(?i)^.*arxiv\\.org/(?:abs|pdf)/", "").replaceAll("(?i)\\.pdf$", "").replaceAll("v\\d+$", "").toLowerCase(Locale.ROOT);
-        String title = text(merged,"title").toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+        String title = normalizedTitle(ScholarlyStructureParser.printedTitle(text(merged, "title")));
         if (!doi.isBlank()) keys.add("doi:" + doi);
         if (!arxiv.isBlank()) keys.add("arxiv:" + arxiv);
         if (!title.isBlank()) keys.add("title:" + title);

@@ -84,7 +84,7 @@ public final class ScholarlyStructureParser {
             }
         }
         var result=new LinkedHashMap<String,Object>();
-        result.put("title",visualTitle.isBlank()?title:visualTitle);result.put("blocks",blocks);result.put("sections",sections);result.put("references",references.references());result.put("citationMarkers",markers);
+        result.put("title",printedTitle(visualTitle.isBlank()?title:visualTitle));result.put("blocks",blocks);result.put("sections",sections);result.put("references",references.references());result.put("citationMarkers",markers);
         result.put("structureMethod","PDF_TEXT_RULES");
         result.put("structureWarnings",List.of("未编号标题层级、作者机构、表格单元格和数学内容须对照原页核验"));
         return result;
@@ -143,6 +143,13 @@ public final class ScholarlyStructureParser {
         if (page.get("lines") instanceof List<?> value && !value.isEmpty()) return PageLineNormalizer.normalize((List<Map<String,Object>>)value);
         return Arrays.stream(Objects.toString(page.get("text"),"").split("\\R")).map(s->Map.<String,Object>of("text",s)).toList();
     }
+    private static final Pattern TITLE_FIELD = Pattern.compile("^(?:题名|标题)(?:\\h*[:：]\\h*|\\h+)(.+)$");
+
+    public static String printedTitle(String header) {
+        var labelled = TITLE_FIELD.matcher(header.strip());
+        return labelled.matches() ? labelled.group(1).strip() : header;
+    }
+
     public static String normalized(String text) {
         return Normalizer.normalize(text,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+"," ").strip();
     }

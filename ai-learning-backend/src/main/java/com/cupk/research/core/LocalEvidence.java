@@ -670,6 +670,7 @@ public final class LocalEvidence {
 
     private static boolean matchesReference(String raw,String title,String doi) {
         if(!doi.isEmpty() && rx("10\\.\\d{4,9}/").matcher(raw).find())return contains(raw,doi);
-        return !title.isEmpty() && contains(raw,title);
+        String printed = com.cupk.research.documents.ScholarlyStructureParser.printedTitle(title);
+        return !printed.isBlank() && contains(raw,printed);
     }
 }

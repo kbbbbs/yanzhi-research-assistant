@@ -7,6 +7,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 @SpringBootApplication(scanBasePackages = "com.cupk.research", excludeName = {
+        "com.baomidou.mybatisplus.autoconfigure.MybatisPlusAutoConfiguration",
         "org.springframework.boot.autoconfigure.neo4j.Neo4jAutoConfiguration",
         "org.springframework.ai.autoconfigure.openai.OpenAiAutoConfiguration"
 })

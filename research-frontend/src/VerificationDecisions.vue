@@ -12,6 +12,8 @@
         {{ result.summary.supported }} / {{ result.summary.total }}</span
       >
     </header>
+    <el-button :loading="exporting" @click="downloadReport">下载核验结果 Markdown</el-button>
+    <p v-if="exportError" role="alert">{{ exportError }}</p>
     <div v-if="result.summary?.distribution" class="tags">
       <span v-for="(n, v) in result.summary.distribution" :key="v"
         >{{ verdicts[v] || v }} {{ n }}</span
@@ -296,7 +298,8 @@
 </template>
 <script setup>
 import { computed, ref, onBeforeUnmount } from "vue";
-import { request } from "./api.js";
+import { request, downloadText } from "./api.js";
+import { verificationReport } from "./verificationReport.js";
 import { eligibility, labels, choices } from "./verificationClaims.js";
 import VerifiedWriting from "./VerifiedWriting.vue";
 defineEmits(["back"]);
@@ -507,7 +510,26 @@ async function compare(ids, claim) {
     if (ticket === epoch) reading.value = false;
   }
 }
-onBeforeUnmount(close);
+const exporting = ref(false), exportError = ref("");
+let mounted = true;
+
+async function downloadReport() {
+  if (exporting.value) return;
+  const snapshot = props.result, project = props.projectId;
+  const current = () => mounted && project === props.projectId && props.result === snapshot;
+  exporting.value = true;
+  exportError.value = "";
+  try {
+    const report = await verificationReport(snapshot, loadEvidence, current);
+    if (current()) downloadText(report, "核验结果-" + snapshot.runId + ".md", "text/markdown;charset=utf-8");
+  } catch (err) {
+    if (mounted && err.code !== "STALE_CONTEXT") exportError.value = err.message;
+  } finally {
+    if (mounted) exporting.value = false;
+  }
+}
+
+onBeforeUnmount(() => { mounted = false; close(); });
 </script>
 <style scoped>
 .decisions,
