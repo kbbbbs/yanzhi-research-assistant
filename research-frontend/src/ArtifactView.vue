@@ -265,38 +265,83 @@ const downloads = computed(() => {
 function draftKey() {
   return localKey(props.userId, props.projectId, props.artifact.id);
 }
+let pending = false;
+let inFlight = null;
+let disposed = false;
+
+function cacheDraft() {
+  try {
+    localStorage.setItem(
+      draftKey(),
+      JSON.stringify({ content: draft.value, revision }),
+    );
+    return true;
+  } catch {
+    saveStatus.value = "无法在本机缓存，请保存或导出副本。";
+    return false;
+  }
+}
+
 function queueSave() {
-  localStorage.setItem(
-    draftKey(),
-    JSON.stringify({ content: draft.value, revision }),
-  );
-  saveStatus.value = "本地已保存，正在同步…";
+  pending = true;
+  if (cacheDraft()) saveStatus.value = "本地已保存，正在同步…";
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveDraft, 900);
 }
-async function saveDraft() {
-  clearTimeout(saveTimer);
-  if (saving.value) return;
-  const artifactId = props.artifact.id,
-    content = draft.value,
-    currentRevision = revision,
-    key = draftKey();
+
+async function persist() {
   saving.value = true;
   try {
-    const saved = await request(
-      `/projects/${props.projectId}/artifacts/${artifactId}`,
-      { method: "PUT", body: { revision: currentRevision, content } },
-    );
-    revision = saved.revision;
-    saveStatus.value = "已保存";
-    if (draft.value === content) localStorage.removeItem(key);
-    emit("saved", saved);
+    // If editing continues while a save is pending, commit the newer text
+    // against the returned revision, never against the previous one.
+    while (pending && !disposed) {
+      const content = draft.value;
+      const saved = await request(
+        `/projects/${props.projectId}/artifacts/${props.artifact.id}`,
+        { method: "PUT", body: { revision, content } },
+      );
+      if (disposed) return false;
+      revision = saved.revision;
+      pending = draft.value !== content;
+      if (pending) cacheDraft();
+      else {
+        saveStatus.value = "已保存";
+        try {
+          const cached = JSON.parse(localStorage.getItem(draftKey()));
+          if (cached?.content === content) localStorage.removeItem(draftKey());
+        } catch {
+          /* 本机存储不可用，服务端仍已保存。 */
+        }
+      }
+      emit("saved", saved);
+    }
+    return !pending;
   } catch (failure) {
-    saveStatus.value = conflictMessage(failure.status);
+    if (!disposed) saveStatus.value = conflictMessage(failure.status);
+    return false;
   } finally {
     saving.value = false;
   }
 }
+
+function saveDraft() {
+  clearTimeout(saveTimer);
+  if (!pending) return Promise.resolve(true);
+  if (!inFlight)
+    inFlight = persist().finally(() => {
+      inFlight = null;
+    });
+  return inFlight;
+}
+
+function downloadDraft() {
+  downloadText(
+    draft.value,
+    "科研草稿-本地副本.md",
+    "text/markdown;charset=utf-8",
+  );
+}
+defineExpose({ saveDraft, downloadDraft });
 function fitGraph() {
   graph?.fit(undefined, 40);
   if (graph?.zoom() > 1.2) graph.zoom(1.2).center();
@@ -412,6 +457,7 @@ watch(
   () => {
     clearTimeout(saveTimer);
     editing.value = false;
+    pending = false;
     revision = props.artifact.revision;
     draft.value = props.artifact.content || "";
     saveStatus.value = "";
@@ -421,6 +467,7 @@ watch(
       if (recovered.recovered) {
         draft.value = recovered.content;
         revision = recovered.revision;
+        pending = true;
         editing.value = true;
         saveStatus.value = "已恢复本地编辑，请核对后保存。";
       }
@@ -432,6 +479,7 @@ watch(
   { immediate: true },
 );
 onBeforeUnmount(() => {
+  disposed = true;
   ++loadSequence;
   clearTimeout(saveTimer);
   graph?.destroy();

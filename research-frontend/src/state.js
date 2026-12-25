@@ -1,3 +1,15 @@
+export function projectName(rawTitle, projects) {
+  const title = rawTitle.trim();
+  const length = Array.from(title).length;
+  return {
+    title,
+    valid: length >= 1 && length <= 200,
+    duplicate: projects.some(
+      (project) => (project.title || project.name || "").trim() === title,
+    ),
+  };
+}
+
 export function normalizeList(value, key) {
   if (Array.isArray(value)) return value;
   if (Array.isArray(value?.[key])) return value[key];
