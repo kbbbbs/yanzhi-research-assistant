@@ -98,6 +98,50 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         }
     }
 
+    private JsonNode draftSnapshot(String path) throws Exception {
+        var request=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(root+path);
+        var response=http.perform(request.header("Authorization",owner)).andReturn().getResponse();
+        assertEquals(200,response.getStatus());
+        return json.readTree(response.getContentAsByteArray());
+    }
+
+    // D13 uses the very same sentence and the actual B and C runs, not a stale or invented ID.
+    private Map<String,Object> verifyCrossScope(JsonNode b,JsonNode c,JsonNode decision) throws Exception {
+        String source=b.get("scopeId").asText(), target=c.get("scopeId").asText();
+        assertNotEquals(source,target);
+        var selected=new LinkedHashMap<String,Object>();
+        for(String field:List.of("claimId","claimRev","decisionRev","sentenceId","sentenceRev")) {
+            assertTrue(decision.hasNonNull(field),field);
+            selected.put(field,decision.get(field));
+        }
+        var body=Map.of("draftRev",1,"runId",b.get("runId").asText(),"scopeId",source,
+                "artifactRev",b.get("artifactRev").asInt(),"selected",List.of(selected));
+        var valid=send(owner,"/drafts",UUID.randomUUID().toString(),Map.of("scopeId",source,"title","D13 B"),201);
+        var accepted=send(owner,"/drafts/"+valid.get("draftId").asText()+"/insert",UUID.randomUUID().toString(),body,200);
+        assertEquals(2,accepted.path("draftRev").asInt());
+        assertEquals(1,accepted.path("lines").size());
+        assertEquals("VERIFIED",accepted.at("/lines/0/status").asText());
+        assertEquals(decision.get("sentence"),accepted.at("/lines/0/text"));
+
+        var fresh=send(owner,"/drafts",UUID.randomUUID().toString(),Map.of("scopeId",target,"title","D13 C"),201);
+        String path="/drafts/"+fresh.get("draftId").asText();
+        var before=draftSnapshot(path);
+        assertEquals(target,before.path("scopeId").asText());
+        assertEquals(1,before.path("draftRev").asInt());
+        assertEquals(0,before.get("lines").size());
+        assertEquals(0,before.get("referenceIds").size());
+        var denied=send(owner,path+"/insert",UUID.randomUUID().toString(),body,422);
+        assertEquals("NOT_ADOPTABLE",denied.path("code").asText());
+        assertEquals("OUT_OF_SCOPE",denied.at("/invalidItems/0/reasonCodes/0").asText());
+        assertEquals(decision.get("sentenceId"),denied.at("/invalidItems/0/id"));
+        var after=draftSnapshot(path);
+        assertEquals(before,after);
+        return Map.of("sourceScope",source,"targetScope",target,"acceptedRev",accepted.get("draftRev"),
+                "targetRevBefore",before.get("draftRev"),"targetRevAfter",after.get("draftRev"),
+                "status",422,"code",denied.get("code"),"reason",denied.at("/invalidItems/0/reasonCodes/0"),
+                "unchanged",before.equals(after));
+    }
+
     private void verify(boolean includeFollowUp) throws Exception {
         var f7=parsePdf("1706.03762v7.pdf","later.pdf");
         var f1=parsePdf("1706.03762v1.pdf","renamed.pdf");
@@ -170,6 +214,7 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
             assertEquals(0,item.path("laterWorkCount").asInt());
             assertFalse(item.path("adoptable").asBoolean());
         }
+        var d13=verifyCrossScope(b,c,verdicts.getFirst());
         var previous=readRun(b.get("runId").asText());
         assertEquals(b.get("decisions"),previous.get("decisions"));
         assertEquals(b.get("versions"),previous.get("versions"));
@@ -208,7 +253,7 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         var output=System.getProperty("research.acceptance.receipt");
         if(output!=null)Files.writeString(Path.of(output),json.writeValueAsString(Map.of(
                 "A",receipt(run),"B",receipt(b),"C",receipt(c),"F7_FT",receipt(onlyLate),
-                "D01",receipt(d01),"anchors",anchors)),StandardOpenOption.CREATE_NEW);
+                "D01",receipt(d01),"D13",d13,"anchors",anchors)),StandardOpenOption.CREATE_NEW);
         System.out.printf("T06 A=%s B=%s C=%s pages=%s%n",run.get("runId"),b.get("runId"),c.get("runId"),pages);
     }
 }

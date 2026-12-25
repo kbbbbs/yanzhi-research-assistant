@@ -111,6 +111,11 @@ def verify_papers(proof):
     require(versions["A"] == versions["C"] < versions["B"] == versions["D01"]
             and versions["F7_FT"] < versions["B"] and versions["F7_FT"] != versions["A"],
             "T06 scope mismatch")
+    d13 = dict(sourceScope=proof["B"]["scopeId"], targetScope=proof["C"]["scopeId"],
+               acceptedRev=2, targetRevBefore=1, targetRevAfter=1, status=422,
+               code="NOT_ADOPTABLE", reason="OUT_OF_SCOPE", unchanged=True)
+    require(json.dumps(proof.get("D13"), sort_keys=True) == json.dumps(d13, sort_keys=True),
+            "missing positive adoption or failed B-to-C isolation")
     anchors = proof["anchors"]
     require({5, 6}.issubset({a["page"] for a in anchors})
             and all(a["blockId"] and a["evidenceId"] and 0 <= a["start"] < a["end"] for a in anchors),

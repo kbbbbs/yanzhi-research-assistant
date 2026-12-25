@@ -119,7 +119,20 @@ class LaunchTests(unittest.TestCase):
             good[tag] = dict(runId=tag+"-id", scopeId=tag+"-scope", versionIds=list(ids),
                              verdicts=verdicts, externalCalls=0)
         good["anchors"] = [dict(page=n, start=0, end=5, blockId=str(n), evidenceId=str(n)) for n in [5, 6]]
+        good["D13"] = dict(sourceScope="B-scope", targetScope="C-scope", acceptedRev=2,
+                           targetRevBefore=1, targetRevAfter=1, status=422, code="NOT_ADOPTABLE",
+                           reason="OUT_OF_SCOPE", unchanged=True)
         launch.verify_papers(good)
+        for change in (None, {"targetScope":"B-scope"}, {"sourceScope":"A-scope"}, {"acceptedRev":1},
+                       {"targetRevAfter":2}, {"status":200}, {"code":"OK"}, {"reason":"NOT_VERIFIED"},
+                       {"unchanged":False}):
+            bad = deepcopy(good)
+            if change is None:
+                del bad["D13"]
+            else:
+                bad["D13"].update(change)
+            with self.subTest(d13=change), self.assertRaises(ValueError):
+                launch.verify_papers(bad)
         for case in ("scope", "external", "anchor", "verdict", "history", "missing", "wrong"):
             bad = deepcopy(good)
             if case == "scope": bad["A"]["versionIds"] = ["1","3"]
