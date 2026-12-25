@@ -16,6 +16,7 @@ final class DraftProof {
     private final Map<String,Map<String,Object>> pins=new HashMap<>();
     private final Map<String,Map<String,Object>> claims=new HashMap<>();
     private final Map<String,Map<String,Object>> decisions=new HashMap<>();
+    private final Map<String,List<String>> dateSources=new HashMap<>();
     private final int artifactRev;
 
     DraftProof(ResearchStore store,FrozenSources sources,String project,Map<String,Object> draft) {
@@ -27,7 +28,8 @@ final class DraftProof {
         plan=store.find(project,"verification_plan",required(draft,"planId"));
         var task=store.find(project,"task",run);
         var result=store.find(project,"verification_review",VerificationEngine.key(scope,"FINAL",VerificationEngine.RULES));
-        if(plan==null || task==null || result==null || !"FINAL".equals(result.get("stage"))
+        var initial=store.find(project,"verification_review",VerificationEngine.key(scope,"INITIAL",VerificationEngine.RULES));
+        if(plan==null || task==null || initial==null || result==null || !"FINAL".equals(result.get("stage"))
                 || !scope.equals(result.get("scopeId")) || !scope.equals(plan.get("scopeId"))
                 || !VerificationEngine.RULES.equals(plan.get("rules"))
                 || !run.equals(map(plan,"receipt").get("runId")) || !"SUCCEEDED".equals(task.get("status"))
@@ -38,6 +40,8 @@ final class DraftProof {
             return;
         }
         artifactRev=positive(result,"revision");
+        for(var d:rows(initial,"originDates"))
+            dateSources.put(required(d,"claimId"),stringList(d.get("versionIds")));
         for(var p:rows(plan,"versions"))pins.put(required(p,"versionId"),p);
         for(var c:rows(plan,"claimSnapshots"))claims.put(required(c,"id"),c);
         for(var d:rows(result,"decisions"))decisions.put(required(d,"claimId"),d);
@@ -46,10 +50,11 @@ final class DraftProof {
     int revision() { return artifactRev; }
 
     /** Validate an entire scope on adoption. Existing sentences retain their own dependency set. */
-    boolean currentScope() {
+    boolean currentScope(VerificationScopes scopes) {
         if(artifactRev==0)return false;
         try {
-            for(String id:new TreeSet<>(pins.keySet()))sources.pinned(project,plan,pins.get(id));
+            // Exactly the same claim and document checks as the run view.
+            scopes.revalidate(project,plan);
             return true;
         } catch(VerificationProblem | ResponseStatusException e) {return false;}
     }
@@ -84,6 +89,20 @@ final class DraftProof {
             evidence.put("year",evidence.get("reportedDate").toString());
     }
 
+    private String citedWork(String claimId,Map<String,Object> evidence) {
+        // Use the reconciled work from the frozen finding, including pre-existing
+        // runs whose evidence payload still contains the uploaded version's ID.
+        String version=required(map(evidence,"anchor"),"versionId");
+        var slice=store.get(project,"verification_slice",VerificationEngine.key(scope,version,VerificationEngine.RULES));
+        if(!scope.equals(slice.get("scopeId")) || !version.equals(slice.get("versionId")))throw stale();
+        for(var finding:rows(slice,"findings")){
+            if(claimId.equals(map(finding,"trace").get("claimId"))
+                    && stringList(finding.get("evidenceIds")).contains(evidence.get("evidenceId")))
+                return required(finding,"workId");
+        }
+        throw stale();
+    }
+
     /** A successful ANY/EXISTS sentence uses its first qualifying observation. Do
      * not cite unrelated experiments, the proposed question or counterexamples. */
     Map<String,Object> resolve(Map<String,Object> expected) {
@@ -112,11 +131,18 @@ final class DraftProof {
                     if(first==null)first=version;
                     if(any && !first.equals(version))continue;
                     locate(evidence);
+                    evidence.put("workId",citedWork(cid,evidence));
                     direct.add(evidence);
                 }
             }
             if(direct.isEmpty() || origins.isEmpty() || rows(claim,"origins").stream()
                     .anyMatch(o->!origins.contains(o.get("versionId"))))return null;
+            // An earlier edition containing the same passage can establish a
+            // different start date than the edition selected as the quotation.
+            if(!Set.of("RELATION","VALUE").contains(claim.get("claimType"))){
+                if(!dateSources.containsKey(cid))return null;
+                for(String version:dateSources.get(cid))paper(version);
+            }
             // A relation also depends on the identity of the cited version.
             for(String id:stringList(map(claim,"conditions").get("versionIds")))paper(id);
             var verified=new LinkedHashMap<String,Object>();

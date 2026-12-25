@@ -206,7 +206,7 @@ public class VerificationScopes {
         return view;
     }
 
-    private void revalidate(String project,Map<String,Object> plan) {
+    void revalidate(String project,Map<String,Object> plan) {
         var manifest=sources.freeze(project,rows(plan,"versions"),map(plan,"fingerprints"));
         checkClaims(project,rows(plan,"claims"),manifest);
     }

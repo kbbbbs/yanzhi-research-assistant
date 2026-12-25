@@ -189,7 +189,7 @@ public class VerificationDrafts {
             boolean sameScope=id(input,"scopeId").equals(draft.get("scopeId"))
                     && id(input,"runId").equals(draft.get("runId"));
             boolean sameRev=positive(input,"artifactRev")==proof.revision();
-            boolean active=sameScope && sameRev && proof.currentScope();
+            boolean active=sameScope && sameRev && proof.currentScope(scopes);
             var used=new HashSet<Object>();
             for(var line:lines)if(line.containsKey("selected"))used.add(map(line,"selected").get("sentenceId"));
             var rejected=new ArrayList<Map<String,Object>>();
