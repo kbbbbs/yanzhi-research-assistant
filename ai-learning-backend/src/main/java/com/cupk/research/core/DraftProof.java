@@ -32,7 +32,7 @@ final class DraftProof {
         if(plan==null || task==null || initial==null || result==null || !"FINAL".equals(result.get("stage"))
                 || !scope.equals(result.get("scopeId")) || !scope.equals(plan.get("scopeId"))
                 || !VerificationEngine.RULES.equals(plan.get("rules"))
-                || !run.equals(map(plan,"receipt").get("runId")) || !"SUCCEEDED".equals(task.get("status"))
+                || !run.equals(map(plan,"receipt").get("runId")) || !VerificationEngine.published(task)
                 || !VerificationScopes.TASK.equals(task.get("type"))
                 || !scope.equals(map(task,"input").get("scopeId")) ||
                 !plan.get("id").equals(map(task,"input").get("planId"))) {

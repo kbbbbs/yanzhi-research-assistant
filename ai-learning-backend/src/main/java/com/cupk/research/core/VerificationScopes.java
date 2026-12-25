@@ -279,7 +279,7 @@ public class VerificationScopes {
         if ("WAITING_INPUT".equals(task.get("status"))) view.put("waitingFor",task.get("step"));
         if(VerificationEngine.RULES.equals(plan.get("rules"))){
             boolean valid=!"WAITING_INPUT".equals(task.get("status"));
-            if ("SUCCEEDED".equals(task.get("status"))) {
+            if (VerificationEngine.published(task)) {
                 try { revalidate(project,plan); }
                 catch (VerificationProblem | ResponseStatusException stale) { valid=false; }
             }

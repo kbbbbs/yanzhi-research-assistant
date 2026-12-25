@@ -148,7 +148,44 @@ final class VerificationEngine {
         return id;
     }
 
-    private Map<String,Object> inspect(EvidenceContext ctx,Selection selection,int index) {
+    /** Missing pages do not negate an observed existence example. Conversely,
+     * an unlocated result, or a fragment on a failed page, proves nothing. */
+    private record Availability(boolean incomplete, Set<Integer> readable) {
+        static Availability forPaper(Map<String,Object> paper) {
+            var good=new HashSet<Integer>();
+            var failed=new HashSet<Integer>();
+            var listed=new HashSet<Integer>();
+            int count=paper.get("pageCount") instanceof Number n ? n.intValue() : 0;
+            boolean incomplete="PARTIAL".equals(paper.get("status"))
+                    || paper.get("failedPages") instanceof Number n && n.intValue()>0;
+            if(paper.get("pages") instanceof List<?> pages)for(var entry:pages) {
+                if(!(entry instanceof Map<?,?> p) || !(p.get("page") instanceof Number page))continue;
+                if(page.intValue()<1 || count>0 && page.intValue()>count)continue;
+                listed.add(page.intValue());
+                var state=Objects.toString(p.get("status"),"");
+                if(Set.of("READY","TEXT_READY","OCR_READY").contains(state) && p.get("error")==null)
+                    good.add(page.intValue());
+                else if(!state.equals("BLANK"))failed.add(page.intValue());
+            }
+            good.removeAll(failed);
+            // A parser may omit a timed-out page entirely. A confirmed blank
+            // page is listed and is not a retrieval failure.
+            return new Availability(incomplete || !failed.isEmpty() || listed.size()<count,good);
+        }
+        boolean covers(Map<String,Object> anchor) {
+            return anchor.get("page") instanceof Number n && readable.contains(n.intValue());
+        }
+        boolean readableFinding(Map<String,Object> finding) {
+            if(!covers(map(finding,"anchor")))return false;
+            return !finding.containsKey("evidenceParts") ||
+                    rows(finding,"evidenceParts").stream().allMatch(p->covers(map(p,"anchor")));
+        }
+        boolean supports(Map<String,Object> finding) {
+            return "FOR".equals(finding.get("signal")) && readableFinding(finding);
+        }
+    }
+
+    private Map<String,Object> inspect(EvidenceContext ctx,Selection selection,int index,Availability availability) {
         var claim=ctx.claim();
         var paper=ctx.doc();
         var source=ctx.source();
@@ -160,11 +197,15 @@ final class VerificationEngine {
         boolean observation=type.equals("VALUE");
         boolean needsDate=!observation && !relation;
         boolean target=targets.isEmpty() || (relation?targets.getFirst().equals(vid):targets.contains(vid));
-        boolean origin=false;
+        boolean origin=false, originUnavailable=false;
         var ids=new LinkedHashSet<String>();
         for(var o:rows(claim,"origins")){
             if(!vid.equals(o.get("versionId")))continue;
             origin=true;
+            if(availability.incomplete() && !availability.covers(o)){
+                originUnavailable=true;
+                continue;
+            }
             var anchor=new LinkedHashMap<>(o);
             anchor.remove("fingerprint");
             anchor.remove("quote");
@@ -192,7 +233,10 @@ final class VerificationEngine {
         var comparisons=new ArrayList<Map<String,Object>>();
         boolean checked=true, later=false;
         String reason=origin?"ORIGIN":same?"SAME_WORK":!target?"NOT_TARGET":prior?"PRIOR":"NO_DIRECT";
-        if(eligible) {
+        if(originUnavailable) {
+            checked=false;
+            reason="PAGE_FAILED";
+        } else if(eligible) {
             if(relation && targets.size()==2){
                 var other=selection.sources().get(targets.get(1)).identity();
                 paper=new LinkedHashMap<>(paper);
@@ -203,12 +247,15 @@ final class VerificationEngine {
             var candidates=LocalEvidence.find(claim,paper);
             boolean hasResult=candidates.stream().anyMatch(c->!"CONTEXT".equals(c.get("signal")));
             boolean uncertain=needsDate && dateRelation.equals("UNCERTAIN") && hasResult;
-            boolean incomplete="PARTIAL".equals(paper.get("status")) ||
-                    paper.get("failedPages") instanceof Number n && n.intValue()>0;
+            boolean narrowed=availability.incomplete() && type.equals("EXISTS")
+                    && "ANY".equals(claim.get("quantifier")) && candidates.stream().anyMatch(availability::supports);
+            boolean incomplete=availability.incomplete() && !narrowed;
             boolean disputed=identityConflict && hasResult && needsDate;
             checked=!uncertain && !incomplete && !disputed;
             var exclusions=new LinkedHashSet<String>();
             for(var finding:candidates) {
+                if(availability.incomplete() && !availability.readableFinding(finding))continue;
+                if(narrowed && !"FOR".equals(finding.get("signal")))continue;
                 String signal=required(finding,"signal");
                 String direction=checked && Set.of("FOR","AGAINST").contains(signal)?signal:"CONTEXT";
                 var actual=map(finding,"conditions");
@@ -249,6 +296,7 @@ final class VerificationEngine {
         row.put("observations",List.copyOf(observations));
         row.put("evidenceIds",List.copyOf(ids));
         row.put("checked",checked);
+        if(originUnavailable)row.put("originUnavailable",true);
         row.put("later",later);
         row.put("comparisons",comparisons);
         row.put("trace",trace);
@@ -292,12 +340,13 @@ final class VerificationEngine {
         ctx.step("s2","已按原句核对研究归属和公开时间","SUCCEEDED",20);
         var checked=new ArrayList<List<Map<String,Object>>>();
         for(int i=0;i<claims.size();i++)checked.add(new ArrayList<>());
-        int index=0, reused=0;
+        int index=0, reused=0, retryChecks=0;
         for(var pin:pins) {
             String vid=required(pin,"versionId");
             if(index%30==0)ctx.checkpoint("正在检查第 "+(index/30+1)+" 批选文",20+index*48/pins.size());
             if(ctx.cancelled())throw new java.util.concurrent.CancellationException();
             var doc=sources.pinned(project,plan,pin);
+            var availability=Availability.forPaper(doc);
             String sliceId=key(scope,vid,RULES);
             var slice=store.find(project,SLICE,sliceId);
             List<Map<String,Object>> items;
@@ -305,12 +354,25 @@ final class VerificationEngine {
                 if(!scope.equals(slice.get("scopeId")) || !vid.equals(slice.get("versionId")))throw stale();
                 items=rows(slice,"findings");
                 if(items.size()!=claims.size())throw stale();
-                reused++;
+                // A frozen retry must never replace an earlier partial publication.
+                // Recheck only the failed pairs and reject any changed observation.
+                boolean complete=true;
+                for(int i=0;i<items.size();i++){
+                    var old=items.get(i);
+                    if(!"PAGE_FAILED".equals(old.get("reason")))continue;
+                    if(ctx.cancelled())throw new java.util.concurrent.CancellationException();
+                    var context=new EvidenceContext(project,ctx.taskId(),scope,claims.get(i),doc,selection.sources().get(vid));
+                    var fresh=inspect(context,selection,i,availability);
+                    if(!sources.digest(old).equals(sources.digest(fresh)))throw stale();
+                    retryChecks++;
+                    complete=false;
+                }
+                if(complete)reused++;
             } else {
                 items=new ArrayList<>();
                 for(int i=0;i<claims.size();i++) {
                     var context=new EvidenceContext(project,ctx.taskId(),scope,claims.get(i),doc,selection.sources().get(vid));
-                    items.add(inspect(context,selection,i));
+                    items.add(inspect(context,selection,i,availability));
                 }
                 store.put(project,SLICE,sliceId,Map.of("scopeId",scope,"versionId",vid,"attempt",attempt,
                         "findings",items,"checkedAt",Instant.now().toString(),"rules",RULES));
@@ -318,11 +380,18 @@ final class VerificationEngine {
             for(int i=0;i<items.size();i++)checked.get(i).add(items.get(i));
             index++;
         }
-        ctx.step("s3","逐份检查 "+index+" 个版本，其中复用 "+reused+" 份已完成记录","SUCCEEDED",70);
+        boolean partial=checked.stream().flatMap(Collection::stream)
+                .anyMatch(r->"PAGE_FAILED".equals(r.get("reason")));
+        String detail="逐份检查 "+index+" 个版本，其中复用 "+reused+" 份已完成记录";
+        if(partial)detail+="。关键页不可用，请修复后重新确认解析版本";
+        if(retryChecks>0)detail+="。重查 "+retryChecks+" 项缺页记录";
+        ctx.step("s3",detail,"SUCCEEDED",70);
         revalidate.run();
         var traces=checked.stream().flatMap(Collection::stream).map(row->map(row,"trace")).toList();
         var initial=judge(project,scope,"INITIAL",claims,checked,selection.starts(),traces,attempt);
         ctx.step("s4","初核完成，尚无可采用句","SUCCEEDED",80);
+        if(partial && initial.stream().allMatch(d->"PENDING".equals(d.get("verdict"))))
+            throw new IllegalStateException("关键页不可用，暂无可交付判断。请补识别后重新确认范围");
         long gaps=initial.stream().filter(d->!"SUPPORTED".equals(d.get("verdict"))).count();
         ctx.step("s5",gaps==0?"本次没有证据缺口，跳过补查":"存在 "+gaps+" 项未获支持，未授权外查，保留原范围",
                 "SKIPPED",85);
@@ -334,17 +403,23 @@ final class VerificationEngine {
         }
         judge(project,scope,"FINAL",claims,checked,selection.starts(),traces,attempt);
         revalidate.run();
-        ctx.step("s6","终检完成，已保留原句、反证和未核原因","SUCCEEDED",99);
+        ctx.step("s6",partial?"独立项已终检，缺页项须补识别后重新确认":"终检完成，已保留原句、反证和未核原因","SUCCEEDED",99);
         return Map.of("scopeId",scope,"stage","COMPLETE","externalCalls",0,"batches",batches,
-                "rules",RULES,"reusedVersions",reused);
+                "rules",RULES,"reusedVersions",reused,"retryChecks",retryChecks,
+                "status",partial?"PARTIAL":"SUCCEEDED");
+    }
+
+    static boolean published(Map<String,Object> task) {
+        return "SUCCEEDED".equals(task.get("status")) || "PARTIAL".equals(task.get("status"));
     }
 
     void populate(String project,Map<String,Object> plan,Map<String,Object> task,Map<String,Object> view,
                   boolean scopeValid) {
         var scope=required(plan,"scopeId");
         var initial=store.find(project,REVIEW,key(scope,"INITIAL",RULES));
-        boolean success="SUCCEEDED".equals(task.get("status"));
-        var complete=success?store.find(project,REVIEW,key(scope,"FINAL",RULES)):null;
+        boolean published=published(task);
+        boolean previousPartial="PARTIAL".equals(map(task,"result").get("status"));
+        var complete=published || previousPartial?store.find(project,REVIEW,key(scope,"FINAL",RULES)):null;
         view.put("scopeValid",scopeValid);
         view.put("timeline",task.getOrDefault("timeline",List.of()));
         view.put("steps",plan.get("steps"));
@@ -359,12 +434,13 @@ final class VerificationEngine {
             var finals=rows(complete,"decisions");
             for(var finalDecision:finals) {
                 var d=new LinkedHashMap<>(finalDecision);
-                if(!scopeValid)d.put("adoptable",false);
+                if(!scopeValid || !published)d.put("adoptable",false);
                 decisions.add(d);
             }
             view.put("summary",VerificationVerdicts.summary(finals));
             view.put("finalAt",complete.get("checkedAt"));
             view.put("reusedVersions",map(task,"result").getOrDefault("reusedVersions",0));
+            view.put("retryChecks",map(task,"result").getOrDefault("retryChecks",0));
         } else view.put("stage","INITIAL");
         view.put("decisions",decisions);
     }

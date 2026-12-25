@@ -52,11 +52,14 @@ class VerificationPartialHttpTest extends VerificationHttpFixture {
         var decisions=finals(run,"SUPPORTED","PENDING");
         var image=decisions.getFirst();var audio=decisions.getLast();
         assertTrue(image.get("adoptable").asBoolean());
+        assertEquals("PARTIAL",image.path("coverage").asText());
+        assertEquals(3,image.path("totalCount").asInt());
         assertFalse(audio.get("adoptable").asBoolean());
         assertEquals("PARTIAL",audio.get("coverage").asText());
         assertEquals(2,audio.get("checkedCount").asInt());
         assertEquals(3,audio.get("totalCount").asInt());
         assertEquals("PAGE_FAILED",audio.at("/checks/2/reason").asText());
+        assertTrue(audio.at("/checks/2/evidenceIds").isEmpty(),"Do not attach a phantom passage from an unreadable page");
         var scope=run.get("scopeId").asText();
         var draft=send(owner,"/drafts","new",Map.of("scopeId",scope,"title","部分核验"),201);
         var route="/drafts/"+draft.get("draftId").asText();
@@ -98,6 +101,29 @@ class VerificationPartialHttpTest extends VerificationHttpFixture {
         assertEquals("PAGE_FAILED",run.at("/decisions/0/checks/1/reason").asText());
         assertFalse(run.has("artifactRev"));
         assertFalse(run.at("/decisions/0/adoptable").asBoolean(true));
+    }
+
+    @Test void aFailedOriginCannotBeRescuedByAnotherArticlesPositiveObservation() throws Exception {
+        var origin=unavailable(fixture("D06/D0"),1);
+        var article=fixture("D06/D1");
+        var run=start(List.of(threeClaims(origin).getFirst()),List.of(origin,article));
+        assertEquals("FAILED",run.path("status").asText());
+        assertEquals("PENDING",run.at("/decisions/0/verdict").asText());
+        assertEquals("PAGE_FAILED",run.at("/decisions/0/checks/0/reason").asText());
+        assertEquals("DIRECT_SUPPORT",run.at("/decisions/0/checks/1/reason").asText());
+        assertFalse(run.has("artifactRev"));
+    }
+
+    @Test void pageWithoutAnAvailabilityRecordMustNotProveAnEffect() throws Exception {
+        var origin=fixture("D06/D0");
+        var article=fixture("D06/D1");
+        article.put("pageCount",2);
+        article=store.put(project,"paper",article.get("id").toString(),article);
+        var run=start(List.of(threeClaims(origin).get(1)),List.of(origin,article));
+        assertEquals("FAILED",run.path("status").asText());
+        assertEquals("PENDING",run.at("/decisions/0/verdict").asText());
+        assertEquals("PAGE_FAILED",run.at("/decisions/0/checks/1/reason").asText());
+        assertFalse(run.has("artifactRev"));
     }
 
     @Test void repairedContentRequiresNewConfirmationInsteadOfSilentlyExpandingAReplay() throws Exception {

@@ -35,7 +35,7 @@ final class VerificationVerdicts {
         var blockers=new LinkedHashSet<String>();
         var reasons=new LinkedHashSet<String>();
         int checked=0;
-        boolean mismatch=false, baselineMissing=false, invalid=false;
+        boolean mismatch=false, baselineMissing=false, invalid=false, missingOrigin=false;
         for (var row:rows) {
             String id=row.get("versionId").toString(), work=row.get("workId").toString();
             var signals=stringList(row.get("signals"));
@@ -44,6 +44,7 @@ final class VerificationVerdicts {
             boolean direct=signals.contains("FOR") || signals.contains("AGAINST");
             boolean valid=!direct || !ids.isEmpty();
             boolean complete=valid && Boolean.TRUE.equals(row.get("checked"));
+            missingOrigin|=Boolean.TRUE.equals(row.get("originUnavailable"));
             if (!valid) { invalid=true; reason="SOURCE_INVALID"; }
             checks.add(Map.of("versionId",id,"checked",complete,"reason",reason,"evidenceIds",ids));
             evidence.addAll(ids);
@@ -89,6 +90,7 @@ final class VerificationVerdicts {
         boolean versionConflict=!Collections.disjoint(supporters,opponents);
         Outcome outcome;
         if(invalid) outcome=new Outcome("PENDING","SOURCE_INVALID");
+        else if(missingOrigin) outcome=new Outcome("PENDING","PAGE_FAILED");
         else if(universal && !opponents.isEmpty()) outcome=new Outcome("REFUTED","DIRECT_COUNTER");
         else if(!blockers.isEmpty() && !anyExample) outcome=new Outcome("PENDING",blockers.getFirst());
         else if(versionConflict && !anyExample) outcome=new Outcome("PENDING","VERSION_DISAGREEMENT");
