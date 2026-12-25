@@ -69,6 +69,23 @@ class PaperIntakeHttpTest extends VerificationHttpFixture {
         assertTrue(store.list(project,"task").isEmpty());
     }
 
+    @Test void rejectOverLimitRequestBeforeAnyStreamAndRejectThousandAndFirstPage() throws Exception {
+        var large=new MockMultipartFile("files","big.pdf","application/pdf",new byte[0]){
+            @Override public long getSize(){return 175L*1024*1024;}
+            @Override public InputStream getInputStream(){throw new AssertionError("opened before batch limit");}
+        };
+        intake(400,large,large,large);
+        try (var pdf=new org.apache.pdfbox.pdmodel.PDDocument(); var out=new ByteArrayOutputStream()) {
+            for(int n=0;n<1001;n++) pdf.addPage(new org.apache.pdfbox.pdmodel.PDPage());
+            pdf.save(out);
+            var bad=intake(200,new MockMultipartFile("files","1001.pdf","application/pdf",out.toByteArray()));
+            assertEquals("REJECTED",bad.at("/receipts/0/status").asText());
+            assertTrue(bad.at("/receipts/0/message").asText().contains("1000"));
+        }
+        assertEquals(1,store.list(project,"paper").size());
+        assertTrue(store.list(project,"task").isEmpty());
+    }
+
     @Test void countsAndVisibilityCheckedBeforeDispatch() throws Exception {
         var ids=IntStream.range(0,101).mapToObj(i->UUID.randomUUID().toString()).toList();
         for(var range:List.of(List.of(original.get("id")),ids.subList(0,31))){

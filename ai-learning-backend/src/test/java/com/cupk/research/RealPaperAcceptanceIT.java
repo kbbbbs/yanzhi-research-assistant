@@ -7,7 +7,18 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** T06 uses supplied, unmodified PDF bytes. Run explicitly with -Dresearch.acceptance.dir=... . */
+@org.springframework.test.context.TestPropertySource(properties="research.ocr.policy=native-first")
 class RealPaperAcceptanceIT extends VerificationHttpFixture {
+    // Discovery eagerly initializes an HTTP client. No network is needed for this profile.
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.cupk.research.core.ResearchDiscovery offlineDiscovery;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.cupk.research.core.ResearchModel offlineModel;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.cupk.research.documents.GrobidAdapter offlineGrobid;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.cupk.research.documents.PdfTableExtractor offlineTable;
+
     private Map<String,Object> parsePdf(String file,String uploadedName) throws Exception {
         Path path=Path.of(Objects.requireNonNull(System.getProperty("research.acceptance.dir")),file);
         try(var data=Files.newInputStream(path)){
@@ -16,6 +27,10 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
             System.out.printf("T06 %s sha256=%s state=%s pages=%s version=%s candidates=%s%n",
                     file,paper.get("sha256"),paper.get("status"),paper.get("pageCount"),paper.get("sourceVersion"),
                     json.valueToTree(paper).path("duplicateCandidates").size());
+            for(var page:json.valueToTree(paper).path("pages")){
+                if(page.hasNonNull("error") || page.path("status").asText().equals("FAILED"))
+                    System.out.printf("Page %d %s %s%n",page.path("page").asInt(),page.path("status").asText(),page.path("error").asText());
+            }
             assertEquals("READY",paper.get("status"));
             return paper;
         }
