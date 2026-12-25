@@ -71,6 +71,17 @@ D13 再用 C 的真实执行号、范围号及终检修订提交原 B 的选句�
 - 缺依赖、非零进程退出、超时、中断、记录不完整、跳过、中止、失败、重复记录、漏测类、低于方法下限均不能通过。前置检查即失败时可能没有 TSV，进程被强制终止时可能没有摘要。
 - 入口检查 5 份 PDF 的静态完整性。现有 `RealPaperAcceptanceIT` 实际处理两个 Attention 版本和 Image Transformer。通过全栈检查只证明列入的自动化场景。图片版、长书、远程 OCR、跨账号操作及其余人工检查仍须独立证据。
 
+## 补充真实 HTTP 验收
+
+用当前提交生成的源码快照运行以下两项。每次使用全新的输出目录。两项均在隔离容器内启动研究服务，以回环 HTTP 和独立 H2 文件库操作。使用的镜像还需提供 pypdfium2，用于独立核对长书页码。
+
+~~~powershell
+python -B scripts/competition/offline/launch_http.py intake --image $localImageId --inputs $inputs --papers $papers --out $newIntakeRun
+python -B scripts/competition/offline/launch_http.py real-scope --image $localImageId --inputs $inputs --papers $papers --out $newScopeRun
+~~~
+
+intake 检查双账号、并发同名、同名混传、FI 第 12 页原图、服务重启后的原件以及 FL 第 50、270、500、541 页。real-scope 将三份原论文逐份上传，按 A、B、C 三个范围执行，检查 B 的核验稿、C 的写入拒绝以及另一账号读取证据和下载票据时的实际响应。每项以该次 verified.json 和 results/http-proof.json 为凭据。
+
 ## 主机无 JVM 回归
 
 在仓库根目录运行 `python -I -B -m unittest discover -s scripts/competition/offline -p test_accept.py -v`。该命令仅使用 Python 标准库、合成临时文件和模拟的子进程结果，不会调用 Docker、Java 或网络。该回归不能代替上述容器内研究套件。

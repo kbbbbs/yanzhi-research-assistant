@@ -78,6 +78,14 @@ class LaunchTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 launch.validate(spec, CID, IMAGE, self.paths)
 
+    def test_http_scenario_requires_its_own_exact_entry(self):
+        self.spec["Config"]["Cmd"] = ["-I", "-B", "/runner/paper_http_probe.py", "--real-scope"]
+        with self.assertRaises(ValueError):
+            launch.validate(self.spec, CID, IMAGE, self.paths)
+        launch.validate(self.spec, CID, IMAGE, self.paths, scenario="real-scope")
+        with self.assertRaises(ValueError):
+            launch.validate(self.spec, CID, IMAGE, self.paths, scenario="intake")
+
     def test_unapproved_mount_or_entrypoint_never_runs(self):
         for change in ("socket", "source", "write", "command", "other", "running"):
             spec = deepcopy(self.spec)

@@ -71,12 +71,15 @@ def normal_path(value):
     return name.casefold() if re.match(r"^[A-Za-z]:/", name) else name
 
 
-def validate(spec, cid, image, paths):
+def validate(spec, cid, image, paths, *, scenario="suite"):
     require(spec["Id"] == cid and spec["Image"] == image and spec["State"]["Status"] == "created",
             "unexpected container identity or state")
     conf = spec["Config"]
+    entry = {"suite": ["-I", "-B", "/runner/accept.py"],
+             "intake": ["-I", "-B", "/runner/paper_http_probe.py"],
+             "real-scope": ["-I", "-B", "/runner/paper_http_probe.py", "--real-scope"]}[scenario]
     require(conf["User"] == "10001:10001" and conf["Entrypoint"] == ["python3"]
-            and conf["Cmd"] == ["-I", "-B", "/runner/accept.py"], "unexpected container entry")
+            and conf["Cmd"] == entry, "unexpected container entry")
     host = spec["HostConfig"]
     require(host["NetworkMode"] == "none" and not host["PortBindings"] and not host["PublishAllPorts"]
             and host["PidMode"] == "" and host["IpcMode"] == "private", "unexpected network or namespaces")
