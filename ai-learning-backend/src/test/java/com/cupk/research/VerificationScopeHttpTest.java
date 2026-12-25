@@ -197,7 +197,9 @@ class VerificationScopeHttpTest {
         assertEquals(List.of(30,30,30,10),batches.findValues("versionIds").stream().map(JsonNode::size).toList());
         assertEquals(list.get(30).get("versionId"),batches.get(1).get("versionIds").get(0).asText());
         assertEquals(list.get(99).get("versionId"),batches.get(3).get("versionIds").get(9).asText());
-        assertTrue(res.path("decisions").isEmpty());
+        assertEquals(2,res.path("decisions").size());
+        assertEquals(100,res.at("/decisions/1/checks").size());
+        assertFalse(res.at("/decisions/1/adoptable").asBoolean(true));
     }
 
     @Test void receiptsAreProjectScopedAndObsoletePreviewsCannotBeReconfirmed() throws Exception {
@@ -399,5 +401,173 @@ class VerificationScopeHttpTest {
         var names=new TreeSet<String>();
         body.fieldNames().forEachRemaining(names::add);
         return names;
+    }
+    // V1.1 E04, E07–E12, E14. These are the original, synthetic acceptance texts, not research results.
+    private Map<String,Object> fixture(String name) throws Exception {
+        try(var data=getClass().getResourceAsStream("/verification/"+name+".txt")) {
+            assertNotNull(data);
+            var doc=documents.upload(project,"sample-"+UUID.randomUUID()+".txt",data);
+            return documents.parse(project,doc.get("id").toString());
+        }
+    }
+
+    private Map<String,Object> register(Map<String,Object> doc, String text, String type, String quantifier,
+                                        Map<String,Object> conditions) throws Exception {
+        for (var block:json.valueToTree(doc).path("blocks")) {
+            String raw=block.path("text").asText();
+            int i=raw.indexOf(text);
+            if(i<0)continue;
+            int start=raw.codePointCount(0,i);
+            var origin=Map.of("versionId",doc.get("id"),"parseRev",doc.get("parseRevision"),
+                    "blockId",block.get("id").asText(),"start",start,"end",start+text.codePointCount(0,text.length()));
+            var result=send(owner,"/claims",UUID.randomUUID().toString(),Map.of("text",text,"claimType",type,
+                    "quantifier",quantifier,"conditions",conditions,"origins",List.of(origin)),201);
+            assertTrue(result.path("missingFields").isEmpty(),result.toString());
+            return Map.of("claimId",result.path("claimId").asText(),"claimRev",1);
+        }
+        throw new AssertionError("Text missing from parsed blocks: "+text+" "+doc.get("blocks"));
+    }
+
+    private List<Map<String,Object>> threeClaims(Map<String,Object> source) throws Exception {
+        return List.of(register(source,quote,"EXISTS","ANY",Map.of("object","图像建模","method","局部注意力","workType","实验")),
+                register(source,"Local-A 相对 Global-A 能否降低图像测试集 NLL","EFFECT","GROUP",
+                        Map.of("object","图像建模","method","Local-A","baseline","Global-A","metric","NLL",
+                               "direction","LOWER","configuration","八层","dataset","TestImage","split","split-A","unit","bits/dim")),
+                register(source,"音频任务是否有局部注意力实验","EXISTS","ANY",
+                        Map.of("object","音频建模","method","局部注意力","workType","实验")));
+    }
+
+    private JsonNode enginePreview(List<Map<String,Object>> refs,List<Map<String,Object>> papers) throws Exception {
+        var pins=papers.stream().map(p->{
+            var entry=new LinkedHashMap<>(pin(p));
+            entry.put("workRev",p.getOrDefault("workRev",1));
+            return entry;
+        }).toList();
+        var request=plan(refs.getFirst(),pins);
+        request.put("claims",refs);
+        return send(owner,"/plans",UUID.randomUUID().toString(),request,201);
+    }
+
+    private JsonNode runUntilDone(JsonNode preview) throws Exception {
+        var receipt=send(owner,"/runs",UUID.randomUUID().toString(),confirmation(preview),202);
+        return waitForRun(receipt.path("runId").asText());
+    }
+
+    private JsonNode waitForRun(String id) throws Exception {
+        for(int i=0;i<180;i++){
+            tasks.dispatch();
+            var snap=readRun(id);
+            if (!Set.of("QUEUED","RUNNING").contains(snap.path("status").asText())) {
+                assertEquals("SUCCEEDED",snap.path("status").asText(),()->store.get(project,"task",id).toString());
+                return snap;
+            }
+            Thread.sleep(75);
+        }
+        throw new AssertionError("Verification timed out");
+    }
+
+    private List<JsonNode> finals(JsonNode run,String... verdicts) {
+        assertEquals(0,run.path("externalCalls").asInt(-1));
+        List<JsonNode> result=new ArrayList<>();
+        for(var d:run.path("decisions")){
+            if(d.path("stage").asText().equals("INITIAL")) assertFalse(d.path("adoptable").asBoolean(true));
+            else {
+                assertEquals("FINAL",d.path("stage").asText());
+                assertEquals(d.path("adoptable").asBoolean(),d.hasNonNull("sentenceId"));
+                assertEquals(run.path("versions").size(),d.path("checks").size());
+                result.add(d);
+            }
+        }
+        assertEquals(List.of(verdicts),result.stream().map(d->d.path("verdict").asText()).toList(),
+                ()->run.path("decisions").toString());
+        assertEquals(2*verdicts.length,run.path("decisions").size());
+        return result;
+    }
+
+    @Test void engineD06CanGainAndLoseSupportWithoutReadingTheRestOfTheLibrary() throws Exception {
+        var d0=fixture("D06/D0");var d1=fixture("D06/D1");var d2=fixture("D06/D2");var d2b=fixture("D06/D2B");
+        var refs=threeClaims(d0);
+        var a=runUntilDone(enginePreview(refs,List.of(d0,d1)));
+        var before=finals(a,"SUPPORTED","SUPPORTED","INSUFFICIENT");
+        assertTrue(before.getFirst().path("adoptable").asBoolean());
+        assertEquals(1,before.getFirst().path("laterWorkCount").asInt());
+        assertEquals("FULL",before.getLast().path("coverage").asText());
+        assertFalse(a.toString().contains(d2.get("id").toString()));
+        var b=runUntilDone(enginePreview(refs,List.of(d0,d1,d2)));
+        var conflict=finals(b,"SUPPORTED","CONFLICT","SUPPORTED").get(1);
+        assertEquals(3,conflict.path("checkedCount").asInt());
+        assertTrue(conflict.path("reasonCodes").toString().contains("BOTH_DIRECTIONS"));
+        assertFalse(conflict.path("adoptable").asBoolean(true));
+        assertEquals("PARTIAL",b.at("/summary/verdict").asText());
+        var dirs=new HashSet<String>();
+        for (var id:conflict.path("evidenceIds")) {
+            var path=root+"/evidence/"+id.asText();
+            var response=http.perform(get(path).header("Authorization",owner)).andReturn().getResponse();
+            assertEquals(200,response.getStatus());
+            var e=json.readTree(response.getContentAsByteArray());
+            assertEquals(b.path("scopeId"),e.path("scopeId"));
+            assertTrue(e.at("/anchor/end").asInt()>e.at("/anchor/start").asInt());
+            dirs.add(e.path("direction").asText());
+            http.perform(get(path).header("Authorization",other))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isNotFound());
+        }
+        assertTrue(dirs.containsAll(List.of("FOR","AGAINST","CONTEXT")));
+        finals(runUntilDone(enginePreview(refs,List.of(d0,d1,d2b))),"SUPPORTED","INCOMPARABLE","SUPPORTED");
+        finals(runUntilDone(enginePreview(refs,List.of(d0,d2))),"SUPPORTED","REFUTED","SUPPORTED");
+        finals(runUntilDone(enginePreview(refs,List.of(d0))),"INSUFFICIENT","INSUFFICIENT","INSUFFICIENT");
+        assertEquals(a.path("decisions"),readRun(a.path("runId").asText()).path("decisions"));
+    }
+
+    @Test void engineD04DatesBelongToTheClaimNotTheOldestVersion() throws Exception {
+        var first=fixture("D04/Early");var last=fixture("D04/Late");
+        first.put("workId","same");last.put("workId","same");
+        store.put(project,"paper",first.get("id").toString(),first);
+        store.put(project,"paper",last.get("id").toString(),last);
+        var ref=register(last,"后续将检验局部注意力能否用于音频建模","EXISTS","ANY",
+                Map.of("object","音频建模","method","局部注意力","workType","实验"));
+        var result=runUntilDone(enginePreview(List.of(ref),List.of(first,last,fixture("D04/Audio21"),fixture("D04/Audio22"))));
+        var d=finals(result,"PENDING").getFirst();
+        assertEquals("2022-01-01",result.at("/originDates/0/start").asText());
+        assertEquals("PRIOR",result.at("/traces/2/dateRelation").asText());
+        assertEquals("UNCERTAIN",result.at("/traces/3/dateRelation").asText());
+        assertEquals(0,d.path("laterWorkCount").asInt(-1));
+        assertEquals(3,d.path("checkedCount").asInt());
+    }
+
+    @Test void engineNeverPromotesAnInitialResultOrAStaleSentence() throws Exception {
+        var d0=fixture("D06/D0");var d1=fixture("D06/D1");
+        var preview=enginePreview(List.of(threeClaims(d0).getFirst()),List.of(d0,d1));
+        assertEquals(List.of("prepare","select","retrieve","check","decide","finalize"),
+                preview.path("steps").findValuesAsText("tool"));
+        var result=runUntilDone(preview);
+        assertTrue(finals(result,"SUPPORTED").getFirst().path("adoptable").asBoolean());
+        var run=result.path("runId").asText();
+        d1.put("archived",true);
+        store.put(project,"paper",d1.get("id").toString(),d1);
+        var historical=readRun(run);
+        assertFalse(historical.path("scopeValid").asBoolean(true));
+        assertFalse(historical.at("/decisions/1/adoptable").asBoolean(true));
+        assertEquals(result.at("/decisions/1/verdict"),historical.at("/decisions/1/verdict"));
+        assertEquals(result.at("/decisions/1/evidenceIds"),historical.at("/decisions/1/evidenceIds"));
+    }
+
+    @Test void engineSameKeyAndCancellationCannotDoubleCountOrUpgradeOldAttempts() throws Exception {
+        var d0=fixture("D06/D0");var d1=fixture("D06/D1");
+        var preview=enginePreview(List.of(threeClaims(d0).getFirst()),List.of(d0,d1));
+        String id;
+        synchronized(tasks){
+            var receipt=send(owner,"/runs","one",confirmation(preview),202);
+            id=receipt.path("runId").asText();
+            tasks.cancel(project,id);
+            assertTrue(readRun(id).path("decisions").isEmpty());
+            assertEquals(id,send(owner,"/runs","one",confirmation(preview),202).path("runId").asText());
+            tasks.retry(project,id);
+        }
+        var after=waitForRun(id);
+        assertEquals(2,after.path("attempt").asInt());
+        assertEquals(1,finals(after,"SUPPORTED").getFirst().path("laterWorkCount").asInt());
+        assertEquals(1,store.list(project,"task").size());
+        assertTrue(after.path("timeline").size()>=6);
+        assertTrue(store.list(project,"artifact").isEmpty());
     }
 }

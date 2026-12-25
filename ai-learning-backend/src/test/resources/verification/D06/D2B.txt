@@ -1,0 +1,8 @@
+题名　跨模态注意力比较与音频实验
+作者　测试组乙
+年份　2022
+【合成测试材料，仅限研知验收】
+
+在 TestImage 的 split-B 上，Global-A 与 Local-A 均为八层，使用同一训练预算和评测协议。测试集 NLL 越低越好，Global-A 为 3.20 bits/dim，采用局部注意力的 Local-A 为 3.40 bits/dim。
+
+在 TestAudio 上进行局部注意力实验，Local-A 的测试集 NLL 为 2.80 bits/dim。

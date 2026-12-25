@@ -9,13 +9,21 @@ const paper = {
   indexVersion: "idx-1",
 };
 const button = (page, name) => page.getByRole("button", { name, exact: true });
-async function prepare(page) {
+async function prepare(page, custom = false) {
   const posts = [];
   let plan;
   await page.route("**/api/research/**", async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace("/api/research", "");
     const ok = (json) => route.fulfill({ json });
+    if(path.endsWith("/evidence/e2"))return ok({evidenceId:"e2",scopeId:"s",workId:"p1",anchor:{versionId:"p1",parseRev:2,page:3,blockId:"section",start:5,end:10},quote:"反例对应原句",direction:"AGAINST",role:"COUNTER",reportedDate:"2022",dateBasis:"题录"});
+    if(custom && path.endsWith("/runs/r")){
+      const decision={claimId:"c",claimRev:1,stage:"FINAL",decisionRev:2,verdict:"CONFLICT",coverage:"FULL",checkedCount:1,totalCount:1,laterWorkCount:1,checks:[{versionId:"p1",checked:true,reason:"COUNTER",evidenceIds:["e2"]}],adoptable:false,reasonCodes:["COUNTER"],evidenceIds:["e2"],gaps:["需复核条件"]};
+      return ok({...plan,runId:"r",stage:"COMPLETE",status:"SUCCEEDED",scopeValid:true,
+        origins:[{claimId:"c",text:"是否已开展消融实验？",origins:[{quote:"后续需要开展消融实验"}]}],
+        decisions:[{...decision,stage:"INITIAL",decisionRev:1,verdict:"SUPPORTED",adoptable:false},decision],
+        traces:[{claimId:"c",versionId:"p1",reason:"COUNTER",dateRelation:"LATER",reportedDate:"2022"}]});
+    }
     if (path === "/auth/login")
       return ok({ token: "mock-a", user: { id: 1, username: "a" } });
     if (path === "/projects") return ok([{ id: "alpha", title: "今年项目" }]);
@@ -35,7 +43,7 @@ async function prepare(page) {
       });
       if (path.endsWith("/claims"))
         return ok({
-          claimId: "c",
+          claimId: posts.length===1?"c":"c"+posts.length,
           claimRev: 1,
           quotes: ["后续需要开展消融实验"],
         });
@@ -84,6 +92,7 @@ async function prepare(page) {
   await page
     .getByLabel("核验问题", { exact: true })
     .fill("是否已开展消融实验？");
+  if(custom)return posts;
   await button(page, "预览核验范围").click();
   await expect(button(page, "确认并冻结范围")).toBeEnabled();
   return posts;
@@ -190,4 +199,53 @@ test("a waiting scope opens its original snapshot and explains missing pages wit
   await expect(page.locator(".scope")).toContainText("早期版本的原句");
   await expect(page.locator(".scope")).toContainText("第 2 页");
   expect(sends).toEqual([]);
+});
+test("split questions keep separate ids, anchor and edits in one ordered plan",async({page})=>{
+ const posts=await prepare(page,true);
+ const question=page.getByLabel("核验问题",{exact:true});
+ await question.fill("图像有实验吗？音频有实验吗？");
+ await button(page,"拆分问题").click({timeout:5500});
+ await expect(question).toHaveValue("图像有实验吗？");
+ await button(page,"命题 2").click();
+ await expect(question).toHaveValue("音频有实验吗？");
+ await page.getByLabel("研究对象",{exact:true}).fill("音频");
+ await button(page,"预览核验范围").click();
+ await expect(button(page,"确认并冻结范围")).toBeEnabled();
+ expect(posts.map(p=>p.path.split("/").at(-1))).toEqual(["claims","claims","plans"]);
+ expect(posts[0].body.conditions.object).toBe("地震反演");
+ expect(posts[1].body.conditions.object).toBe("音频");
+ expect(posts[0].body.origins).toEqual(posts[1].body.origins);
+ expect(posts[0].key).not.toBe(posts[1].key);
+ expect(posts[2].body.claims.map(c=>c.claimId)).toEqual(["c","c2"]);
+ await button(page,"与上一条合并").click();
+ await expect(button(page,"命题 2")).toHaveCount(0);
+ await expect(button(page,"确认并冻结范围")).toHaveCount(0);
+ await button(page,"新增命题").click();
+ await button(page,"删除命题").click();
+ await expect(button(page,"命题 2")).toHaveCount(0);
+});
+test("changing type loses confirmation and missing baseline stops the plan",async({page})=>{
+ await prepare(page);
+ await page.getByLabel("命题类型",{exact:true}).selectOption("EFFECT",{timeout:5500});
+ await expect(button(page,"确认并冻结范围")).toHaveCount(0);
+ await expect(button(page,"预览核验范围")).toBeDisabled();
+ await expect(page.getByLabel("对照基线",{exact:true})).toBeVisible();
+});
+test("a conflicting final shows both stages and fetches the anchored counterexample",async({page})=>{
+ const posts=await prepare(page,true);
+ await button(page,"预览核验范围").click();
+ await button(page,"确认并冻结范围").click();
+ const panel=page.locator(".decisions");
+ await expect(panel).toContainText("证据冲突");
+ await expect(panel).toContainText("初核");
+ await expect(panel).toContainText("终检");
+ await expect(panel).toContainText("需复核条件");
+ await expect(panel).toContainText("不可采用");
+ await panel.getByText("逐文核查",{exact:false}).click();
+ await expect(panel).toContainText("后续研究");
+ await button(panel,"证据 1").first().click();
+ await expect(panel).toContainText("反例对应原句");
+ await expect(panel).toContainText("第 3 页");
+ await expect(panel).toContainText("反证");
+ expect(posts).toHaveLength(3);
 });

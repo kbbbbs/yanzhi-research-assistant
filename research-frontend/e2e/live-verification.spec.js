@@ -93,9 +93,12 @@ test("local papers keep separate versions and a confirmed scope excludes an unse
   expect(new Set(run.versions.map((v) => v.versionId)).size).toBe(2);
   expect(new Set(run.versions.map((v) => v.workId))).toEqual(new Set([target]));
   expect(run.origins[0].origins[0].quote).toBe("future ablation experiment");
-  expect(run.decisions).toEqual([]);
   expect(run.externalCalls).toBe(0);
-  await expect(
-    page.getByText("范围已就绪，尚未核验科研结论。", { exact: true }),
-  ).toBeVisible({ timeout: 25000 });
+  const final = page.locator(".decisions");
+  await expect(final).toContainText("终检", { timeout: 25000 });
+  await expect(final).toContainText("不可采用");
+  await final.getByText("逐文核查", { exact: false }).click();
+  await expect(final.locator(".check-row")).toHaveCount(2);
+  await expect(final).not.toContainText("unselected-study");
+  await expect(final).toContainText("后续研究 0");
 });

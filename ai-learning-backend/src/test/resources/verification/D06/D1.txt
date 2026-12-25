@@ -1,0 +1,6 @@
+题名　图像建模中的两种注意力实验
+作者　测试组甲
+年份　2021
+【合成测试材料，仅限研知验收】
+
+在 TestImage 的 split-A 上，Global-A 与 Local-A 均为八层，使用同一训练预算和评测协议。测试集 NLL 越低越好，Global-A 为 3.20 bits/dim，采用局部注意力的 Local-A 为 3.00 bits/dim。
