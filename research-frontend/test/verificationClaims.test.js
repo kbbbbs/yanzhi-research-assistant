@@ -1,43 +1,101 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { row, splitQuestions, serialize, eligibility, versionDelta } from "../src/verificationClaims.js";
+import {
+  row,
+  splitQuestions,
+  serialize,
+  eligibility,
+  versionDelta,
+} from "../src/verificationClaims.js";
 
-const origin={versionId:"v1",parseRev:1,blockId:"b",page:1,start:1,end:2};
-const base=()=>({...row(),text:"是否有图像实验？",conditions:{object:"图像建模",method:"局部注意力",workType:"实验"},sources:[{anchor:origin,quote:"图"}]});
-test("split suggestions preserve original anchors and do not share editable state",()=>{
- const q=base();q.text="图像有实验吗？音频有实验吗？";
- const parts=splitQuestions(q);
- assert.deepEqual(parts.map(p=>p.text),["图像有实验吗？","音频有实验吗？"]);
- parts[0].conditions.object="图像";
- assert.equal(parts[1].conditions.object,"图像建模");
- assert.deepEqual(serialize(parts[0],["v1"]).origins,[origin]);
- assert.throws(()=>serialize(parts[0],["v2"]));
+const origin = {
+  versionId: "v1",
+  parseRev: 1,
+  blockId: "b",
+  page: 1,
+  start: 1,
+  end: 2,
+};
+const base = () => ({
+  ...row(),
+  text: "是否有图像实验？",
+  conditions: { object: "图像建模", method: "局部注意力", workType: "实验" },
+  sources: [{ anchor: origin, quote: "图" }],
 });
-test("only active conditions are posted, a zero precision is valid, and missing controls block comparison",()=>{
- const q=base();
- Object.assign(q.conditions,{baseline:"Global-A",configuration:"八层",direction:"LOWER",metric:"NLL",dataset:"TestImage",unit:"bits/dim"});
- assert.deepEqual(Object.keys(serialize(q,["v1"]).conditions).sort(),["method","object","workType"]);
- q.claimType="VALUE";
- assert.throws(()=>serialize(q,["v1"]));
- Object.assign(q.conditions,{versionIds:["v1"],target:"3",precision:"0"});
- assert.equal(serialize(q,["v1"]).conditions.precision,0);
- q.claimType="EFFECT";delete q.conditions.baseline;
- assert.throws(()=>serialize(q,["v1"]));
- q.claimType="RELATION";q.conditions.relationType="CITES";q.conditions.versionIds=["v1","v1"];
- assert.throws(()=>serialize(q,["v1"]));
- q.claimType="EFFICIENCY";q.conditions.efficiencyType="MEMORY";
- assert.throws(()=>serialize(q,["v1"]));
+test("split suggestions preserve original anchors and do not share editable state", () => {
+  const q = base();
+  q.text = "图像有实验吗？音频有实验吗？";
+  const parts = splitQuestions(q);
+  assert.deepEqual(
+    parts.map((p) => p.text),
+    ["图像有实验吗？", "音频有实验吗？"],
+  );
+  parts[0].conditions.object = "图像";
+  assert.equal(parts[1].conditions.object, "图像建模");
+  assert.deepEqual(serialize(parts[0], ["v1"]).origins, [origin]);
+  assert.throws(() => serialize(parts[0], ["v2"]));
 });
-test("named versions must still be visible, uncertainty never unlocks adoption",()=>{
- const q=base();q.quantifier="NAMED";q.conditions.versionIds=["x"];
- assert.throws(()=>serialize(q,["v1"]));
- const d={stage:"FINAL",adoptable:true,verdict:"SUPPORTED",sentence:"仅在选定条件下。",sentenceId:"s",sentenceRev:1};
- assert.equal(eligibility(d,true),true);
- for (const v of [{stage:"INITIAL"},{verdict:"CONFLICT"},{sentence:""},{adoptable:false}]) assert.equal(eligibility({...d,...v},true),false);
- assert.equal(eligibility(d,false),false);
+test("only active conditions are posted, a zero precision is valid, and missing controls block comparison", () => {
+  const q = base();
+  Object.assign(q.conditions, {
+    baseline: "Global-A",
+    configuration: "八层",
+    direction: "LOWER",
+    metric: "NLL",
+    dataset: "TestImage",
+    unit: "bits/dim",
+  });
+  assert.deepEqual(Object.keys(serialize(q, ["v1"]).conditions).sort(), [
+    "method",
+    "object",
+    "workType",
+  ]);
+  q.claimType = "VALUE";
+  assert.throws(() => serialize(q, ["v1"]));
+  Object.assign(q.conditions, {
+    versionIds: ["v1"],
+    target: "3",
+    precision: "0",
+  });
+  assert.equal(serialize(q, ["v1"]).conditions.precision, 0);
+  q.claimType = "EFFECT";
+  delete q.conditions.baseline;
+  assert.throws(() => serialize(q, ["v1"]));
+  q.claimType = "RELATION";
+  q.conditions.relationType = "CITES";
+  q.conditions.versionIds = ["v1", "v1"];
+  assert.throws(() => serialize(q, ["v1"]));
+  q.claimType = "EFFICIENCY";
+  q.conditions.efficiencyType = "MEMORY";
+  assert.throws(() => serialize(q, ["v1"]));
 });
-test("manual edits separate removed, changed and added versions",()=>{
- const p=(id,parseRev=1)=>({versionId:id,parseRev});
- assert.deepEqual(versionDelta([p("a"),p("b"),p("c")],[p("a"),p("c",2),p("d")]),
- {kept:["a"],removed:["b"],changed:["c"],added:["d"]});
+test("named versions must still be visible, uncertainty never unlocks adoption", () => {
+  const q = base();
+  q.quantifier = "NAMED";
+  q.conditions.versionIds = ["x"];
+  assert.throws(() => serialize(q, ["v1"]));
+  const d = {
+    stage: "FINAL",
+    adoptable: true,
+    verdict: "SUPPORTED",
+    sentence: "仅在选定条件下。",
+    sentenceId: "s",
+    sentenceRev: 1,
+  };
+  assert.equal(eligibility(d, true), true);
+  for (const v of [
+    { stage: "INITIAL" },
+    { verdict: "CONFLICT" },
+    { sentence: "" },
+    { adoptable: false },
+  ])
+    assert.equal(eligibility({ ...d, ...v }, true), false);
+  assert.equal(eligibility(d, false), false);
+});
+test("manual edits separate removed, changed and added versions", () => {
+  const p = (id, parseRev = 1) => ({ versionId: id, parseRev });
+  assert.deepEqual(
+    versionDelta([p("a"), p("b"), p("c")], [p("a"), p("c", 2), p("d")]),
+    { kept: ["a"], removed: ["b"], changed: ["c"], added: ["d"] },
+  );
 });

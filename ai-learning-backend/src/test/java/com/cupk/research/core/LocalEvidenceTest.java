@@ -145,4 +145,45 @@ class LocalEvidenceTest {
         blocks.add(Map.of("id","last","text",tested));
         assertTrue(LocalEvidence.find(c,Map.of("id","p","parseRevision",3,"blocks",blocks)).stream().anyMatch(r->"FOR".equals(r.get("signal"))));
     }
+
+    @Test void noSpuriousCreditForUnrelatedOrPlannedResultInOneBlock() {
+        noProof(exists("图像建模"),"本文讨论图像的局部注意力。音频实验的测试集 NLL 为 3.21。");
+        noProof(exists("图像建模"),"图像任务中，局部注意力尚无实验数据。其他方法的测试集 NLL 为 3.21。");
+        noProof(exists("图像建模"),"We did not use local attention for image modeling. Test accuracy was 73%.");
+        noProof(effect(),SETUP+"测试集 NLL 无可用结果。准确率 Global-A 为 3.20 bits/dim，Local-A 为 3.00 bits/dim。");
+        noProof(effect(),SETUP+MEASURE.replace("3.00 bits/dim","3.00 bits/dim per sample"));
+    }
+
+    @Test void directionCannotBeInferredFromUnrelatedNumbers() {
+        noProof(effect(),SETUP+"测试集 NLL，Global-A 为 3.2 bits/dim，Local-A 尚未获得结果，替代项为 3.0 bits/dim。");
+        noProof(effect(),SETUP+"测试集 NLL，Global-A 为 3.2 bits/dim，Local-A 为 3.0 bits/dim 或 3.5 bits/dim。");
+        noProof(effect(),SETUP+"测试集 NLL，Global-A 为 3.2 bits/dim，Local-A 为 3.0 bits/dim，评测协议不同。");
+    }
+
+    @Test void referenceSupportsOnlyTheRequestedRelationshipAndAuthorPair() {
+        var paper=Map.<String,Object>of("id","source","parseRevision",1,"relationTargetTitle","Sparse Neural Coding",
+                "blocks",List.of(Map.of("id","a","text","本文采用文献 [5] 的计算方法。"),
+                        Map.of("id","b","text","[5] A. Researcher. Sparse Neural Coding. 2021.","type","reference")));
+        for(String type:List.of("CITES","ADOPTS","RESPONDS")) {
+            var c=claim("RELATION","object","计算方法","versionIds",List.of("source","target"),"relationType",type);
+            assertEquals(!type.equals("RESPONDS"),LocalEvidence.find(c,paper).stream().anyMatch(r->"FOR".equals(r.get("signal"))));
+            var reversed=claim("RELATION","object","计算方法","versionIds",List.of("target","source"),"relationType",type);
+            assertTrue(LocalEvidence.find(reversed,paper).isEmpty());
+        }
+        var other=claim("RELATION","object","未出现的比较基准","versionIds",List.of("source","target"),"relationType","ADOPTS");
+        assertFalse(LocalEvidence.find(other,paper).stream().anyMatch(r->"FOR".equals(r.get("signal"))));
+    }
+
+    @Test void layerSettingsMustBeIdenticalForAComparison() {
+        noProof(effect(),SETUP.replace("均为八层","分别为六层和八层")+MEASURE);
+        noProof(effect(),SETUP.replace("同一训练预算","不同训练预算")+MEASURE);
+        noProof(effect(),SETUP.replace("八层","十八层")+MEASURE);
+    }
+
+    @Test void controlledEnglishComparisonsUseDecimalsNotRoundedResults() {
+        var c=claim("EFFECT","object","image modeling","method","Study-X","baseline","Study-Z","configuration","eight layers",
+                "dataset","ImageNet","metric","accuracy","direction","HIGHER","unit","%");
+        var proof=direct("FOR",c,"On ImageNet, both methods used eight layers. Test accuracy: Study-X achieved 89.79%, Study-Z achieved 89.78%.");
+        assertEquals("0.01",proof.get("delta"));
+    }
 }

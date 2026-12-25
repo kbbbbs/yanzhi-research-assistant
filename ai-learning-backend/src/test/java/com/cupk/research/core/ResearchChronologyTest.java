@@ -126,4 +126,26 @@ class ResearchChronologyTest {
         assertFalse(containsOrigin(p,""));
         assertFalse(containsOrigin(p,"图像方法未来将检验"));
     }
+
+    @Test void fallbackWorkIdDoesNotHideNormalizedIdentifiersOrSameFile() {
+        var original=Map.<String,Object>of("id","f1","workId","f1","workRev",1,"arxivId","1706.03762v1");
+        var updated=Map.<String,Object>of("id","f7","workId","f7","workRev",1,"arxivId","1706.03762v7");
+        assertTrue(sameWork(original,updated));
+        var x=Map.<String,Object>of("id","x","workId","x","workRev",1,"doi","10.1109/token-23");
+        var y=Map.<String,Object>of("id","y","workId","y","workRev",1,"doi","https://doi.org/10.1109/TOKEN-23");
+        assertTrue(sameWork(x,y));
+        var independent=new HashMap<>(x);
+        independent.put("duplicateDecision","INDEPENDENT");
+        independent.put("matchedVersionId","y");
+        assertFalse(sameWork(independent,y));
+        assertTrue(sameWork(Map.of("sha256","d1".repeat(32)),Map.of("sha256","D1".repeat(32))));
+        assertFalse(sameWork(Map.of("sha256","unknown"),Map.of("sha256","unknown")));
+    }
+
+    @Test void displayPreservesOriginalSpacingOfTheDateEvidence() {
+        String header="年份　2020";
+        String merged="题名　文章 作者　甲 "+header+" 版本　v1";
+        assertTrue(date(paper(header)).get("dateBasis").toString().contains(header));
+        assertTrue(date(paper(merged)).get("dateBasis").toString().contains(header));
+    }
 }
