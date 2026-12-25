@@ -22,6 +22,7 @@ test("real backend creates a project, parses a PDF and renders a CSV figure", as
     .getByPlaceholder("例如，视觉语言模型文献研究")
     .fill(`UI integration ${Date.now()}`);
   await page.getByRole("button", { name: "创建项目", exact: true }).click();
+  await page.getByRole("button", { name: "进入论文库", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "把论文放在这里" }),
   ).toBeVisible();
