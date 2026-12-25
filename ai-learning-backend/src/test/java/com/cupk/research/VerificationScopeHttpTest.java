@@ -50,7 +50,7 @@ class VerificationScopeHttpTest {
     }
 
     Map<String,Object> pin(Map<String,Object> p) {
-        return Map.of("workId",p.getOrDefault("workId",p.get("id")), "workRev",1,
+        return Map.of("workId",p.getOrDefault("workId",p.get("id")), "workRev",p.getOrDefault("workRev",1),
                 "versionId",p.get("id"),"parseRev",p.get("parseRevision"),
                 "indexRev",p.get("indexVersion"),"sha256",p.get("sha256"));
     }
@@ -286,6 +286,21 @@ class VerificationScopeHttpTest {
         var job=store.put(project,"task",null,Map.of("type","run","status","WAITING_INPUT","input",Map.of()));
         send(owner,"/tasks/"+job.get("id")+"/resume",null,Map.of("confirmed",true,"input",input),422);
         assertEquals("WAITING_INPUT",store.get(project,"task",job.get("id").toString()).get("status"));
+    }
+
+    @Test void engineReadingPreferenceAloneDoesNotInvalidateTheSnapshot() throws Exception {
+        var otherVersion=paper(project,1);
+        String a=original.get("id").toString(), b=otherVersion.get("id").toString();
+        send(owner,"/papers/"+a+"/duplicate",null,Map.of("decision","PREFER_EXISTING","candidateId",b,
+                "expectedRevision",original.get("revision"),"expectedCandidateRevision",otherVersion.get("revision")),200);
+        original=store.get(project,"paper",a);
+        otherVersion=store.get(project,"paper",b);
+        var preview=send(owner,"/plans","preferred",plan(claim(),List.of(pin(original),pin(otherVersion))),201);
+        var updated=send(owner,"/papers/"+b+"/duplicate",null,Map.of("decision","PREFER_EXISTING","candidateId",a,
+                "expectedRevision",otherVersion.get("revision"),"expectedCandidateRevision",original.get("revision")),200);
+        assertFalse(updated.path("preferred").asBoolean(true));
+        assertEquals(2,updated.path("workRev").asInt());
+        send(owner,"/runs","same-scope",confirmation(preview),202);
     }
 
     @Test void explicitSameWorkDecisionTargetsOnlyChosenVersionAndInvalidatesEarlierPreview() throws Exception {
