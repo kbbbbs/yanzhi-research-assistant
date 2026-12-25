@@ -1,0 +1,108 @@
+import { resolve } from "node:path";
+import { test, expect } from "@playwright/test";
+
+test("D06 real uploads, split questions, two supported observations and both sides of a conflict", async ({
+  page,
+}) => {
+  test.skip(
+    !process.env.RESEARCH_LIVE_TEST,
+    "Needs an isolated research backend.",
+  );
+  test.setTimeout(100000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.goto("/");
+  await page
+    .getByPlaceholder("请输入用户名")
+    .fill(process.env.RESEARCH_TEST_USER || "teacher");
+  await page
+    .getByPlaceholder("请输入密码")
+    .fill(process.env.RESEARCH_TEST_PASSWORD || "");
+  await button("登录").click();
+  await button("＋ 新建项目").click();
+  await page
+    .getByPlaceholder("例如，视觉语言模型文献研究")
+    .fill("D06 " + Date.now());
+  await button("创建项目").click();
+  await page.getByRole("button", { name: "进入论文库", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "把论文放在这里" }),
+  ).toBeVisible();
+  const files = ["D0", "D1", "D2"].map((name) =>
+    resolve(
+      "../ai-learning-backend/src/test/resources/verification/D06",
+      name + ".txt",
+    ),
+  );
+  await page.locator('input[type="file"][multiple]').setInputFiles(files);
+  const rows = page.locator(".paper-row");
+  await expect(
+    rows.locator(".status-pill").filter({ hasText: /可阅读|部分完成/ }),
+  ).toHaveCount(3, { timeout: 50000 });
+  await button("引用与前沿").click();
+  await page.locator(".analysis-controls .el-select__wrapper").click();
+  for (const name of [/D0|研究设想/, /D1|两种注意力/, /D2|跨模态/]) {
+    const option = page.getByRole("option", { name });
+    await expect(option).toBeVisible();
+    await option.click();
+  }
+  await page.keyboard.press("Escape");
+  const label = (name) => page.getByLabel(name, { exact: true });
+  const source = page.getByLabel("原句所在文献");
+  const selected = await source
+    .locator("option")
+    .filter({ hasText: /研究设想|D0/ })
+    .getAttribute("value");
+  await source.selectOption(selected);
+  const paragraph = page.getByLabel("原文段落");
+  const target = paragraph
+    .locator("option")
+    .filter({ hasText: /后续拟验证|图像任务是否/ });
+  await expect(target).toHaveCount(1);
+  await paragraph.selectOption(await target.getAttribute("value"));
+  await expect(page.locator(".scope article")).toContainText("音频任务是否");
+  const questions = [
+    "图像任务是否有局部注意力实验？",
+    "Local-A 相对 Global-A 能否降低图像测试集 NLL？",
+    "音频任务是否有局部注意力实验？",
+  ];
+  await label("待核验原句").fill(questions[0]);
+  await label("核验问题").fill(questions.join(""));
+  await label("研究对象").fill("图像建模");
+  await label("研究方法").fill("局部注意力");
+  await button("拆分问题").click();
+  await button("命题 2").click();
+  await label("待核验原句").fill(questions[1]);
+  await label("命题类型").selectOption("EFFECT");
+  await label("量词").selectOption("GROUP");
+  for (const [field, value] of Object.entries({
+    研究对象: "图像建模",
+    研究方法: "Local-A",
+    对照基线: "Global-A",
+    指标: "NLL",
+    控制条件: "八层",
+    数据集: "TestImage",
+    数据划分: "split-A",
+    单位: "bits/dim",
+  }))
+    await label(field).fill(value);
+  await label("指标方向").selectOption("LOWER");
+  await button("命题 3").click();
+  await label("待核验原句").fill(questions[2]);
+  await label("研究对象").fill("音频建模");
+  await label("研究方法").fill("局部注意力");
+  await button("预览核验范围").click();
+  await button("确认并冻结范围").click();
+  const panel = page.locator(".decisions");
+  await expect(panel).toContainText("终检", { timeout: 30000 });
+  await expect(panel).toContainText(/部分支持\s*·\s*支持\s*2\s*\/\s*3/);
+  const records = panel.locator(".claim-result");
+  await expect(records).toHaveCount(3);
+  await expect(records.first().locator(".sentence")).toHaveCount(1);
+  await expect(records.last().locator(".sentence")).toHaveCount(1);
+  const conflict = records.nth(1);
+  await expect(conflict).toContainText("证据冲突");
+  await expect(conflict).toContainText("不可采用");
+  await conflict.getByRole("button", { name: "对照正反证据" }).click();
+  await expect(conflict.locator(".opposite")).toContainText("3.00 bits/dim");
+  await expect(conflict.locator(".opposite")).toContainText("3.40 bits/dim");
+});
