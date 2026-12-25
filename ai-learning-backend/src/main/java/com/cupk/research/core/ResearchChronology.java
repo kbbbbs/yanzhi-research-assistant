@@ -234,6 +234,14 @@ public final class ResearchChronology {
         return doiMatch || arxivMatch ? Identity.SAME : Identity.DISTINCT;
     }
 
+    static boolean incompatibleGroup(Map<String,Object> a,Map<String,Object> b) {
+        if (independent(a,b) || independent(b,a)) return true;
+        if (confirmed(a) && confirmed(b)) return !text(a,"workId").equals(text(b,"workId"));
+        if (sameWork(a,b)) return false;
+        return (!doi(a).isEmpty() && !doi(b).isEmpty() && !doi(a).equals(doi(b)))
+                || (!arxiv(a).isEmpty() && !arxiv(b).isEmpty() && !arxiv(a).equals(arxiv(b)));
+    }
+
     public static boolean sameWork(Map<String,Object> a, Map<String,Object> b) {
         return identity(a,b)==Identity.SAME;
     }

@@ -87,7 +87,24 @@ public class ResearchTasks {
     }
 
     public synchronized Map<String,Object> update(String project, String id, Map<String,Object> changes) {
-        var task = store.get(project, "task", id); task.putAll(changes); return store.put(project, "task", id, task);
+        var task=store.get(project,"task",id);
+        String next=Objects.toString(changes.get("status"),"");
+        if(VerificationScopes.TASK.equals(task.get("type"))) {
+            if("CANCELLED".equals(task.get("status")))return task;
+            if(Set.of("FAILED","WAITING_INPUT","CANCELLED").contains(next)){
+                var events=new ArrayList<Object>();
+                if(task.get("timeline") instanceof List<?> previous)events.addAll(previous);
+                int attempt=Math.max(1,((Number)task.get("attempts")).intValue());
+                long finished=events.stream().filter(e->e instanceof Map<?,?> m
+                        && Objects.equals(m.get("attempt"),attempt)
+                        && ("SUCCEEDED".equals(m.get("status")) || "SKIPPED".equals(m.get("status")))).count();
+                events.add(Map.of("stepId","s"+Math.min(finished+1,6),"detail",changes.getOrDefault("step","执行中断"),
+                        "status",next,"attempt",attempt,"seq",events.size()+1,"time",java.time.Instant.now().toString()));
+                task.put("timeline",events);
+            }
+        }
+        task.putAll(changes);
+        return store.put(project,"task",id,task);
     }
 
     public synchronized Map<String,Object> cancel(String project, String id) {

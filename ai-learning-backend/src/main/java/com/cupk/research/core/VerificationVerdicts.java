@@ -11,6 +11,7 @@ final class VerificationVerdicts {
 
     private record Outcome(String verdict,String reason) {}
     private static final Map<String,String> GAPS=Map.ofEntries(
+            Map.entry("CONDITION_UNKNOWN","核对缺失的比较条件、单位或实验设置"),
             Map.entry("DATE_UNKNOWN","核对原始问题和实验的公开时间"),
             Map.entry("SOURCE_INVALID","补齐原始来源并核对原文位置"),
             Map.entry("PAGE_FAILED","检查缺页与文字识别结果"),
@@ -59,10 +60,29 @@ final class VerificationVerdicts {
             if(signals.contains("AGAINST"))opponents.add(work);
         }
 
+        // Only control variables constrain comparison. The outcome direction is
+        // deliberately not a control: opposing results can be real counterevidence.
+        if(Set.of("EFFECT","EFFICIENCY").contains(claim.get("claimType"))) {
+            var actual=rows.stream().filter(r->Boolean.TRUE.equals(r.get("checked")) && r.containsKey("comparisons"))
+                    .flatMap(r->VerificationProblem.rows(r,"comparisons").stream()).toList();
+            if(actual.size()>1)for(String key:List.of("dataset","split","configuration","unit","metric","environment","workload")){
+                var values=new HashSet<String>();
+                int missing=0;
+                for(var observed:actual){
+                    String value=Objects.toString(observed.get(key),"").strip();
+                    if(value.isBlank())missing++;
+                    else values.add(value);
+                }
+                if(values.size()>1)mismatch=true;
+                if(missing>0 && missing<actual.size())blockers.add("CONDITION_UNKNOWN");
+            }
+        }
         boolean exists="EXISTS".equals(claim.get("claimType"));
         String quantifier=claim.get("quantifier").toString();
         boolean universal="ALL".equals(quantifier);
         var targets=stringList(map(claim,"conditions").get("versionIds"));
+        if("RELATION".equals(claim.get("claimType")) && targets.size()==2)
+            targets=List.of(targets.getFirst()); // target #2 is cited, not a reciprocal requirement
         boolean mustCover=universal || "NAMED".equals(quantifier);
         boolean sufficient=!supporters.isEmpty() && (!mustCover || (!targets.isEmpty() && confirmed.containsAll(targets)));
         boolean anyExample=exists && "ANY".equals(quantifier) && sufficient;

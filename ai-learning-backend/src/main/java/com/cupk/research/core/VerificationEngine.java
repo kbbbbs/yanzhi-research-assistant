@@ -42,7 +42,42 @@ final class VerificationEngine {
 
     private record Source(Map<String,Object> identity,Map<String,Object> date,String work,
                           Set<String> matchingClaims) {}
-    private record Selection(Map<String,Source> sources,List<Map<String,Object>> starts) {}
+    private record Selection(Map<String,Source> sources,List<Map<String,Object>> starts,Set<String> ambiguous) {}
+
+    /** Connected identifiers are resolved before dating any claim. A bridge cannot
+     * silently overrule an explicit separation or contradictory identifiers. */
+    private Set<String> reconcile(Map<String,Source> selected) {
+        var groups=new ArrayList<List<String>>();
+        var ambiguous=new HashSet<String>();
+        for(String id:new TreeSet<>(selected.keySet())){
+            var current=selected.get(id);
+            var merged=new ArrayList<String>();
+            merged.add(id);
+            for(var iter=groups.iterator();iter.hasNext();){
+                var group=iter.next();
+                if(group.stream().anyMatch(item->ResearchChronology.sameWork(
+                        current.identity(),selected.get(item).identity()))){
+                    merged.addAll(group);
+                    iter.remove();
+                }
+            }
+            groups.add(merged);
+        }
+        for(var group:groups) {
+            if(group.size()==1)continue;
+            boolean invalid=false;
+            for(int i=0;i<group.size();i++)for(int k=i+1;k<group.size();k++)
+                if(ResearchChronology.incompatibleGroup(selected.get(group.get(i)).identity(),
+                        selected.get(group.get(k)).identity()))invalid=true;
+            if(invalid){ ambiguous.addAll(group); continue; }
+            String work=group.stream().map(selected::get).map(Source::work).min(String::compareTo).orElseThrow();
+            for(String id:group){
+                var source=selected.get(id);
+                selected.put(id,new Source(source.identity(),source.date(),work,source.matchingClaims()));
+            }
+        }
+        return ambiguous;
+    }
 
     // Retain identity metadata only. A hundred PDF bodies need not be resident at once.
     private Selection select(String project,Map<String,Object> plan,List<Map<String,Object>> claims) {
@@ -59,11 +94,10 @@ final class VerificationEngine {
                 if(id.equals(origin.get("versionId")) || ResearchChronology.containsOrigin(doc,required(origin,"quote")))
                     matches.add(required(c,"id"));
             }
-            String work=selected.values().stream()
-                    .filter(s->ResearchChronology.sameWork(identity,s.identity()))
-                    .map(Source::work).findFirst().orElse(required(pin,"workId"));
+            String work=required(pin,"workId");
             selected.put(id,new Source(identity,ResearchChronology.date(doc),work,matches));
         }
+        var ambiguous=reconcile(selected);
         var starts=new ArrayList<Map<String,Object>>();
         for(var claim:claims){
             String cid=required(claim,"id");
@@ -81,7 +115,7 @@ final class VerificationEngine {
             start.put("versionIds",dateVersions);
             starts.add(start);
         }
-        return new Selection(selected,starts);
+        return new Selection(selected,starts,ambiguous);
     }
 
     private boolean isOriginWork(Source candidate, Map<String,Object> claim, Map<String,Source> sources) {
@@ -97,7 +131,7 @@ final class VerificationEngine {
         if(!quote.equals(actual.get("quote")))throw invalid("证据摘录与冻结的原文不一致");
         var data=new LinkedHashMap<String,Object>();
         data.put("scopeId",ctx.scope());
-        data.put("workId",ctx.source().work());
+        data.put("workId",ctx.doc().getOrDefault("workId",ctx.doc().get("id")));
         data.put("quote",quote);
         data.put("role",role);
         data.put("direction",direction);
@@ -137,7 +171,7 @@ final class VerificationEngine {
             ids.add(evidence(ctx,anchor,required(o,"quote"),"ORIGIN","CONTEXT",Map.of()));
         }
         boolean same=isOriginWork(source,claim,selection.sources());
-        boolean identityConflict=rows(claim,"origins").stream().anyMatch(o->
+        boolean identityConflict=selection.ambiguous().contains(vid) || rows(claim,"origins").stream().anyMatch(o->
                 ResearchChronology.conflictingIdentity(source.identity(),selection.sources().get(o.get("versionId")).identity()));
         String dateRelation=origin?"ORIGIN":same?"SAME_WORK":
                 ResearchChronology.compare(selection.starts().get(index),source.date());
