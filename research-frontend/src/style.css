@@ -776,6 +776,14 @@ pre {
 .writing-prompt > .el-select {
   margin: 15px 0;
 }
+/* Keep the selected graph in view while retaining an unfinished scope form. */
+.analysis-graph {
+  display: flex;
+  flex-direction: column;
+}
+.analysis-graph > .scope {
+  order: 1;
+}
 .artifact-browser {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);

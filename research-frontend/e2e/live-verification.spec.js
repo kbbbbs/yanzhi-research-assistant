@@ -63,7 +63,9 @@ test("local papers keep separate versions and a confirmed scope excludes an unse
   await selector.click();
   for (const name of ["version-one", "version-seven"]) {
     const option = page.getByRole("option", { name: new RegExp(name) });
-    if (!(await option.isVisible())) await selector.click();
+    // Element Plus opens the multiple-select menu asynchronously. A second
+    // toggle during its transition can close the menu before the first choice.
+    await expect(option).toBeVisible();
     await option.click();
   }
   await page.keyboard.press("Escape");

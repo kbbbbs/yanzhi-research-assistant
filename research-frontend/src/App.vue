@@ -642,7 +642,11 @@
           </div>
         </section>
 
-        <section v-else-if="tab === 'analysis'" class="page-content">
+        <section
+          v-else-if="tab === 'analysis'"
+          class="page-content"
+          :class="{ 'analysis-graph': selectedArtifact?.type?.toUpperCase() === 'GRAPH' }"
+        >
           <div class="page-heading">
             <div>
               <span class="eyebrow">RESEARCH INSIGHTS</span>
@@ -1938,6 +1942,7 @@ function applyResult(task) {
   resultActions.delete(task.id);
 }
 function openScope(task) {
+  selectedArtifact.value = null;
   scopeTaskId.value = task.id;
   tab.value = "analysis";
 }
