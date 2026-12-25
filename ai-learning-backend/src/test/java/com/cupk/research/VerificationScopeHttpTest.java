@@ -381,6 +381,12 @@ class VerificationScopeHttpTest extends VerificationHttpFixture {
         var result=runUntilDone(enginePreview(List.of(ref),List.of(first,last,fixture("D04/Audio21"),fixture("D04/Audio22"))));
         var d=finals(result,"PENDING").getFirst();
         assertEquals("2022-01-01",result.at("/originDates/0/start").asText());
+        assertEquals("YEAR",result.at("/originDates/0/precision").asText());
+        assertEquals(2,result.at("/originDates/0/scopeConfirmedBy").asInt());
+        assertEquals(1,result.at("/originDates/0/locations").size());
+        assertEquals(last.get("id"),result.at("/originDates/0/locations/0/versionId").asText());
+        assertEquals("后续将检验局部注意力能否用于音频建模",result.at("/originDates/0/locations/0/quote").asText());
+        assertFalse(result.at("/originDates/0/locations/0/blockId").asText().isBlank());
         assertEquals("PRIOR",result.at("/traces/2/dateRelation").asText());
         assertEquals("UNCERTAIN",result.at("/traces/3/dateRelation").asText());
         assertEquals(0,d.path("laterWorkCount").asInt(-1));
