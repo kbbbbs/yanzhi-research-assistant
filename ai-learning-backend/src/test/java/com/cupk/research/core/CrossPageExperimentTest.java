@@ -6,6 +6,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Controlled text. It is not an excerpt from a paper or a real PDF acceptance result. */
 class CrossPageExperimentTest {
+    @Test void rowGroupingUsesANewRuleVersionWithoutInvalidatingArchivedVerdicts(){
+        assertEquals("V1.1-local-3",VerificationEngine.RULES);
+        assertTrue(VerificationEngine.readableRules("V1.1-local-2"));
+        assertTrue(VerificationEngine.readableRules("V1.1-local-1"));
+        assertFalse(VerificationEngine.readableRules("unknown"));
+    }
     private static final String METHOD="We implement both 1D and 2D local attention for the decoder.";
     private static final String CAPTION="Table 12. Bits/dim on the ImageNet test split.";
     private static final String METRIC="Method   Window   NLL";
@@ -62,7 +68,8 @@ class CrossPageExperimentTest {
         assertFalse(hits.getFirst().get("observation").toString().contains("3.51"));
     }
     @Test void rejectsMissingOrMisalignedMeasurementsAndForeignHeaders(){
-        for(String defect:List.of("row","column","page","ocr","missing","header","no-box","next-table","overlap")){
+        for(String defect:List.of("row","column","page","ocr","missing","header","no-box","next-table","overlap",
+                "misplaced-score","missing-row-box","misplaced-parameter","missing-title-box")){
             var rows=fragmented();
             var nll=rows.get(rows.size()-2);
             switch(defect){
@@ -75,6 +82,16 @@ class CrossPageExperimentTest {
                 case "no-box" -> nll.remove("bbox");
                 case "next-table" -> rows.add(rows.size()-4,cell("cut","Table 9. Other test",.50,.89,.275));
                 case "overlap" -> nll.put("bbox",List.of(.69,.28,.76,.29));
+                case "misplaced-score" -> {
+                    rows.get(rows.size()-3).put("bbox",List.of(.662,.28,.67,.29));
+                    nll.put("bbox",List.of(.68,.28,.71,.29));
+                }
+                case "missing-row-box" -> {
+                    rows.subList(rows.size()-4,rows.size()).clear();
+                    rows.add(Map.of("id","bad","page",6,"text",ROW));
+                }
+                case "misplaced-parameter" -> rows.get(rows.size()-3).put("bbox",List.of(.713,.28,.722,.29));
+                case "missing-title-box" -> rows.get(1).remove("bbox");
             }
             assertTrue(support(rows,"").isEmpty(),defect);
         }

@@ -72,6 +72,32 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         return run;
     }
 
+    private static Map<String,Object> receipt(JsonNode run){
+        var versions=new TreeSet<String>();
+        for(var entry:run.path("versions"))versions.add(entry.get("versionId").asText());
+        var verdicts=new ArrayList<String>();
+        for(var item:run.path("decisions"))if("FINAL".equals(item.path("stage").asText()))
+            verdicts.add(item.get("verdict").asText());
+        return Map.of("runId",run.get("runId").asText(),"scopeId",run.get("scopeId").asText(),
+                "versionIds",versions,"verdicts",verdicts,"externalCalls",run.get("externalCalls").asInt());
+    }
+
+    private static void checkSelection(JsonNode run,String excluded,Set<Object> selected){
+        var actual=new HashSet<String>();
+        for(var version:run.path("versions"))assertTrue(actual.add(version.get("versionId").asText()));
+        assertEquals(selected,actual);
+        if(excluded!=null)assertFalse(run.toString().contains(excluded));
+        for(var decision:run.path("decisions")){
+            if(!"FINAL".equals(decision.path("stage").asText()))continue;
+            var checked=new HashSet<String>();
+            for(var item:decision.path("checks")){
+                assertTrue(item.path("checked").asBoolean(false));
+                assertTrue(checked.add(item.get("versionId").asText()));
+            }
+            assertEquals(selected,checked);
+        }
+    }
+
     private void verify(boolean includeFollowUp) throws Exception {
         var f7=parsePdf("1706.03762v7.pdf","later.pdf");
         var f1=parsePdf("1706.03762v1.pdf","renamed.pdf");
@@ -84,11 +110,29 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         var late=store.get(project,"paper",f7.get("id").toString());
         var early=store.get(project,"paper",f1.get("id").toString());
         assertEquals(true,late.get("preferred"));
+        var ft=includeFollowUp ? parsePdf(System.getProperty("research.acceptance.ft"),"study.pdf") : null;
+        String excluded=null;
+        if(ft!=null){
+            assertEquals(10,((Number)ft.get("pageCount")).intValue());
+            assertEquals("2018",com.cupk.research.core.ResearchChronology.date(ft).get("reportedDate"));
+            var refsPage=new StringBuilder();
+            for(var part:json.valueToTree(ft).path("blocks"))
+                if(part.path("page").asInt()==9)refsPage.append(part.path("text").asText()).append(' ');
+            assertTrue(refsPage.toString().toLowerCase(Locale.ROOT).replaceAll("\\s+"," ").contains("attention is all you need"));
+            // Synthetic distractors are not accepted as substitutes for any selected paper.
+            var archived=fixture("D06/D1");
+            archived.put("archived",true);
+            excluded=archived.get("id").toString();
+            store.put(project,"paper",excluded,archived);
+        }
         var refs=new ArrayList<Map<String,Object>>();
         for(String target:List.of("图像","音频","视频")){
             refs.add(register(late,quote,"EXISTS","ANY",Map.of("method","局部注意力","object",target,"workType","实验")));
         }
         var run=runUntilDone(enginePreview(refs,List.of(late,early)));
+        checkSelection(run,excluded,Set.of(late.get("id"),early.get("id")));
+        if(ft!=null)assertFalse(run.toString().contains(ft.get("id").toString()));
+        assertEquals(3,run.path("originDates").size());
         System.out.printf("T06 original-only run=%s scope=%s dates=%s%n",run.get("runId"),run.get("scopeId"),run.get("originDates"));
         for(var d:finals(run,"INSUFFICIENT","INSUFFICIENT","INSUFFICIENT")){
             assertEquals("FULL",d.get("coverage").asText());
@@ -108,35 +152,63 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         }
         assertEquals(1,json.valueToTree(f1).path("duplicateCandidates").size());
         if(!includeFollowUp)return;
-        var ft=parsePdf(System.getProperty("research.acceptance.ft"),"study.pdf");
-        assertEquals(10,((Number)ft.get("pageCount")).intValue());
-        assertEquals("2018",com.cupk.research.core.ResearchChronology.date(ft).get("reportedDate"));
         var b=extend(run,refs,List.of(late,early,ft));
+        checkSelection(b,excluded,Set.of(late.get("id"),early.get("id"),ft.get("id")));
         var verdicts=finals(b,"SUPPORTED","INSUFFICIENT","INSUFFICIENT");
         assertTrue(verdicts.getFirst().path("adoptable").asBoolean());
         for(int i=0;i<3;i++){
+            assertEquals("FULL",verdicts.get(i).path("coverage").asText());
             assertEquals(3,verdicts.get(i).path("checkedCount").asInt());
             assertEquals(i==0,verdicts.get(i).path("adoptable").asBoolean());
         }
         assertEquals(1,verdicts.getFirst().path("laterWorkCount").asInt());
         var c=extend(b,refs,List.of(late,early));
+        checkSelection(c,excluded,Set.of(late.get("id"),early.get("id")));
         for(var item:finals(c,"INSUFFICIENT","INSUFFICIENT","INSUFFICIENT")){
+            assertEquals("FULL",item.path("coverage").asText());
             assertEquals(2,item.path("checkedCount").asInt());
             assertEquals(0,item.path("laterWorkCount").asInt());
             assertFalse(item.path("adoptable").asBoolean());
         }
         var previous=readRun(b.get("runId").asText());
         assertEquals(b.get("decisions"),previous.get("decisions"));
+        assertEquals(b.get("versions"),previous.get("versions"));
         var pages=new TreeSet<Integer>();
+        var anchors=new ArrayList<Map<String,Object>>();
         for(var id:verdicts.getFirst().path("evidenceIds")){
             var evidenceRequest=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(root+"/evidence/"+id.asText());
             var res=http.perform(evidenceRequest.header("Authorization",owner)).andReturn().getResponse();
             assertEquals(200,res.getStatus());
             var item=json.readTree(res.getContentAsByteArray());
-            if("FOR".equals(item.path("direction").asText()) && ft.get("id").equals(item.at("/anchor/versionId").asText()))
+            if("FOR".equals(item.path("direction").asText()) && ft.get("id").equals(item.at("/anchor/versionId").asText())){
                 pages.add(item.at("/anchor/page").asInt());
+                var a=item.path("anchor");
+                String raw="";
+                for(var block:json.valueToTree(ft).path("blocks"))
+                    if(block.path("id").equals(a.path("blockId")))raw=block.get("text").asText();
+                int start=a.get("start").asInt(),end=a.get("end").asInt();
+                assertTrue(end>start);
+                assertEquals(raw.substring(raw.offsetByCodePoints(0,start),raw.offsetByCodePoints(0,end)),
+                        item.get("quote").asText());
+                anchors.add(Map.of("page",a.get("page").asInt(),"blockId",a.get("blockId").asText(),
+                        "start",start,"end",end,"evidenceId",id.asText()));
+            }
         }
         assertTrue(pages.containsAll(List.of(5,6)),pages.toString());
+        var onlyLate=runUntilDone(enginePreview(List.of(refs.getFirst()),List.of(late,ft)));
+        var unchanged=finals(onlyLate,"INSUFFICIENT").getFirst();
+        assertEquals(0,unchanged.get("laterWorkCount").asInt());
+        assertFalse(unchanged.get("adoptable").asBoolean());
+        assertEquals("2023-08-02",onlyLate.at("/originDates/0/start").asText());
+        var memory=register(late,quote,"EFFICIENCY","ANY",Map.of("object","图像建模","method","局部注意力",
+                "baseline","全局注意力","efficiencyType","MEMORY","direction","LOWER","environment","同型号 GPU",
+                "workload","同批量和序列长度","tableNumber","4","versionIds",List.of(ft.get("id")),"metric","峰值显存"));
+        var d01=runUntilDone(enginePreview(List.of(memory),List.of(late,early,ft)));
+        assertFalse(finals(d01,"INSUFFICIENT").getFirst().path("adoptable").asBoolean(true));
+        var output=System.getProperty("research.acceptance.receipt");
+        if(output!=null)Files.writeString(Path.of(output),json.writeValueAsString(Map.of(
+                "A",receipt(run),"B",receipt(b),"C",receipt(c),"F7_FT",receipt(onlyLate),
+                "D01",receipt(d01),"anchors",anchors)),StandardOpenOption.CREATE_NEW);
         System.out.printf("T06 A=%s B=%s C=%s pages=%s%n",run.get("runId"),b.get("runId"),c.get("runId"),pages);
     }
 }

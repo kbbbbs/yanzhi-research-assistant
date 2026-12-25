@@ -63,6 +63,13 @@ class ScholarlyP0StructureTest {
             assertEquals(2,PageLineNormalizer.normalize(List.of(distant,start)).size());
         }
         assertEquals(2,PageLineNormalizer.normalize(List.of(suffix,line("Sample 21",.09,.863,.21))).size());
+        var words=List.of(suffix,line("Proceedings",.09,.863,.15),line("of",.154,.863,.165),
+                line("the",.169,.863,.19),line("21",.194,.863,.21),end);
+        assertEquals(actual.getFirst().get("text"),PageLineNormalizer.normalize(words).getFirst().get("text"));
+        var ambiguous=new ArrayList<>(words);
+        ambiguous.add(line("st",.212,.858,.221));
+        assertTrue(PageLineNormalizer.normalize(ambiguous).stream()
+                .noneMatch(b->b.get("text").toString().contains("21st")));
     }
 
     @Test void columnsAreReadWithinFullWidthBands() {

@@ -11,11 +11,17 @@ class VerificationRuleHistoryHttpTest extends VerificationHttpFixture {
         return UUID.nameUUIDFromBytes(String.join("/",scope,stage,rules).getBytes(StandardCharsets.UTF_8)).toString();
     }
     @Test void previousRulesRemainReadableWithoutConferringWritePrivileges() throws Exception {
+        verifyArchivedRules("V1.1-local-1");
+    }
+    @Test void preGroupingSnapshotsAreReadOnlyAndIsolatedByOwner() throws Exception {
+        verifyArchivedRules("V1.1-local-2");
+    }
+    private void verifyArchivedRules(String previous) throws Exception {
         var d0=fixture("D06/D0");
         var d1=fixture("D06/D1");
         var preview=enginePreview(threeClaims(d0),List.of(d0,d1));
         var current=runUntilDone(preview);
-        String previous="V1.1-local-1", now=current.path("rules").asText();
+        String now=current.path("rules").asText();
         assertNotEquals(previous,now);
         String scope=current.path("scopeId").asText();
         for(String stage:List.of("INITIAL","FINAL")){
