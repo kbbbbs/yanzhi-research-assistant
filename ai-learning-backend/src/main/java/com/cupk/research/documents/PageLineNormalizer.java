@@ -4,13 +4,13 @@ import java.util.*;
 
 /** Reassembles positioned PDF callbacks using source baselines and real horizontal gaps. */
 final class PageLineNormalizer {
-    static final String VERSION="column-bands-v3";
+    static final String VERSION="column-bands-v4";
     private static final double BASELINE_TOLERANCE=.003;
     private PageLineNormalizer() { }
 
     static List<Map<String,Object>> normalize(List<Map<String,Object>> fragments) {
         if(fragments.stream().anyMatch(fragment->!(fragment.get("bbox") instanceof List<?>)))return fragments;
-        var ordered=new ArrayList<>(fragments);
+        var ordered=publicationOrdinals(fragments);
         ordered.sort(Comparator.comparingDouble((Map<String,Object> fragment)->box(fragment,3)).thenComparingDouble(fragment->box(fragment,0)));
         var lines=new ArrayList<Map<String,Object>>();
         for(int start=0;start<ordered.size();) {
@@ -26,6 +26,62 @@ final class PageLineNormalizer {
             start=end;
         }
         return readingOrder(lines);
+    }
+
+    // A small raised suffix is sometimes emitted before the line it completes.
+    // Keep the printed glyph, and never infer a missing ordinal from the venue.
+    private static List<Map<String,Object>> publicationOrdinals(List<Map<String,Object>> fragments) {
+        var ordered=new ArrayList<>(fragments);
+        var replacements=new IdentityHashMap<Map<String,Object>,List<Map<String,Object>>>();
+        for(var suffix:fragments) {
+            String text=Objects.toString(suffix.get("text"),"").strip();
+            if(!Set.of("st","nd","rd","th").contains(text) || box(suffix,2)-box(suffix,0)>.023)continue;
+            int match=-1;
+            for(int i=0;i<ordered.size();i++) {
+                var candidate=ordered.get(i);
+                double gap=box(suffix,0)-box(candidate,2), rise=box(candidate,3)-box(suffix,3);
+                if(gap<-.001 || gap>.004 || rise<=BASELINE_TOLERANCE || rise>.009)continue;
+                String base=Objects.toString(candidate.get("text"),"").strip();
+                if(!base.matches("(?:.* )?[1-9]\\d{0,2}") || !publicationPrefix(fragments,candidate))continue;
+                int n=Integer.parseInt(base.substring(base.lastIndexOf(' ')+1));
+                String expected=n%100>=11 && n%100<=13 ? "th" : switch(n%10) {
+                    case 1 -> "st"; case 2 -> "nd"; case 3 -> "rd"; default -> "th";
+                };
+                if(!text.equals(expected))continue;
+                if(match!=-1){match=-1;break;}
+                match=i;
+            }
+            if(match<0)continue;
+            replacements.computeIfAbsent(ordered.get(match),k->new ArrayList<>()).add(suffix);
+        }
+        if(replacements.isEmpty())return ordered;
+        var consumed=Collections.newSetFromMap(new IdentityHashMap<Map<String,Object>,Boolean>());
+        for(int i=0;i<ordered.size();i++){
+            var matches=replacements.get(ordered.get(i));
+            if(matches==null || matches.size()!=1)continue;
+            var suffix=matches.getFirst();
+            var base=new LinkedHashMap<>(ordered.get(i));
+            String original=Objects.toString(base.get("text"),"").strip();
+            merge(base,suffix);
+            base.put("text",original+Objects.toString(suffix.get("text"),"").strip());
+            ordered.set(i,base);
+            consumed.add(suffix);
+        }
+        ordered.removeIf(consumed::contains);
+        return ordered;
+    }
+
+    private static boolean publicationPrefix(List<Map<String,Object>> fragments,Map<String,Object> end){
+        var row=fragments.stream().filter(p->Math.abs(box(p,3)-box(end,3))<=BASELINE_TOLERANCE
+                        && box(p,0)<=box(end,0))
+                .sorted(Comparator.comparingDouble(p->box(p,0))).toList();
+        Map<String,Object> prefix=null;
+        for(var p:row){
+            if(prefix==null || !adjacent(prefix,p))prefix=new LinkedHashMap<>(p);
+            else merge(prefix,p);
+        }
+        return prefix!=null && Objects.toString(prefix.get("text"),"").strip()
+                .matches("(?i)Proceedings of the [1-9]\\d{0,2}");
     }
 
     private static List<Map<String,Object>> readingOrder(List<Map<String,Object>> source) {

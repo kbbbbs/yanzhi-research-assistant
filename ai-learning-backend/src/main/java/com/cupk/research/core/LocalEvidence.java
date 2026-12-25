@@ -267,6 +267,64 @@ public final class LocalEvidence {
     private static final Pattern CAPTION=rx("^table\\s+[0-9]+[.: ]");
     private static final Pattern MEASURED_ROW=rx("^ours\\s+([1-9]d)\\s+local\\b[^\\r\\n]*?\\s[0-9]+\\s+\\d+\\.\\d+(?:\\s|$)");
 
+    private record Box(double left,double right,double baseline) {
+        static Box read(Object value) {
+            if(!(value instanceof List<?> points) || points.size()!=4
+                    || !(points.get(0) instanceof Number x) || !(points.get(1) instanceof Number y)
+                    || !(points.get(2) instanceof Number r) || !(points.get(3) instanceof Number b))return null;
+            double left=x.doubleValue(),top=y.doubleValue(),right=r.doubleValue(),bottom=b.doubleValue();
+            return left>=0 && left<right && right<=1 && top>=0 && top<bottom && bottom<=1
+                    ? new Box(left,right,bottom) : null;
+        }
+        boolean under(Box title){
+            return left>=title.left-.015 && right<=title.right+.015
+                    && baseline>title.baseline && baseline-title.baseline<=.32;
+        }
+    }
+
+    // A PDF row may consist of separate model, parameter and score callbacks.
+    // Join only for matching. Quotes and offsets always belong to the original blocks.
+    private record ExperimentRow(List<Span> cells, String text) {}
+    private static ExperimentRow experimentRow(List<Span> lines,int index,Map<String,Box> boxes,Span caption){
+        Span first=lines.get(index);
+        Box title=boxes.get(caption.blockId), start=boxes.get(first.blockId);
+        if(title==null && start==null)return new ExperimentRow(List.of(first),first.quote());
+        if(title==null || start==null)return new ExperimentRow(List.of(first),"");
+        if(!start.under(title))return new ExperimentRow(List.of(first),"");
+        var cells=new ArrayList<Span>();
+        cells.add(first);
+        double right=start.right;
+        boolean valid=true;
+        for(int i=index+1;i<lines.size();i++){
+            var next=lines.get(i);
+            if(next==null || !first.page.equals(next.page) || CAPTION.matcher(next.quote()).find())break;
+            Box b=boxes.get(next.blockId);
+            if(b==null || !b.under(title) || Math.abs(b.baseline-start.baseline)>.003)break;
+            if(b.left<right-.002 || next.unverified || !exclusion(next).isEmpty())valid=false;
+            cells.add(next);
+            right=b.right;
+        }
+        return new ExperimentRow(cells,valid ? String.join(" ",cells.stream().map(Span::quote).toList()) : "");
+    }
+
+    private static boolean alignedMeasurement(ExperimentRow header,ExperimentRow row,Map<String,Box> boxes){
+        if(header.cells.size()==1 && row.cells.size()==1)return true;
+        // Multi-level layouts require a separate parameter heading. NLL may span datasets.
+        var parameters=header.cells.stream().filter(s->s.quote().matches("(?i)bsize|window")).toList();
+        if(parameters.size()!=1 || row.cells.size()<3)return false;
+        Box model=boxes.get(header.cells.getFirst().blockId);
+        Box parameter=boxes.get(parameters.getFirst().blockId);
+        Box label=boxes.get(row.cells.getFirst().blockId);
+        if(model==null || parameter==null || label==null || Math.abs(model.left-label.left)>.012
+                || label.baseline<=model.baseline || label.right>=parameter.left)return false;
+        var size=row.cells.get(1);
+        var value=row.cells.get(2);
+        Box sizeBox=boxes.get(size.blockId), valueBox=boxes.get(value.blockId);
+        return sizeBox!=null && valueBox!=null && size.quote().matches("[0-9]+")
+                && Math.abs(sizeBox.left-parameter.left)<=.012 && sizeBox.right<=parameter.right+.009
+                && valueBox.left>parameter.right+.003 && value.quote().matches("[0-9]+\\.[0-9]+");
+    }
+
     private static void addExperiment(Map<?,?> c,Map<String,Object> paper,List<Map<String,Object>> results){
         if(!Set.of("局部注意力","local attention").contains(get(c,"method").toLowerCase(Locale.ROOT))
                 || !Set.of("实验","实验报告","experiment","experiments","empirical","实证","实证实验")
@@ -275,9 +333,17 @@ public final class LocalEvidence {
                 || c.keySet().stream().anyMatch(k->!Set.of("method","workType","object","dataset","versionIds").contains(k)))
             return;
         var methods=new HashMap<String,Span>();
-        Span caption=null,header=null;
+        Span caption=null;
+        ExperimentRow header=null;
+        var boxes=new HashMap<String,Box>();
+        if(paper.get("blocks") instanceof List<?> blocks)for(var obj:blocks)if(obj instanceof Map<?,?> block){
+            var box=Box.read(block.get("bbox"));
+            if(box!=null)boxes.put(get(block,"id"),box);
+        }
         int distance=0;
-        for(Span line:lines(paper,false,true)){
+        var source=lines(paper,false,true);
+        for(int i=0;i<source.size();i++){
+            Span line=source.get(i);
             if(line==null || line.unverified || line.background || line.page==null){
                 caption=null;
                 header=null;
@@ -290,7 +356,8 @@ public final class LocalEvidence {
                 distance=0;
                 String dataset=get(c,"dataset");
                 if(exclusion(line).isEmpty() && IMAGE.matcher(raw).find() && !mixedModalities(raw)
-                        && (dataset.isEmpty() || contains(raw,dataset)) && rx("\\b(?:test|validation)\\b").matcher(raw).find()
+                        && (dataset.isEmpty() || contains(raw,dataset) && !conflicting(SET,raw,dataset))
+                        && rx("\\b(?:test|validation)\\b").matcher(raw).find()
                         && rx("\\bbits?/dim\\b").matcher(raw).find())caption=line;
                 continue;
             }
@@ -302,18 +369,24 @@ public final class LocalEvidence {
                     if(dim.group(group)!=null)methods.put(dim.group(group).toLowerCase(Locale.ROOT),line);
             }
             if(caption==null || !line.page.equals(caption.page) || ++distance>24)continue;
-            if(rx("\\bNLL\\b").matcher(raw).find() && rx("\\b(?:model|method)\\b").matcher(raw).find()){
-                header=line;
+            var physical=experimentRow(source,i,boxes,caption);
+            i+=physical.cells.size()-1;
+            if(rx("\\bNLL\\b").matcher(physical.text).find() && rx("^\\s*(?:model|method)\\b").matcher(physical.text).find()){
+                header=physical;
                 continue;
             }
             if(header==null)continue;
-            var row=MEASURED_ROW.matcher(raw);
-            if(!row.find())continue;
+            var row=MEASURED_ROW.matcher(physical.text);
+            if(!row.find() || !alignedMeasurement(header,physical,boxes))continue;
             Span method=methods.get(row.group(1).toLowerCase(Locale.ROOT));
             if(method==null || method.page>line.page || line.page-method.page>3)continue;
             var proof=line.located(paper,"EXPERIMENT");
-            proof.put("evidenceParts",List.of(method.located(paper,"METHOD"),
-                    caption.located(paper,"METHOD"),header.located(paper,"METHOD")));
+            var parts=new ArrayList<Map<String,Object>>();
+            parts.add(method.located(paper,"METHOD"));
+            parts.add(caption.located(paper,"METHOD"));
+            for(var cell:header.cells)parts.add(cell.located(paper,"METHOD"));
+            for(var cell:physical.cells)if(cell!=line)parts.add(cell.located(paper,"EXPERIMENT"));
+            proof.put("evidenceParts",parts);
             proof.put("conditions",c);
             proof.put("observation",get(c,"object")+"的"+get(c,"method")+"实验已有报告。");
             results.add(mark(proof,"FOR","DIRECT_SUPPORT","EXPERIMENT"));
