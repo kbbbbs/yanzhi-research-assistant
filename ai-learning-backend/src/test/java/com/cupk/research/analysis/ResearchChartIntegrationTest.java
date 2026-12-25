@@ -20,6 +20,62 @@ import static org.mockito.Mockito.mock;
 class ResearchChartIntegrationTest {
     @TempDir Path directory;
 
+    @Test void clientCannotAwardVerifiedStatusToAChartOrItsCaption() {
+        Map<String,Object> spec=Map.of("kind","line","x","bsize","y",List.of("NLL_bits_per_dim"));
+        assertDoesNotThrow(() -> ResearchAnalysis.validateChartRequest(Map.of("csvFileRef","dataset","spec",spec)));
+        for (String key:List.of("verificationStatus","verificationNote","sourceStatus","evidence","adoptable","caption")) {
+            var forged=new java.util.LinkedHashMap<>(spec);
+            forged.put(key,"VERIFIED");
+            assertThrows(IllegalArgumentException.class, () -> ResearchAnalysis.validateChartRequest(
+                    Map.of("csvFileRef","dataset","spec",spec,key,"VERIFIED")));
+            assertThrows(IllegalArgumentException.class, () -> ResearchAnalysis.validateChartRequest(
+                    Map.of("csvFileRef","dataset","spec",forged)));
+            // Replayed tasks also have to pass the check before accessing any file or worker.
+            var analysis=new ResearchAnalysis(mock(ResearchStore.class),mock(ResearchModel.class),
+                    "unused",directory.resolve("missing.py").toString());
+            assertThrows(IllegalArgumentException.class, () -> analysis.chart("project","dataset",forged));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ResearchAnalysis.validateChartRequest(
+                Map.of("csvFileRef","dataset","spec",Map.of("y",List.of(Map.of("adoptable",true))))));
+    }
+
+    @Test void bothCsvSeriesRemainUnverifiedInStoredEditedAndDownloadedResults() throws Exception {
+        var database=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
+        var json=new ObjectMapper();
+        var store=new ResearchStore(new JdbcTemplate(database),json,directory.resolve("review").toString());
+        store.initialize();
+        String project=store.createProject(1,"D02").get("id").toString();
+        Path worker=Path.of("../research-worker/chart_worker.py").toAbsolutePath().normalize();
+        var analysis=new ResearchAnalysis(store,mock(ResearchModel.class),"python",worker.toString());
+        var hashes=new java.util.HashSet<>();
+        for (String last:List.of("2.99","2.90")) {
+            String csv="bsize,NLL_bits_per_dim\n8,4.06\n16,3.47\n64,3.13\n256,"+last+"\n";
+            var ref=store.saveFile(project,new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8)),1024);
+            var chart=analysis.chart(project,ref,Map.of("kind","line","x","bsize","y",List.of("NLL_bits_per_dim"),
+                    "xUnit","tokens","yUnit","bits/dim","title","Table 4"));
+            String id=chart.get("id").toString();
+            Map<?,?> data=(Map<?,?>)chart.get("data");
+            String note=chart.get("verificationNote").toString();
+            assertTrue(note.contains("CSV") && note.contains("原表") && note.contains("配置") && note.contains("人工核实"));
+            assertEquals(ref,data.get("inputFileRef"));
+            assertTrue(hashes.add(data.get("sourceSha256")));
+            var summaryFile=((List<?>)chart.get("files")).stream().map(f -> (Map<?,?>)f)
+                    .filter(f -> "summary.json".equals(f.get("name"))).findFirst().orElseThrow();
+            var summary=json.readValue(store.file(project,summaryFile.get("fileRef").toString()).toFile(),Map.class);
+            assertEquals(data.get("sourceSha256"),summary.get("sourceSha256"));
+            assertFalse(summary.containsKey("inputFileRef"));
+            var stored=store.get(project,"artifact",id);
+            var edited=store.editArtifact(project,id,((Number)stored.get("revision")).intValue(),"已核验，末点为 "+last);
+            for (Map<?,?> result:List.of(chart,data,summary,stored,edited)) {
+                assertEquals("REVIEW_REQUIRED",result.get("verificationStatus"));
+                assertEquals(note,result.get("verificationNote"));
+                assertEquals(false,result.get("adoptable"));
+            }
+            assertEquals(List.of(),edited.get("evidence"));
+            assertEquals("REQUIRES_HUMAN_FACT_REVIEW",edited.get("sourceStatus"));
+        }
+    }
+
     @Test void runsRealPythonAndPersistsDownloadablePrivateArtifacts() throws Exception {
         var database = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
         var store = new ResearchStore(new JdbcTemplate(database), new ObjectMapper(), directory.resolve("private").toString());

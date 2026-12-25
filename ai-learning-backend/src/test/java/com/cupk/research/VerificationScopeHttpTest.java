@@ -18,6 +18,31 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 
 class VerificationScopeHttpTest extends VerificationHttpFixture {
+    @Test void expandedSnapshotRestoresFrozenQuestionsWithoutInternalSourceFields() throws Exception {
+        var first=claim();
+        var run=runUntilDone(enginePreview(List.of(first),List.of(original)));
+        var revised=new LinkedHashMap<>(question(original));
+        revised.put("previous",first);
+        revised.put("text","修改后的问题");
+        revised.put("conditions",Map.of("object","音频","method","另一方法","workType","实验"));
+        send(owner,"/claims","replace-after-run",revised,201);
+        var snapshot=readRun(run.get("runId").asText());
+        assertEquals(1,snapshot.path("origins").size());
+        var frozen=snapshot.at("/origins/0");
+        assertEquals(first.get("claimId"),frozen.get("claimId").asText());
+        assertEquals(1,frozen.get("claimRev").asInt());
+        assertEquals(quote,frozen.get("text").asText());
+        assertEquals("EXISTS",frozen.get("claimType").asText());
+        assertEquals("ANY",frozen.get("quantifier").asText());
+        assertEquals(json.valueToTree(question(original).get("conditions")),frozen.get("conditions"));
+        var location=frozen.at("/origins/0");
+        assertEquals(Set.of("versionId","parseRev","page","blockId","start","end","quote"),keys(location));
+        assertEquals(quote,location.get("quote").asText());
+        assertEquals(1,location.get("start").asInt());
+        assertEquals(1+quote.codePointCount(0,quote.length()),location.get("end").asInt());
+        assertEquals(404,http.perform(get(root+"/runs/"+run.get("runId").asText()).param("include","scope")
+                .header("Authorization",other)).andReturn().getResponse().getStatus());
+    }
     @Test void projectNameIsTrimmedBeforeCodePointLimit() {
         assertThrows(org.springframework.web.server.ResponseStatusException.class,
                 () -> store.createProject(2,"名".repeat(201)));

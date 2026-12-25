@@ -1,4 +1,53 @@
 import { test, expect } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+// The two payloads must be byte-for-byte identical to the supplied D02 CSV entries.
+for (const [name, last, sha] of [
+  ["ImageTransformer_Table4_CIFAR10.csv", "2.99", "b603c7c547653ae683ca0560bea77b8a9f0df7af9c9ff3b4b5e31564b8496cf3"],
+  ["WrongRow.csv", "2.90", "b510025b9fde6718e8d2c24cbffd4f7ccdec8a897d2e0b55f6511de91ec36842"],
+]) {
+  test("D02 live chart and both exports retain human review for " + name, async ({page}, testInfo) => {
+    test.skip(!process.env.RESEARCH_LIVE_TEST, "Needs an isolated research backend");
+    test.setTimeout(150000);
+    const button = (name) => page.getByRole("button", {name, exact:true});
+    const payload = Buffer.from(["bsize,NLL_bits_per_dim","8,4.06","16,3.47","64,3.13","256,"+last,""].join("\r\n"));
+    expect(createHash("sha256").update(payload).digest("hex")).toBe(sha);
+    await page.goto("/");
+    await page.getByPlaceholder("请输入用户名").fill(process.env.RESEARCH_TEST_USER || "teacher");
+    await page.getByPlaceholder("请输入密码").fill(process.env.RESEARCH_TEST_PASSWORD || "");
+    await button("登录").click();
+    await button("＋ 新建项目").click();
+    await page.getByPlaceholder("例如，视觉语言模型文献研究").fill("D02 " + Date.now());
+    await button("创建项目").click();
+    await button("进入论文库").click();
+    await button("科研绘图").click();
+    await page.locator('input[type="file"][accept=".csv"]').setInputFiles({
+      name, mimeType:"text/csv", buffer:payload,
+    });
+    await expect(page.getByText(name, {exact:true})).toBeVisible();
+    await page.getByPlaceholder("输入标题", {exact:true}).fill("原表重绘 · 表 4 · 八层 1D · CIFAR-10 测试集");
+    await page.locator(".plot-fields label").filter({hasText:"纵轴单位"}).locator("input").fill("bits/dim");
+    await button("生成图表与图注").click();
+    await expect(page.locator(".figure-preview img")).toBeVisible({timeout:100000});
+    await expect(page.locator(".chart-review")).toContainText("图注待核");
+    await expect(page.locator(".chart-review")).toContainText("人工核实");
+    async function get(label, suffix) {
+      const download = page.waitForEvent("download");
+      await button(label).click();
+      const file = await download;
+      await file.saveAs(testInfo.outputPath(name+suffix));
+      return readFile(await file.path(),"utf8");
+    }
+    const data = JSON.parse(await get("下载 summary.json", ".json"));
+    expect(data).toMatchObject({
+      verificationStatus:"REVIEW_REQUIRED", adoptable:false, sourceSha256:sha, rows:4,
+      columns:["bsize","NLL_bits_per_dim"],
+    });
+    expect(data.statistics.NLL_bits_per_dim.lastMinusFirst).toBeCloseTo(Number(last)-4.06, 6);
+    expect(await get("导出 Markdown", ".md")).toContain("图注待核");
+  });
+}
 
 test("real backend creates a project, parses a PDF and renders a CSV figure", async ({
   page,

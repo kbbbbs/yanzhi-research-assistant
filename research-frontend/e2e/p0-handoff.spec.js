@@ -744,6 +744,103 @@ test("old rule snapshots stay read-only without an adopt button", async ({
   await expect(page.locator(".scope")).toContainText("重新核验");
   await expect(btn(page, "写入与导出")).toHaveCount(0);
 });
+const historicalPin = {
+  versionId: "q", workId: "w", workRev: 1, parseRev: 2, indexRev: "i", sha256: primary.sha256,
+};
+const historicalAnchor = { versionId: "q", blockId: "b", page: 1, parseRev: 2, start: 1, end: 7 };
+const historicalQuestion = {
+  claimId: "c1", claimRev: 1, text: "历史核验问题", claimType: "EXISTS", quantifier: "NAMED",
+  conditions: { object: "图像", method: "局部注意力", workType: "实验", versionIds: ["q"] },
+  origins: [{ ...historicalAnchor, quote: "这句要核验。" }],
+};
+const historicalResult = {
+  ...result,
+  versions: [historicalPin],
+  claims: [{ claimId: "c1", claimRev: 1 }],
+  origins: [historicalQuestion],
+  decisions: [{ ...result.decisions[0], gaps: ["NO_BASELINE"] }],
+};
+
+test("supplement uses only the frozen question, anchors, and versions on a fresh history visit", async ({ page }) => {
+  await page.locator(".paper-row").filter({ hasText: "另一份" }).locator(".el-checkbox").click();
+  await bindRevisionRoutes(page, currentDraft, historicalResult);
+  let preview;
+  await page.route("**/api/research/**/plans?*", async (route) => {
+    preview = route.request().postDataJSON();
+    await route.fulfill({ json: { ...preview, planId: "recheck", planRev: 1 } });
+  });
+  await btn(page, "科研任务").click();
+  await btn(page, "查看核验范围").click();
+  await btn(page, "手动补文").click();
+  await btn(page, "返回本次核验").click();
+  await expect(page.getByPlaceholder("每个问题只核对一个目标", { exact: false })).toHaveValue("历史核验问题");
+  await expect(page.getByLabel("量词", { exact: true })).toHaveValue("NAMED");
+  await expect(page.locator(".bound blockquote")).toHaveText("这句要核验。");
+  await btn(page, "预览核验范围").click();
+  await expect.poll(() => preview?.parentRunId).toBe("r");
+  expect(preview.versions).toEqual([historicalPin]);
+  expect(page.claim).toEqual({
+    text: historicalQuestion.text, claimType: "EXISTS", quantifier: "NAMED",
+    conditions: historicalQuestion.conditions, origins: [historicalAnchor],
+  });
+});
+
+test("history refuses incomplete or stale snapshots instead of using the visible editor", async ({ page }) => {
+  let response = { ...historicalResult, origins: [] };
+  await page.route("**/api/research/**/runs/r?*", (route) => route.fulfill({ json: response }));
+  await btn(page, "科研任务").click();
+  await btn(page, "查看核验范围").click();
+  await expect(btn(page, "手动补文")).toBeDisabled();
+  await expect(page.locator(".scope")).toContainText("命题快照不完整");
+  response = { ...historicalResult, versions: [{ ...historicalPin, parseRev: 1 }] };
+  const history = page.locator(".scope select").filter({ has: page.locator('option[value="r"]') });
+  await history.selectOption("");
+  await history.selectOption("r");
+  await expect(btn(page, "手动补文")).toBeDisabled();
+  await expect(page.locator(".scope")).toContainText("文献版本已变化");
+  await expect(page.locator(".discovery-search")).toHaveCount(0);
+});
+
+test("cancelling supplement preserves the current question until replacement is confirmed", async ({ page }) => {
+  await page.locator(".paper-row").filter({ hasText: "论文原文件" }).locator(".el-checkbox").click();
+  await bindRevisionRoutes(page, currentDraft, historicalResult);
+  await btn(page, "科研任务").click();
+  await btn(page, "查看核验范围").click();
+  const editor = page.getByPlaceholder("每个问题只核对一个目标", { exact: false });
+  await editor.fill("保留我的手改");
+  await btn(page, "手动补文").click();
+  const confirm = page.locator(".el-message-box").filter({ hasText: "恢复历史命题" });
+  await btn(confirm, "取消").click();
+  await expect(editor).toHaveValue("保留我的手改");
+  await expect(page.locator(".discovery-search")).toHaveCount(0);
+  await btn(page, "手动补文").click();
+  await btn(confirm, "恢复并补文").click();
+  await btn(page, "返回本次核验").click();
+  await expect(editor).toHaveValue("历史核验问题");
+});
+
+test("a cancelled history switch and failed stash both preserve unsaved composition", async ({ page }) => {
+  await compose(page);
+  const history = page.locator(".scope select").filter({ has: page.locator('option[value="r"]') });
+  const dialog = page.getByRole("dialog", { name: "草稿尚未保存" });
+  await history.selectOption("");
+  await btn(dialog, "取消").click();
+  await expect(history).toHaveValue("r");
+  await expect(page.getByLabel("草稿标题", { exact: true })).toHaveValue("我的私有题名");
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith("research-new-writing:")) throw new DOMException("Quota", "QuotaExceededError");
+      return set.call(this, key, value);
+    };
+  });
+  await history.selectOption("");
+  await btn(dialog, "保存在本机并继续").click();
+  await expect(page.getByText("本机暂存失败。请导出副本，或先完成草稿创建。")).toBeVisible();
+  await expect(history).toHaveValue("r");
+  await expect(page.getByLabel("初始正文", { exact: true })).toHaveValue("我的私有正文");
+});
+
 test("reading priority explains top five with a complete list and a way back after searching", async ({
   page,
 }) => {
@@ -772,7 +869,7 @@ test("reading priority explains top five with a complete list and a way back aft
     { ...result.decisions[0], checks, totalCount: 6, gaps: ["NO_BASELINE"] },
   ];
   await bindRevisionRoutes(page, currentDraft, {
-    ...result,
+    ...historicalResult,
     decisions,
     traces,
   });
