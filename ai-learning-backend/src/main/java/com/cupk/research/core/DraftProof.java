@@ -74,6 +74,36 @@ final class DraftProof {
         return evidence;
     }
 
+    private static final java.util.regex.Pattern TITLE = java.util.regex.Pattern.compile(
+            "(?iu)^(?:题名|标题|title)(?:\\h*[:：]\\h*|\\h+)(.+)$");
+    private static final java.util.regex.Pattern AUTHORS = java.util.regex.Pattern.compile(
+            "(?iu)(?:^|(?<=\\h)(?=作者))(?:作者|authors?)(?:\\h*[:：]\\h*|\\h+)(.{1,280}?)(?=\\h+(?:年份|版本|year|version|日期|单位|摘要)(?:\\h|[:：])|$)");
+    private static final java.util.regex.Pattern BODY = java.util.regex.Pattern.compile(
+            "(?iu)^(?:摘要|引言|正文|参考文献|abstract|introduction|references)(?:\\h|[:：]|$)");
+
+    /** Some text extracts have a labelled byline but no structured author field.
+     * Do not infer authors from the body, citations or PDF application metadata. */
+    private static void readByline(Map<String,Object> src,Map<String,Object> evidence){
+        String title=Objects.toString(evidence.get("title"),"").strip();
+        var named=TITLE.matcher(title);
+        if(named.matches())evidence.put("title",named.group(1).strip());
+        if(!Objects.toString(evidence.get("author"),"").isBlank())return;
+        int remaining=10;
+        for(var block:rows(src,"blocks")){
+            if(block.get("page") instanceof Number n && n.intValue()>1)break;
+            for(String header:Objects.toString(block.get("text"),"").split("\\R",11)){
+                String line=header.strip();
+                if(line.isEmpty())continue;
+                if(--remaining<0 || line.length()>500 || BODY.matcher(line).find())return;
+                var author=AUTHORS.matcher(line);
+                if(author.find()){
+                    evidence.put("author",author.group(1).strip());
+                    return;
+                }
+            }
+        }
+    }
+
     private void locate(Map<String,Object> evidence) {
         var anchor=map(evidence,"anchor");
         var src=paper(required(anchor,"versionId"));
@@ -85,6 +115,7 @@ final class DraftProof {
             if(value instanceof List<?> authors)value=String.join("、",authors.stream().map(Object::toString).toList());
             if(value!=null)evidence.put(field,value.toString());
         }
+        readByline(src,evidence);
         if(!evidence.containsKey("year") && evidence.containsKey("reportedDate"))
             evidence.put("year",evidence.get("reportedDate").toString());
     }
