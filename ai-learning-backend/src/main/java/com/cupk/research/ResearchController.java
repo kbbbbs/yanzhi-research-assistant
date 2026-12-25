@@ -54,15 +54,53 @@ public class ResearchController {
     public Map<String,Object> upload(HttpServletRequest request, @PathVariable String project, @RequestParam("files") List<MultipartFile> files) throws Exception {
         int owner = owner(request, project);
         if (files.isEmpty() || files.size() > 50) throw new IllegalArgumentException("每批请选择1至50份论文");
-        var papers = new ArrayList<Map<String,Object>>(); var jobs = new ArrayList<Map<String,Object>>(); var errors = new ArrayList<Map<String,Object>>();
+        long remaining = 500L * 1024 * 1024;
+        if (request.getContentLengthLong() > remaining) throw new IllegalArgumentException("整批上传不得超过 500 MB");
         for (var file : files) {
-            try (var input = file.getInputStream()) {
-                var paper = documents.upload(project, file.getOriginalFilename(), input);
-                papers.add(paper);
-                jobs.add(tasks.submit(project, owner, "parse", Map.of("paperId", paper.get("id"))));
-            } catch (Exception failure) { errors.add(Map.of("filename", Objects.toString(file.getOriginalFilename(), "paper"), "message", Objects.toString(failure.getMessage(), "上传失败"))); }
+            if (file.getSize() > remaining) throw new IllegalArgumentException("整批上传不得超过 500 MB");
+            remaining -= file.getSize();
         }
-        return Map.of("papers", papers, "tasks", jobs, "errors", errors);
+        var papers = new ArrayList<Map<String,Object>>();
+        var jobs = new ArrayList<Map<String,Object>>();
+        var errors = new ArrayList<Map<String,Object>>();
+        var receipts = new ArrayList<Map<String,Object>>();
+        for (int index=0;index<files.size();index++) {
+            var file=files.get(index);
+            String name=Objects.toString(file.getOriginalFilename(),"").replace('\\','/');
+            name=name.substring(name.lastIndexOf('/')+1);
+            var receipt=new LinkedHashMap<String,Object>();
+            receipt.put("inputIndex",index);
+            receipt.put("filename",name);
+            receipt.put("cached",false);
+            receipts.add(receipt);
+            try {
+                if (file.getSize()>ResearchDocuments.maxUploadBytes(name))
+                    throw new IllegalArgumentException("PDF 最大 200 MiB，文本最大 20 MiB");
+                Map<String,Object> paper;
+                try(var input=file.getInputStream()) {
+                    paper=documents.upload(project,name,input);
+                }
+                papers.add(paper);
+                receipt.put("paperId",paper.get("id"));
+                if (Boolean.TRUE.equals(paper.get("alreadyExists"))) {
+                    receipt.put("status","DUPLICATE");
+                    receipt.put("cached",Set.of("READY","PARTIAL").contains(paper.get("status")));
+                } else {
+                    receipt.put("status","ACCEPTED");
+                    var job=tasks.submit(project,owner,"parse",Map.of("paperId",paper.get("id")));
+                    jobs.add(job);
+                    receipt.put("taskId",job.get("id"));
+                }
+            } catch (Exception failure) {
+                String message=failure instanceof IllegalArgumentException ? failure.getMessage()
+                        : failure instanceof ResponseStatusException http ? http.getReason() : "上传失败，请检查原件后重试";
+                if(receipt.containsKey("paperId")) message="文件已接收，解析未入队，请在文献库重试";
+                else receipt.put("status","REJECTED");
+                receipt.put("message",Objects.toString(message,"上传失败"));
+                errors.add(new LinkedHashMap<>(receipt));
+            }
+        }
+        return Map.of("papers",papers,"tasks",jobs,"errors",errors,"receipts",receipts);
     }
 
     @GetMapping("/projects/{project}/papers/{id}") public Map<String,Object> paper(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return store.get(project, "paper", id); }
@@ -107,7 +145,22 @@ public class ResearchController {
         if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("划词翻译需1至1000字符");
         return Map.of("translation", model.generate("将选段准确翻译为" + string(input, "targetLanguage") + "，保留公式、代码、数字和单位，仅输出译文。", text));
     }
-    @PostMapping("/projects/{project}/ask") public Map<String,Object> ask(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) { return tasks.submit(project, owner(request, project), "ask", input); }
+    @PostMapping("/projects/{project}/ask") public Map<String,Object> ask(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
+        int user=owner(request,project);
+        validateSelection(project,input,1,30);
+        return tasks.submit(project,user,"ask",input);
+    }
+
+    private void validateSelection(String project,Map<String,Object> input,int min,int max) {
+        if (!(input.get("paperIds") instanceof List<?> values) || values.size()<min || values.size()>max
+                || new HashSet<>(values).size()!=values.size()
+                || values.stream().anyMatch(v->!(v instanceof String id) || id.isBlank()))
+            throw VerificationProblem.invalid("请选择 "+min+" 至 "+max+" 份不重复的文献版本");
+        for (String id:ids(input)) {
+            if (Boolean.TRUE.equals(store.get(project,"paper",id).get("archived")))
+                throw VerificationProblem.invalid("不能选择已归档文献");
+        }
+    }
     @GetMapping("/projects/{project}/search") public Map<String,Object> search(HttpServletRequest request, @PathVariable String project, @RequestParam String q, @RequestParam(defaultValue = "arxiv") String source) { owner(request, project); return discovery.search(q, source); }
     @PostMapping("/projects/{project}/import") public Map<String,Object> importPaper(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) { return tasks.submit(project, owner(request, project), "import", input); }
     @PostMapping("/projects/{project}/import-references") public Map<String,Object> importReferences(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
@@ -120,6 +173,7 @@ public class ResearchController {
         if (!Set.of("graph", "review", "future", "write", "architecture").contains(type)) throw new IllegalArgumentException("未知分析类型");
         int user = owner(request, project);
         if ("future".equals(type)) throw VerificationProblem.invalid("请先确认原句并预览核验范围");
+        if ("graph".equals(type) || "review".equals(type)) validateSelection(project,input,1,100);
         return tasks.submit(project, user, type, input);
     }
 
@@ -279,6 +333,9 @@ public class ResearchController {
             return ResponseEntity.accepted().body(verification.submit(owner,project,"runs",key,input));
         }
         if (!Boolean.TRUE.equals(input.get("confirmed"))) throw new IllegalArgumentException("请先确认科研任务范围");
+        var steps=stringList(input.get("steps"));
+        if (steps.contains("compare")) validateSelection(project,input,2,30);
+        else if (steps.contains("graph") || steps.contains("review")) validateSelection(project,input,1,100);
         var versions = new LinkedHashMap<String,Object>();
         for (String id : ids(input)) {
             var paper=store.get(project,"paper",id);

@@ -54,15 +54,61 @@ public class ResearchDocuments {
         this.ocr=new OcrModelClient(properties,json);
     }
 
-    public Map<String,Object> upload(String projectId,String filename,InputStream input) {
+    public static long maxUploadBytes(String filename) {
         if(filename==null || filename.length()>250 || !filename.toLowerCase(Locale.ROOT).matches(".*\\.(pdf|txt|md)$"))
-            throw new IllegalArgumentException("科研资料支持PDF、UTF-8 TXT和Markdown，单文件最多200 MiB");
-        String ref=store.saveFile(projectId,input,MAX_BYTES);
-        Path file=store.file(projectId,ref);String sha=hashFile(file);
-        for(var existing:store.list(projectId,"paper")) {
+            throw new IllegalArgumentException("科研资料支持 PDF、UTF-8 TXT 和 Markdown");
+        return filename.toLowerCase(Locale.ROOT).endsWith(".pdf") ? MAX_BYTES : 20L*1024*1024;
+    }
+
+    private static int validatePdf(PDDocument pdf) {
+        if(pdf.isEncrypted() || !pdf.getCurrentAccessPermission().canExtractContent())
+            throw new IllegalArgumentException("PDF 已加密或不允许提取");
+        int count=pdf.getNumberOfPages();
+        if(count<1 || count>MAX_PAGES) throw new IllegalArgumentException("科研 PDF 必须为 1 至 1000 页");
+        return count;
+    }
+
+    private static void checkOriginal(Path file,boolean pdf) {
+        try {
+            if (pdf) {
+                try (var document=Loader.loadPDF(file.toFile())) { validatePdf(document); }
+            } else {
+                try (var reader=Files.newBufferedReader(file,StandardCharsets.UTF_8)) {
+                    char[] chunk=new char[8192];
+                    for (int n;(n=reader.read(chunk))>=0;) {
+                        for (int i=0;i<n;i++) if(chunk[i]==0) throw new IllegalArgumentException("请上传 UTF-8 纯文本");
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalArgumentException(pdf?"PDF 损坏或加密，无法读取":"文本不是有效的 UTF-8",e);
+        }
+    }
+
+    public Map<String,Object> upload(String projectId,String filename,InputStream input) {
+        String ref=store.saveFile(projectId,input,maxUploadBytes(filename));
+        Path file=store.file(projectId,ref);
+        boolean retained=false;
+        try {
+            checkOriginal(file,filename.toLowerCase(Locale.ROOT).endsWith(".pdf"));
+            String sha=hashFile(file);
+            var result=saveUnique(projectId,filename,ref,sha);
+            retained=!Boolean.TRUE.equals(result.get("alreadyExists"));
+            return result;
+        } finally {
+            if (!retained) try { Files.deleteIfExists(file); } catch(IOException ignored) { }
+        }
+    }
+
+    // Only serialize the check and insert, never the upload stream or PDF parsing.
+    private synchronized Map<String,Object> saveUnique(String projectId,String filename,String ref,String sha) {
+        for(var existing:store.listPaperSummaries(projectId)) {
             if(sha.equals(existing.get("sha256"))) {
-                try{Files.deleteIfExists(file);}catch(IOException ignored) { }
-                var result=new LinkedHashMap<>(existing);result.put("alreadyExists",true);return result;
+                if(Boolean.TRUE.equals(existing.get("archived")))
+                    throw new IllegalArgumentException("该文献版本已归档，请先检查版本归属");
+                var result=new LinkedHashMap<>(store.get(projectId,"paper",existing.get("id").toString()));
+                result.put("alreadyExists",true);
+                return result;
             }
         }
         var paper=new LinkedHashMap<String,Object>();
@@ -122,8 +168,7 @@ public class ResearchDocuments {
         try {
             if(Objects.toString(paper.get("filename"),"").toLowerCase(Locale.ROOT).endsWith(".pdf")) {
                 try(var pdf=Loader.loadPDF(source.toFile())) {
-                    if(pdf.isEncrypted() || !pdf.getCurrentAccessPermission().canExtractContent())throw new IllegalArgumentException("PDF已加密或不允许提取");
-                    int count=pdf.getNumberOfPages();if(count<1||count>MAX_PAGES)throw new IllegalArgumentException("科研PDF必须为1至1000页");
+                    int count=validatePdf(pdf);
                     var metadata=new LinkedHashMap<>(map(paper.get("metadata")));
                     if(pdf.getDocumentInformation().getTitle()!=null)metadata.put("pdfTitle",pdf.getDocumentInformation().getTitle());
                     if(pdf.getDocumentInformation().getAuthor()!=null)metadata.put("pdfAuthor",pdf.getDocumentInformation().getAuthor());
