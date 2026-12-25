@@ -285,9 +285,7 @@ public class VerificationScopes {
         view.put("externalCalls",0);
         view.put("decisions",List.of());
         view.put("batches",map(task,"result").getOrDefault("batches",List.of()));
-        view.put("origins",rows(plan,"claimSnapshots").stream().map(c->Map.of(
-                "claimId",c.get("id"),"claimRev",c.get("revision"),"text",c.get("text"),
-                "origins",c.get("origins"))).toList());
+        view.put("origins",rows(plan,"claimSnapshots").stream().map(VerificationScopes::publicClaim).toList());
         if ("WAITING_INPUT".equals(task.get("status"))) view.put("waitingFor",task.get("step"));
         if(VerificationEngine.RULES.equals(plan.get("rules"))){
             boolean valid=!"WAITING_INPUT".equals(task.get("status"));
@@ -300,6 +298,22 @@ public class VerificationScopes {
             view.put("readOnly",true);
             engine.populate(project,plan,task,view,false);
         }
+        return view;
+    }
+
+    /** Only project fields from the confirmed snapshot. A later claim revision is a different question. */
+    private static Map<String,Object> publicClaim(Map<String,Object> frozen) {
+        var view=new LinkedHashMap<String,Object>();
+        view.put("claimId",frozen.get("id"));
+        view.put("claimRev",frozen.get("revision"));
+        for (String field:List.of("text","claimType","quantifier","conditions"))
+            if (frozen.containsKey(field)) view.put(field,frozen.get(field));
+        view.put("origins",rows(frozen,"origins").stream().map(source->{
+            var location=new LinkedHashMap<String,Object>();
+            for (String field:List.of("versionId","parseRev","blockId","page","start","end","quote"))
+                if (source.containsKey(field)) location.put(field,source.get(field));
+            return location;
+        }).toList());
         return view;
     }
 }

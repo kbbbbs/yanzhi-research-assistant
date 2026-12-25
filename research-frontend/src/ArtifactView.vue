@@ -10,7 +10,7 @@
           v-if="artifact.content"
           size="small"
           @click="
-            downloadText(artifact.content, `${artifact.title || '科研成果'}.md`)
+            downloadText(markdownContent, `${artifact.title || '科研成果'}.md`)
           "
           >导出 Markdown</el-button
         ><el-button v-if="editable" size="small" @click="editing = !editing">{{
@@ -18,6 +18,10 @@
         }}</el-button>
       </div>
     </div>
+    <aside v-if="chartReview" class="chart-review" role="note">
+      <strong>图注待核</strong>
+      <p>{{ chartReview }}</p>
+    </aside>
     <template v-if="graphData">
       <div class="graph-toolbar">
         <span
@@ -230,6 +234,22 @@ const editable = computed(
   () => !["GRAPH", "CHART"].includes(String(props.artifact.type).toUpperCase()),
 );
 const renderedContent = computed(() => renderMarkdown(props.artifact.content));
+const chartReview = computed(() => {
+  const { type, data, verificationStatus, verificationNote } = props.artifact;
+  if (String(type).toUpperCase() !== "CHART") return "";
+  const status = verificationStatus ?? data?.verificationStatus;
+  const note = verificationNote ?? data?.verificationNote;
+  if (status === "REVIEW_REQUIRED" && typeof note === "string" && note.trim())
+    return note.trim();
+  // 历史图表可能未记录来源核验状态，不能默认视为已核验。
+  return "图表仅根据上传的 CSV 生成。重绘论文图表时，请人工核实论文版本、表号、行列、配置和单位。核实前请勿作为已核验的结论。";
+});
+const markdownContent = computed(() => {
+  const content = props.artifact.content;
+  if (!chartReview.value) return content;
+  const note = chartReview.value.replace(/\r?\n/g, "\n> ");
+  return "> 图注待核 · " + note + "\n\n" + content;
+});
 const mermaidSource = computed(
   () =>
     props.artifact.data?.mermaid ||
@@ -499,3 +519,18 @@ onBeforeUnmount(() => {
   if (figureUrl.value) URL.revokeObjectURL(figureUrl.value);
 });
 </script>
+
+<style scoped>
+.chart-review {
+  margin-block: 12px;
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
+  color: var(--el-text-color-primary);
+  overflow-wrap: anywhere;
+}
+.chart-review p {
+  margin: 4px 0 0;
+  line-height: 1.6;
+}
+</style>

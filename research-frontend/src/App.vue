@@ -837,6 +837,9 @@
             :initial-items="
               supplement?.run === scopeTaskId ? supplement.items : null
             "
+            :guard-transition="guardedTransition"
+            :switching="switching"
+            @history="openScope({ id: $event })"
             @supplement="findSupplement"
             @back="returnPassage"
             @refresh="refresh"
@@ -969,11 +972,14 @@
                   type="file"
                   accept=".csv"
                   hidden
+                  :disabled="chartSubmitting"
                   @change="uploadCsv"
-                /><el-button @click="csvInput.click()"
+                /><el-button :disabled="chartSubmitting" @click="csvInput.click()"
                   ><Upload />上传 CSV</el-button
-                ><span class="muted">{{
-                  dataset?.filename || "选择含表头的CSV文件"
+                ><span class="muted" aria-live="polite">{{
+                  csvPending
+                    ? "正在上传 " + csvPending
+                    : dataset?.filename || "选择含表头的CSV文件"
                 }}</span>
               </div>
               <div class="plot-fields">
@@ -1023,9 +1029,7 @@
               </div>
               <el-button
                 type="primary"
-                :disabled="
-                  !dataset || (!chartSpec.x && chartSpec.kind !== 'table')
-                "
+                :disabled="!canCreateChart"
                 @click="createChart"
                 >生成图表与图注</el-button
               >
@@ -1645,6 +1649,16 @@ const dataset = ref(null),
   }),
   chartY = ref([]),
   architectureIdea = ref("");
+let csvEpoch = 0;
+const csvPending = ref("");
+const chartSubmitting = ref(false);
+const canCreateChart = computed(
+  () =>
+    !csvPending.value &&
+    !chartSubmitting.value &&
+    !!dataset.value?.fileRef &&
+    (chartSpec.kind === "table" || (!!chartSpec.x && chartY.value.length > 0)),
+);
 const runDialog = ref(false),
   runTopic = ref(""),
   autoPlan = ref(false),
@@ -2107,6 +2121,9 @@ function resetProject() {
   readingLanguage.value = "zh";
   searchSource.value = "arxiv";
   runSteps.value = ["parse", "compare", "graph", "review"];
+  ++csvEpoch;
+  csvPending.value = "";
+  chartSubmitting.value = false;
   Object.assign(chartSpec, {
     kind: "line",
     x: "",
@@ -2373,20 +2390,26 @@ function applyResult(task) {
   }
   resultActions.delete(task.id);
 }
-function findSupplement({ run, items, versions }) {
-  return guardedTransition(() => {
+function findSupplement({ run, items, ids, edited, stillCurrent }) {
+  return guardedTransition(async () => {
+    const sequence = projectSequence;
+    if (edited) {
+      const replace = await ElMessageBox.confirm(
+        "补文会用历史命题和文献清单替换当前编辑内容。取消可继续编辑当前命题。",
+        "恢复历史命题",
+        { confirmButtonText: "恢复并补文", cancelButtonText: "取消" },
+      ).then(() => true, () => false);
+      if (!replace) return;
+    }
+    if (sequence !== projectSequence || !user.value) return;
+    if (!stillCurrent())
+      return ElMessage.error("执行记录或文献已更新，请重新核对补文范围。");
     supplement.value = { run, items: JSON.parse(JSON.stringify(items)) };
     scopeTaskId.value = run;
     scopeDraftId.value = "";
     scopeCompose.value = false;
-    if (!selectedPaperIds.value.length) {
-      const allowed = new Set(
-        papers.value.filter((p) => !p.archived).map((p) => p.id),
-      );
-      selectedPaperIds.value = (versions || [])
-        .map((v) => v.versionId)
-        .filter((id) => allowed.has(id));
-    }
+    readerSource.value = null;
+    selectedPaperIds.value = [...ids];
     tab.value = "discovery";
   });
 }
@@ -2792,35 +2815,59 @@ function parseCsvHeader(text) {
 async function uploadCsv(event) {
   const sequence = projectSequence;
   const file = event.target.files?.[0];
-  if (!file) return;
-  await perform(async () => {
+  event.target.value = "";
+  if (!file || chartSubmitting.value) return;
+  const generation = ++csvEpoch;
+  const current = () => generation === csvEpoch && sequence === projectSequence;
+  // 选定新文件后立即清除旧回执，防止上传中或失败时仍能提交上份数据。
+  dataset.value = null;
+  csvColumns.value = [];
+  chartSpec.x = "";
+  chartY.value = [];
+  csvPending.value = file.name;
+  globalError.value = "";
+  try {
     if (file.size > 20 * 1024 * 1024) throw new Error("CSV文件最多20 MiB");
     const text = await file.slice(0, 100000).text();
-    if (sequence !== projectSequence) return;
+    if (!current()) return;
     const columns = parseCsvHeader(text.replace(/^\uFEFF/, ""));
     if (new Set(columns).size !== columns.length)
       throw new Error("CSV包含重复列名，请先区分列名。");
     const form = new FormData();
     form.append("file", file);
-    dataset.value = await request(`${projectPath()}/datasets`, {
+    const receipt = await request(`${projectPath()}/datasets`, {
       method: "POST",
       body: form,
     });
+    if (!current()) return;
+    if (typeof receipt?.fileRef !== "string" || !receipt.fileRef.trim())
+      throw new Error("CSV 上传回执缺少文件标识，请重新上传。");
+    dataset.value = { ...receipt, filename: receipt.filename || file.name };
     csvColumns.value = columns;
     chartSpec.x = columns[0] || "";
     chartY.value = columns.length > 1 ? [columns[1]] : [];
-  });
-  event.target.value = "";
+  } catch (error) {
+    if (current()) fail(error);
+  } finally {
+    if (current()) csvPending.value = "";
+  }
 }
 async function createChart() {
-  await perform(async () => {
-    const spec = safeFigureSpec({ ...chartSpec, y: chartY.value });
-    await submitTask(
-      "/charts",
-      { csvFileRef: dataset.value.fileRef, spec },
-      "chart",
-    );
-  });
+  if (!canCreateChart.value) return;
+  const sequence = projectSequence;
+  chartSubmitting.value = true;
+  try {
+    await perform(async () => {
+      const spec = safeFigureSpec({ ...chartSpec, y: chartY.value });
+      await submitTask(
+        "/charts",
+        { csvFileRef: dataset.value.fileRef, spec },
+        "chart",
+      );
+    });
+  } finally {
+    if (sequence === projectSequence) chartSubmitting.value = false;
+  }
 }
 async function startRun() {
   if (!autoPlan.value) {

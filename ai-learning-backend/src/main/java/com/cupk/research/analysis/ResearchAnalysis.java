@@ -149,7 +149,32 @@ public class ResearchAnalysis {
         return store.put(projectId,"artifact",text(artifact,"id"),artifact);
     }
 
+    private static final Set<String> CHART_FIELDS=Set.of("kind","x","y","title","xLabel","yLabel","xUnit","yUnit");
+    private static final Map<String,Object> CSV_REVIEW=Map.of(
+            "verificationStatus","REVIEW_REQUIRED",
+            "verificationNote","仅据上传的 CSV 绘图。用于原表重绘时，请人工核实原表、行配置、数据划分和单位。核实前不可将图注作为已核验结论。",
+            "adoptable",false);
+
+    public static void validateChartRequest(Map<String,Object> input) {
+        if(!Set.of("csvFileRef","spec").containsAll(input.keySet())
+                || !(input.get("csvFileRef") instanceof String ref) || ref.isBlank()
+                || !(input.getOrDefault("spec",Map.of()) instanceof Map<?,?> spec))
+            throw new IllegalArgumentException("绘图只接受 CSV 文件引用和绘图参数");
+        validateChartSpec(spec);
+    }
+
+    private static void validateChartSpec(Map<?,?> spec) {
+        for(var entry:spec.entrySet()){
+            Object key=entry.getKey(), value=entry.getValue();
+            if("y".equals(key) && value instanceof List<?> columns && columns.stream().allMatch(String.class::isInstance))
+                continue;
+            if(!CHART_FIELDS.contains(key) || !(value instanceof String))
+                throw new IllegalArgumentException("仅允许指定图型、数据列、标题、轴标签和单位");
+        }
+    }
+
     public Map<String,Object> chart(String projectId, String csvFileRef, Map<String,Object> spec) {
+        validateChartSpec(spec);
         if (!Files.isRegularFile(worker)) throw new IllegalStateException("科研绘图worker未安装，请配置research.chart-worker");
         Path source = store.file(projectId, csvFileRef);
         Path directory = null;
@@ -166,6 +191,9 @@ public class ResearchAnalysis {
                 throw new IllegalArgumentException("绘图失败 " + error);
             }
             var summary = json.readValue(Files.readString(output.resolve("summary.json")), new TypeReference<Map<String,Object>>(){});
+            // File integrity only proves which CSV was plotted, not whether its rows match a paper.
+            summary.putAll(CSV_REVIEW);
+            Files.writeString(output.resolve("summary.json"),json.writeValueAsString(summary));
             List<Map<String,Object>> files = new ArrayList<>();
             var refs = new LinkedHashMap<String,Object>();
             for (String name : List.of("figure.png","figure.svg","figure.pdf","data.csv","spec.json","summary.json","reproduce.py")) {
@@ -179,9 +207,10 @@ public class ResearchAnalysis {
             String script = Files.readString(output.resolve("reproduce.py"));
             String content = text(summary,"caption");
             summary.put("spec", spec); summary.put("script", script); summary.put("inputFileRef", csvFileRef);
-            var artifact = new LinkedHashMap<>(save(projectId,"chart",Objects.toString(spec.get("title"),"科研数据图"),content,summary,List.of()));
+            var artifact = newArtifact("chart",Objects.toString(spec.get("title"),"科研数据图"),content,summary,List.of());
+            artifact.putAll(CSV_REVIEW);
             artifact.putAll(refs); artifact.put("files",files);
-            return store.put(projectId,"artifact",text(artifact,"id"),artifact);
+            return store.put(projectId,"artifact",null,artifact);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt(); throw new IllegalStateException("绘图已中断");
         } catch (IOException failure) {
@@ -374,10 +403,14 @@ public class ResearchAnalysis {
     }
 
     private Map<String,Object> save(String project,String type,String title,String content,Map<String,Object> data,List<?> evidence) {
+        return store.put(project,"artifact",null,newArtifact(type,title,content,data,evidence));
+    }
+
+    private static Map<String,Object> newArtifact(String type,String title,String content,Map<String,Object> data,List<?> evidence) {
         var artifact=new LinkedHashMap<String,Object>();
         artifact.put("type",type);artifact.put("title",title);artifact.put("content",content);artifact.put("data",data);artifact.put("evidence",evidence);
         artifact.put("sourceStatus","REQUIRES_HUMAN_FACT_REVIEW");
-        return store.put(project,"artifact",null,artifact);
+        return artifact;
     }
 
     private Map<String,Object> anchor(Map<String,Object> paper,Map<String,Object> block) {

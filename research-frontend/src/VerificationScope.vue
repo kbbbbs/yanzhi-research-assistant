@@ -266,8 +266,8 @@
       >查看已确认的范围
       <select
         :value="runId"
-        @change="openRun($event.target.value)"
-        :disabled="busy"
+        @change="switchHistory"
+        :disabled="busy || switching"
       >
         <option value="">选择执行记录</option>
         <option v-for="t in history" :value="t.id" :key="t.id">
@@ -325,16 +325,11 @@
           <p>
             请按下方各命题的缺口补充文献。检索和导入需手动操作，返回后请勾选新增版本，重新确认命题和范围。
           </p>
-          <el-button
-            @click="
-              $emit('supplement', {
-                run: runId,
-                items,
-                versions: result.versions,
-              })
-            "
-            >手动补文</el-button
-          >
+          <p v-if="frozenSupplement.error" role="alert">{{ frozenSupplement.error }}</p>
+          <p v-else>将恢复本次执行的命题和文献清单。只回看历史时，上方编辑区仍保留当前内容。</p>
+          <el-button :disabled="busy || switching || !!frozenSupplement.error" @click="supplement">
+            手动补文
+          </el-button>
         </div>
         <p v-if="result.waitingFor">{{ result.waitingFor }}</p>
         <template v-if="!result.decisions?.length"
@@ -433,8 +428,10 @@ const props = defineProps({
   initialCompose: Boolean,
   initialPassage: Object,
   initialItems: Array,
+  guardTransition: { type: Function, required: true },
+  switching: Boolean,
 });
-const emit = defineEmits(["refresh", "back", "supplement"]);
+const emit = defineEmits(["refresh", "back", "supplement", "history"]);
 const root = () => "/projects/" + props.projectId;
 const examples = {
   object: "例如，图像建模",
@@ -484,6 +481,7 @@ const error = ref(""),
 const plan = ref(null),
   prepared = ref([]),
   runId = ref(""),
+  linkedRun = ref(props.initialItems?.length ? props.initialRun : ""),
   result = ref(null);
 const history = computed(() =>
   props.tasks.filter((t) => t.type === "verify_scope"),
@@ -515,6 +513,74 @@ const scope = computed(() => {
   }
 });
 const signature = computed(() => scopeKey(props.projectId, scope.value.pins));
+// Browsing an old result does not transfer ownership of unrelated editor rows to that run.
+const editKey = computed(() => JSON.stringify(items.value.map(
+  ({ text, claimType, quantifier, conditions, quote, sources }) =>
+    ({ text, claimType, quantifier, conditions, quote, sources }),
+)));
+let initialEditKey = editKey.value;
+const frozenSupplement = computed(() => {
+  const snapshot = result.value;
+  const missing = { error: "命题快照不完整，请重新选择原文并预览核验范围。" };
+  const changed = { error: "文献版本已变化或不可用，请重新核对原文和范围。" };
+  if (!snapshot || snapshot.runId !== runId.value || snapshotError.value ||
+      !Array.isArray(snapshot.versions) || !snapshot.versions.length) return changed;
+  const ids = snapshot.versions.map((pin) => pin?.versionId);
+  try {
+    const pins = selection(props.papers, ids);
+    if (versionDelta(snapshot.versions, pins).kept.length !== ids.length) return changed;
+  } catch {
+    return changed;
+  }
+  const { claims, origins } = snapshot;
+  if (!Array.isArray(claims) || !claims.length || !Array.isArray(origins) ||
+      origins.length !== claims.length ||
+      claims.some((c) => !c?.claimId || !Number.isInteger(c.claimRev) || c.claimRev < 1) ||
+      new Set(claims.map((c) => c.claimId)).size !== claims.length) return missing;
+  const restored = [];
+  for (const reference of claims) {
+    const claim = origins.find((c) => c?.claimId === reference.claimId && c.claimRev === reference.claimRev);
+    if (!claim || typeof claim.text !== "string" || !claim.text.trim() ||
+        !Object.hasOwn(types, claim.claimType) || !Object.hasOwn(quantifiers, claim.quantifier) ||
+        !claim.conditions || !Array.isArray(claim.origins) || !claim.origins.length ||
+        claim.origins.some((s) => !s?.blockId)) return missing;
+    const sources = [];
+    for (const { versionId, parseRev, blockId, page, start, end, quote } of claim.origins) {
+      const pin = snapshot.versions.find((p) => p.versionId === versionId);
+      if (!pin || pin.parseRev !== parseRev || typeof quote !== "string" ||
+          (page != null && (!Number.isInteger(page) || page < 1)) ||
+          !quote.trim() || !Number.isInteger(start) || !Number.isInteger(end) ||
+          start < 0 || end - start !== Array.from(quote).length) return missing;
+      const anchor = { versionId, parseRev, blockId, start, end };
+      if (page != null) anchor.page = page;
+      sources.push({ anchor, quote });
+    }
+    const entry = {
+      ...row(), text: claim.text, claimType: claim.claimType, quantifier: claim.quantifier,
+      conditions: { versionIds: [], ...claim.conditions },
+      sourceId: sources[0].anchor.versionId, blockId: sources[0].anchor.blockId, sources,
+    };
+    try {
+      const body = serialize(entry, ids);
+      if (Object.keys(claim.conditions).some((key) =>
+        JSON.stringify(body.conditions[key]) !== JSON.stringify(claim.conditions[key])))
+        return missing;
+    } catch {
+      return missing;
+    }
+    restored.push(entry);
+  }
+  return { run: snapshot.runId, ids, items: restored };
+});
+function supplement() {
+  const frozen = frozenSupplement.value;
+  if (frozen.error || props.switching || busy.value) return;
+  emit("supplement", {
+    ...frozen,
+    edited: editKey.value !== initialEditKey || Boolean(props.initialPassage),
+    stillCurrent: () => JSON.stringify(frozenSupplement.value) === JSON.stringify(frozen),
+  });
+}
 function origin(item) {
   const p = paper(item.sourceId),
     doc = docs.value[item.sourceId];
@@ -760,7 +826,7 @@ function preview() {
       versions: scope.value.pins,
       claims,
       grants: { externalSearch: false, generation: [], embedding: [], ocr: [] },
-      ...(runId.value ? { parentRunId: runId.value } : {}),
+      ...(linkedRun.value ? { parentRunId: linkedRun.value } : {}),
       ...replacement,
     });
     if (valid()) {
@@ -783,11 +849,27 @@ function retry() {
 }
 function confirm() {
   if (!plan.value) return;
-  execute(async (valid) => {
-    const run = await post("runs", confirmBody(plan.value));
-    if (!valid()) return;
-    openRun(run.runId);
-    emit("refresh");
+  const submitted = plan.value;
+  return props.guardTransition(() => {
+    if (submitted !== plan.value) return;
+    return execute(async (valid) => {
+      const run = await post("runs", confirmBody(submitted));
+      if (!valid()) return;
+      linkedRun.value = run.runId;
+      initialEditKey = editKey.value;
+      openRun(run.runId);
+      emit("refresh");
+    });
+  });
+}
+function switchHistory(event) {
+  const id = event.target.value;
+  event.target.value = runId.value;
+  if (id === runId.value || busy.value || props.switching) return;
+  return props.guardTransition(() => {
+    linkedRun.value = "";
+    openRun(id);
+    emit("history", id);
   });
 }
 function openRun(id) {
@@ -851,7 +933,7 @@ function coverageNotes(source) {
 watch(
   () => props.initialRun,
   (id) => {
-    if (id) openRun(id);
+    if (id && id !== runId.value) openRun(id);
   },
   { immediate: true },
 );

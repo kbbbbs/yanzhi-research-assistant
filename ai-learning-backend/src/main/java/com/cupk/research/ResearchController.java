@@ -4,6 +4,7 @@ import com.cupk.research.core.*;
 import com.cupk.research.documents.ResearchDocuments;
 import com.cupk.research.documents.ResearchPageOcrRepair;
 import com.cupk.research.analysis.CitationRelevance;
+import com.cupk.research.analysis.ResearchAnalysis;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -190,7 +191,11 @@ public class ResearchController {
         owner(request, project);
         try (var input = file.getInputStream()) { return Map.of("fileRef", store.saveFile(project, input, 20 * 1024 * 1024), "filename", Objects.toString(file.getOriginalFilename(), "data.csv")); }
     }
-    @PostMapping("/projects/{project}/charts") public Map<String,Object> chart(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) { return tasks.submit(project, owner(request, project), "chart", input); }
+    @PostMapping("/projects/{project}/charts") public Map<String,Object> chart(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
+        int user=owner(request,project);
+        ResearchAnalysis.validateChartRequest(input);
+        return tasks.submit(project,user,"chart",input);
+    }
     @PostMapping("/projects/{project}/drafts")
     public ResponseEntity<Map<String,Object>> createDraft(HttpServletRequest request,@PathVariable String project,
                                                            @RequestBody Map<String,Object> input) {
