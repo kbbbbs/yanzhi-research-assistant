@@ -301,6 +301,8 @@
           </div></template
         >
         <VerificationDecisions
+          ref="decisionView"
+          :user-id="userId"
           v-if="result.decisions?.length"
           :key="runId"
           :result="result"
@@ -359,7 +361,13 @@ import {
   serialize,
   versionDelta,
 } from "./verificationClaims.js";
+const decisionView = ref(null);
+defineExpose({
+  saveDraft: () => decisionView.value?.saveDraft() ?? true,
+  downloadDraft: () => decisionView.value?.downloadDraft(),
+});
 const props = defineProps({
+  userId: [String, Number],
   projectId: String,
   papers: Array,
   selectedIds: Array,

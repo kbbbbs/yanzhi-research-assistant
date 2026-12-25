@@ -15,10 +15,11 @@ export function setToken(value) {
 }
 
 export class ApiError extends Error {
-  constructor(message, status, code) {
+  constructor(message, status, code, invalidItems) {
     super(message);
     this.status = status;
     this.code = code;
+    this.invalidItems = Array.isArray(invalidItems) ? invalidItems : [];
   }
 }
 
@@ -81,6 +82,7 @@ async function send(path, options, blob) {
           : `请求失败（${response.status}）`),
       response.status,
       data?.code,
+      data?.invalidItems,
     );
   return data;
 }

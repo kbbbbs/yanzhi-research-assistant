@@ -686,6 +686,8 @@
             </div>
           </div>
           <VerificationScope
+            ref="scopeEditor"
+            :user-id="user.id"
             v-if="projectId"
             :key="projectId"
             :project-id="projectId"
@@ -1542,6 +1544,7 @@ const projectTitle = computed(() =>
   projectName(newProjectTitle.value, projects.value),
 );
 const artifactEditor = ref(null);
+const scopeEditor = ref(null);
 const draftDialog = ref(false);
 const switching = ref(false);
 let decideDraft;
@@ -1586,12 +1589,15 @@ function finishGuard(choice) {
   decideDraft = null;
 }
 async function protectDraft() {
-  const editor = artifactEditor.value;
+  return (await protectEditor(scopeEditor)) && (await protectEditor(artifactEditor));
+}
+async function protectEditor(target) {
+  const editor = target.value;
   if (!editor) return true;
-  while (user.value && editor === artifactEditor.value) {
+  while (user.value && editor === target.value) {
     if (await editor.saveDraft())
-      return !!user.value && editor === artifactEditor.value;
-    if (!user.value || editor !== artifactEditor.value) return false;
+      return !!user.value && editor === target.value;
+    if (!user.value || editor !== target.value) return false;
     const choice = await new Promise((resolve) => {
       decideDraft = resolve;
       draftDialog.value = true;

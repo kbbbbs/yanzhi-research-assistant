@@ -46,7 +46,7 @@
         >
         <span>{{
           eligibility(record.latest, result.scopeValid)
-            ? "符合采用条件，尚未写入"
+            ? "符合采用条件"
             : "不可采用"
         }}</span>
         <span
@@ -210,13 +210,31 @@
       </template>
       <p v-else>尚未完成此项判定。</p>
     </section>
+    <VerifiedWriting
+      v-if="result.status === 'SUCCEEDED' && result.scopeId"
+      ref="writing"
+      :records="records"
+      :result="result"
+      :project-id="projectId"
+      :user-id="userId"
+    />
   </section>
 </template>
 <script setup>
 import { computed, ref, onBeforeUnmount } from "vue";
 import { request } from "./api.js";
 import { eligibility, labels, choices } from "./verificationClaims.js";
-const props = defineProps({ result: Object, projectId: String });
+import VerifiedWriting from "./VerifiedWriting.vue";
+const writing = ref(null);
+defineExpose({
+  saveDraft: () => writing.value?.saveDraft() ?? true,
+  downloadDraft: () => writing.value?.downloadDraft(),
+});
+const props = defineProps({
+  result: Object,
+  projectId: String,
+  userId: [String, Number],
+});
 const verdicts = {
   SUPPORTED: "支持",
   REFUTED: "反驳",
