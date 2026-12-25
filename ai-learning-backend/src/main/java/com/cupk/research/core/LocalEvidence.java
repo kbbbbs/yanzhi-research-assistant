@@ -65,7 +65,7 @@ public final class LocalEvidence {
             + "test\\b|validation\\b|with\\b|an?\\b|using\\b|on\\b)*$");
     private static Pattern rx(String expression) { return Pattern.compile(expression, Pattern.CASE_INSENSITIVE); }
 
-    private record Span(String blockId, Integer page, String text, int start, int end, boolean background, boolean reference) {
+    private record Span(String blockId, Integer page, String text, int start, int end, boolean background, boolean reference, boolean table, boolean unverified) {
         String quote() { return text.substring(start,end); }
         Map<String,Object> located(Map<String,Object> paper,String role) {
             var anchor=new LinkedHashMap<String,Object>();
@@ -166,6 +166,11 @@ public final class LocalEvidence {
     private static List<Span> lines(Map<String,Object> paper,boolean includeReferences) {
         var spans=new ArrayList<Span>();
         if(!(paper.get("blocks") instanceof List<?> blocks)) return spans;
+        Set<Integer> unverifiedPages=new HashSet<>();
+        if(paper.get("pages") instanceof List<?> pages)for(var item:pages)
+            if(item instanceof Map<?,?> p && p.get("page") instanceof Number n &&
+                    ("DEEPSEEK_OCR".equals(p.get("method")) || Boolean.TRUE.equals(p.get("needsReview"))))
+                unverifiedPages.add(n.intValue());
         int backgroundLevel=0;
         for(Object entry:blocks) {
             if(!(entry instanceof Map<?,?> b) || get(b,"id").isEmpty() || !(b.get("text") instanceof String raw)) continue;
@@ -182,12 +187,14 @@ public final class LocalEvidence {
                 continue;
             }
             Integer page=b.get("page") instanceof Number p ? p.intValue() : null;
+            boolean unverified=Boolean.TRUE.equals(b.get("needsReview")) || "OCR_UNVERIFIED".equals(b.get("status"))
+                    || unverifiedPages.contains(page);
             Matcher lines=LINES.matcher(raw);
             while(lines.find()){
                 int start=lines.start(), end=lines.end();
                 while(start<end && Character.isWhitespace(raw.charAt(start))) start++;
                 while(end>start && Character.isWhitespace(raw.charAt(end-1))) end--;
-                if(start<end)spans.add(new Span(get(b,"id"),page,raw,start,end,background,reference));
+                if(start<end)spans.add(new Span(get(b,"id"),page,raw,start,end,background,reference,kind.equals("table"),unverified));
             }
         }
         return spans;
@@ -201,11 +208,38 @@ public final class LocalEvidence {
         if(c.get("versionIds") instanceof List<?> ids && !ids.isEmpty() && !ids.contains(paper.get("id")))return List.of();
         List<Map<String,Object>> result=new ArrayList<>();
         Span previous=null;
-        for(Span current:lines(paper,false)) {
+        boolean numeric=Set.of("VALUE","EFFICIENCY","EFFECT").contains(type);
+        boolean peak=type.equals("EFFICIENCY") && "MEMORY".equals(c.get("efficiencyType"))
+                && rx("峰值|最大|peak|max(?:imum)? (?:GPU )?memory").matcher(get(claim,"text")+" "+get(c,"metric")).find();
+        var spans=lines(paper,false);
+        for(int i=0;i<spans.size();i++) {
+            Span current=spans.get(i);
             if(current!=null) {
+                if(current.table && numeric){
+                    int start=i;
+                    while(i+1<spans.size() && spans.get(i+1)!=null && current.blockId.equals(spans.get(i+1).blockId))i++;
+                    var finding=type.equals("VALUE") ? tableFinding(c,paper,spans.subList(start,i+1))
+                            : mark(current.located(paper,"LIMITATION"),"CONTEXT","TABLE_REVIEW_REQUIRED","LIMITATION");
+                    if(finding!=null)result.add(finding);
+                    previous=null;
+                    continue;
+                }
                 String row=current.quote();
+                if(numeric && !TableObservation.tableMatches(row,get(c,"tableNumber"))){
+                    previous=null;
+                    continue;
+                }
                 String excluded=exclusion(current);
-                boolean usePrevious=excluded.isEmpty() && previous!=null && usableContext(previous.quote(),row);
+                if(numeric && current.unverified)excluded="TABLE_REVIEW_REQUIRED";
+                if(peak && excluded.isEmpty()){
+                    String match=get(claim,"text").contains("显存") || get(c,"metric").contains("显存")
+                        ? "峰值显存|显存峰值|最大显存|peak (?:GPU memory|VRAM)|max(?:imum)? GPU memory"
+                        : "峰值(?:显存|内存)|(?:显存|内存)峰值|最大(?:显存|内存)|(?:peak|max(?:imum)?) (?:GPU )?(?:memory|VRAM)";
+                    if(!rx(match).matcher(row).find() || rx("平均|均值|average|mean").matcher(row).find())
+                        excluded="NO_RESOURCE_MEASUREMENT";
+                }
+                boolean usePrevious=excluded.isEmpty() && previous!=null && get(c,"tableNumber").isEmpty()
+                        && usableContext(previous.quote(),row);
                 Map<String,Object> found=inspect(type,c,paper,current,null,excluded);
                 if(usePrevious && (found==null || "CONTEXT".equals(found.get("signal")))) {
                     var combined=inspect(type,c,paper,current,previous,"");
@@ -217,6 +251,30 @@ public final class LocalEvidence {
             } else previous=null;
         }
         return result;
+    }
+
+    private static Map<String,Object> tableFinding(Map<?,?> c,Map<String,Object> paper,List<Span> lines){
+        Span first=lines.getFirst();
+        String title=first.quote(), number=get(c,"tableNumber");
+        var unresolved=mark(first.located(paper,"LIMITATION"),"CONTEXT","TABLE_REVIEW_REQUIRED","LIMITATION");
+        if(!TableObservation.tableMatches(title,number))return null;
+        if(number.isEmpty() || !contains(title,get(c,"dataset")) || !objectMatches(title,get(c,"object"))
+                || mixedModalities(title) || lines.stream().anyMatch(s->s.unverified || !exclusion(s).isEmpty()))
+            return unresolved;
+        // Multi-level, merged and inferred headers require an explicit human check.
+        var measured=TableObservation.align(lines.stream().map(Span::quote).toList(),c);
+        if(measured.isEmpty())return unresolved;
+        var cell=measured.get();
+        Span row=lines.get(cell.line());
+        String method=get(c,"method");
+        if(!method.isEmpty() && !methodMatches(row.quote()+" "+title,method))return unresolved;
+        var result=row.located(paper,"RESULT");
+        result.put("evidenceParts",List.of(first.located(paper,"METHOD"),lines.get(1).located(paper,"METHOD")));
+        var actual=new LinkedHashMap<String,Object>();
+        for(String key:List.of("object","dataset","configuration","method","metric","tableNumber"))
+            if(!get(c,key).isEmpty())actual.put(key,get(c,key));
+        result.put("conditions",actual);
+        return measuredValue(c,get(c,"metric"),cell.unit(),new NumberAt(cell.value(),cell.unit(),0),actual,result);
     }
 
     private static Map<String,Object> inspect(String type,Map<?,?> c,Map<String,Object> paper,Span line,
@@ -233,6 +291,7 @@ public final class LocalEvidence {
 
         var actual=new LinkedHashMap<String,Object>();
         actual.put("object",object);
+        if(!get(c,"tableNumber").isEmpty())actual.put("tableNumber",get(c,"tableNumber"));
         if(!method.isEmpty())actual.put("method",method);
         result.put("conditions",actual);
         boolean differs=false;
@@ -298,6 +357,8 @@ public final class LocalEvidence {
         NumberAt subject=assigned(row,method,metric), reference=assigned(row,baseline,metric);
         if(subject==null || reference==null || subject.position==reference.position)
             return mark(result,"CONTEXT",reference==null?"NO_BASELINE":"NO_DIRECT","LIMITATION");
+        if(type.equals("EFFICIENCY") && (subject.unit.isEmpty() || reference.unit.isEmpty()))
+            return mark(result,"CONTEXT","UNIT_MISMATCH","LIMITATION");
         if(!compatible(subject,unit) || !compatible(reference,unit) || !subject.unit.equals(reference.unit))
             return mark(result,"INCOMPARABLE","UNIT_MISMATCH","LIMITATION");
         if(!subject.unit.isEmpty())actual.put("unit",subject.unit);
@@ -370,13 +431,22 @@ public final class LocalEvidence {
     private static Map<String,Object> value(Map<?,?> c,String row,String metric,String unit,
                                             Map<String,Object> actual,Map<String,Object> result) {
         String configuration=get(c,"configuration");
-        int configAt=configuration.isEmpty() ? -1 : row.indexOf(configuration);
-        var observed=assigned(row,metric,"");
-        if(configAt<0 || observed==null || configAt>observed.position)
+        var match=term(configuration).matcher(row);
+        if(configuration.isBlank() || !match.find())
             return mark(result,"CONTEXT","ROW_NOT_ALIGNED","LIMITATION");
-        String prefix=row.substring(configAt+configuration.length(),observed.position);
+        int configEnd=match.end();
+        if(match.find())return mark(result,"CONTEXT","ROW_NOT_ALIGNED","LIMITATION");
+        var observed=assigned(row,metric,"");
+        if(observed==null || configEnd>observed.position)
+            return mark(result,"CONTEXT","ROW_NOT_ALIGNED","LIMITATION");
+        String prefix=row.substring(configEnd,observed.position);
         if(prefix.matches(".*[。;；].*") || NUMBER.matcher(prefix).find())
             return mark(result,"CONTEXT","ROW_NOT_ALIGNED","LIMITATION");
+        return measuredValue(c,metric,unit,observed,actual,result);
+    }
+
+    private static Map<String,Object> measuredValue(Map<?,?> c,String metric,String unit,NumberAt observed,
+            Map<String,Object> actual,Map<String,Object> result){
         if(!compatible(observed,unit))return mark(result,"CONTEXT","UNIT_MISMATCH","LIMITATION");
         String target=get(c,"target");
         if(!(c.get("precision") instanceof Number p) || p.intValue()<0 || p.intValue()>32

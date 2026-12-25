@@ -86,7 +86,7 @@ public class VerificationScopes {
         var conditions=map(body,"conditions");
         only(conditions,"object","method","workType","baseline","dataset","split","configuration",
                 "metric","direction","unit","target","precision","environment","workload",
-                "relationType","versionIds","efficiencyType");
+                "relationType","versionIds","efficiencyType","tableNumber");
         var missing = missingFields(type,quantifier,conditions);
         var origins=rows(body,"origins").stream().map(a->sources.resolve(project,a)).toList();
         if (origins.isEmpty()) throw invalid("至少确认一条原文");
@@ -108,8 +108,14 @@ public class VerificationScopes {
             case "EFFECT" -> List.of("method","baseline","metric","direction","configuration");
             case "RELATION" -> List.of("versionIds","relationType");
             default -> "THEORY".equals(conditions.get("efficiencyType")) ? List.of("efficiencyType","method")
-                    : List.of("efficiencyType","method","environment","workload");
+                    : List.of("efficiencyType","method","environment","workload","baseline","direction");
         });
+        if (conditions.containsKey("tableNumber")) {
+            if (!Set.of("VALUE","EFFICIENCY").contains(type)
+                    || !(conditions.get("tableNumber") instanceof String number) || !number.matches("[1-9][0-9]*"))
+                throw invalid("表号必须是正整数，且仅用于数值或效率核验");
+            needed.add("versionIds");
+        }
         if (Set.of("ALL","NAMED").contains(quantifier)) needed.add("versionIds");
         if (conditions.containsKey("precision")) nonnegative(conditions,"precision");
         for (var e:conditions.entrySet()) {
