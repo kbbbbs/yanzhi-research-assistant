@@ -228,6 +228,8 @@ public class VerificationScopes {
         revalidate(project,plan);
         var task=tasks.submit(project,owner,TASK,Map.of("planId",id,"planRev",plan.get("planRev"),"scopeId",plan.get("scopeId")));
         var receipt=Map.of("runId",task.get("id"),"scopeId",plan.get("scopeId"),"attempt",1,"status","QUEUED");
+        plan.put("scopeConfirmedBy",owner);
+        plan.put("scopeConfirmedAt",java.time.Instant.now().toString());
         plan.put("receipt",receipt);
         store.put(project,PLAN,id,plan);
         return receipt;

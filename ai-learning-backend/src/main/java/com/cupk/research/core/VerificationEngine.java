@@ -46,7 +46,7 @@ final class VerificationEngine {
     }
 
     private record Source(Map<String,Object> identity,Map<String,Object> date,String work,
-                          Set<String> matchingClaims) {}
+                          Map<String,List<Map<String,Object>>> locations) {}
     private record Selection(Map<String,Source> sources,List<Map<String,Object>> starts,Set<String> ambiguous,
                              Map<String,ReadingPriorities.Origin> cues,Map<String,Set<String>> origins) {}
 
@@ -79,10 +79,20 @@ final class VerificationEngine {
             String work=group.stream().map(selected::get).map(Source::work).min(String::compareTo).orElseThrow();
             for(String id:group){
                 var source=selected.get(id);
-                selected.put(id,new Source(source.identity(),source.date(),work,source.matchingClaims()));
+                selected.put(id,new Source(source.identity(),source.date(),work,source.locations()));
             }
         }
         return ambiguous;
+    }
+
+    private static String precision(Map<String,Object> record){
+        if(!record.containsKey("start") || !record.containsKey("end"))return "UNKNOWN";
+        var first=java.time.LocalDate.parse(record.get("start").toString());
+        var last=java.time.LocalDate.parse(record.get("end").toString());
+        if(first.equals(last))return "DAY";
+        if(first.getDayOfYear()==1 && last.equals(first.plusYears(1).minusDays(1)))return "YEAR";
+        if(first.getDayOfMonth()==1 && last.equals(first.plusMonths(1).minusDays(1)))return "MONTH";
+        return "INTERVAL";
     }
 
     // Retain identity metadata only. A hundred PDF bodies need not be resident at once.
@@ -97,10 +107,22 @@ final class VerificationEngine {
                     "duplicateDecision","matchedVersionId","sourceVersion"))
                 if(doc.containsKey(f))identity.put(f,doc.get(f));
             links.put(id,ReadingPriorities.references(doc));
-            var matches=new HashSet<String>();
-            for(var c:claims) for(var origin:rows(c,"origins")){
-                if(id.equals(origin.get("versionId")) || ResearchChronology.containsOrigin(doc,required(origin,"quote")))
-                    matches.add(required(c,"id"));
+            var matches=new HashMap<String,List<Map<String,Object>>>();
+            for(var c:claims){
+                String cid=required(c,"id");
+                var anchors=new ArrayList<Map<String,Object>>();
+                var origins=rows(c,"origins");
+                for(var origin:origins)if(id.equals(origin.get("versionId"))){
+                    var anchor=new LinkedHashMap<>(origin);
+                    anchor.remove("fingerprint");
+                    anchors.add(anchor);
+                }
+                if(anchors.isEmpty())for(var origin:origins){
+                    ResearchChronology.locateOrigin(doc,required(origin,"quote")).ifPresent(a->{
+                        if(!anchors.contains(a))anchors.add(a);
+                    });
+                }
+                if(!anchors.isEmpty())matches.put(cid,anchors);
             }
             String work=required(pin,"workId");
             selected.put(id,new Source(identity,ResearchChronology.date(doc),work,matches));
@@ -111,16 +133,26 @@ final class VerificationEngine {
             String cid=required(claim,"id");
             var dates=new ArrayList<Map<String,Object>>();
             var dateVersions=new ArrayList<String>();
+            var locations=new ArrayList<Map<String,Object>>();
             for(var entry:selected.entrySet()) {
                 var s=entry.getValue();
-                if(s.matchingClaims().contains(cid) && isOriginWork(s,claim,selected) && !s.date().isEmpty()) {
+                if(s.locations().containsKey(cid) && isOriginWork(s,claim,selected) && !s.date().isEmpty()) {
                     dates.add(s.date());
                     dateVersions.add(entry.getKey());
+                    for(var anchor:s.locations().get(cid)){
+                        var location=new LinkedHashMap<>(anchor);
+                        location.put("date",s.date());
+                        locations.add(location);
+                    }
                 }
             }
             var start=new LinkedHashMap<>(ResearchChronology.earliest(dates));
             start.put("claimId",cid);
             start.put("versionIds",dateVersions);
+            start.put("locations",locations);
+            start.put("precision",precision(start));
+            for(String k:List.of("scopeConfirmedBy","scopeConfirmedAt"))
+                if(plan.containsKey(k))start.put(k,plan.get(k));
             starts.add(start);
         }
         var cues=new LinkedHashMap<String,ReadingPriorities.Origin>();
