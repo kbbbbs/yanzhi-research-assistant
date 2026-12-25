@@ -20,6 +20,7 @@ export const labels = {
   configuration: "控制条件",
   split: "数据划分",
   metric: "指标",
+  tableNumber: "表号",
   unit: "单位",
   direction: "指标方向",
   target: "目标值",
@@ -87,21 +88,29 @@ export function fields({ claimType, quantifier, conditions }) {
         "efficiencyType",
         ...(conditions.efficiencyType === "THEORY"
           ? []
-          : ["environment", "workload"]),
+          : ["environment", "workload", "baseline", "direction"]),
       ],
       RELATION: ["versionIds", "relationType"],
     }[claimType],
   ];
-  if (["NAMED", "ALL"].includes(quantifier) && !required.includes("versionIds"))
+  const hasTable =
+    ["VALUE", "EFFICIENCY"].includes(claimType) &&
+    String(conditions.tableNumber || "").trim();
+  if (
+    (hasTable || ["NAMED", "ALL"].includes(quantifier)) &&
+    !required.includes("versionIds")
+  )
     required.push("versionIds");
   const optional = {
     EXISTS: [],
-    VALUE: ["method", "split"],
+    VALUE: ["method", "split", "tableNumber"],
     EFFECT: ["dataset", "split", "unit"],
     EFFICIENCY: [
-      "baseline",
+      ...(conditions.efficiencyType === "THEORY"
+        ? ["baseline", "direction"]
+        : []),
       "metric",
-      "direction",
+      "tableNumber",
       "unit",
       "dataset",
       "configuration",
@@ -134,6 +143,11 @@ export function serialize(item, ids, draft = false) {
         throw new Error("请依次勾选发起方和目标文献。");
       if (versions.length) conditions.versionIds = [...versions];
     } else if (String(value ?? "").trim()) {
+      if (
+        field === "tableNumber" &&
+        !/^[1-9][0-9]*$/.test(String(value).trim())
+      )
+        throw new Error("表号须为正整数，例如 4。");
       if (field === "precision") {
         if (!/^\d+$/.test(value) || Number(value) > 2147483647)
           throw new Error("显示小数位须为非负整数。");

@@ -3,7 +3,7 @@
     <button
       type="button"
       class="launch"
-      @click="openEditor"
+      @click="openEditor()"
       :aria-expanded="opened"
     >
       {{ opened ? "收起草稿" : "写入与导出" }}
@@ -21,7 +21,9 @@
         <select
           aria-label="选择草稿"
           :value="draft?.draftId || ''"
-          :disabled="locked || dirty || !!conflict || !!recovery"
+          :disabled="
+            locked || dirty || !!conflict || !!recovery || compositionPending
+          "
           @change="loadDraft($event.target.value)"
         >
           <option value="">新建草稿</option>
@@ -41,7 +43,7 @@
           placeholder="输入标题，例如局部注意力实验记录"
           :disabled="locked"
       /></label>
-      <details>
+      <details :open="restored">
         <summary>添加研究想法、摘要或初始正文</summary>
         <p>预填内容均为待核，不会自动生成结论或引用。</p>
         <label v-for="field in initialFields" :key="field.key" class="field"
@@ -57,6 +59,57 @@
             {{ field.max }} 字</small
           >
         </label>
+        <div class="actions">
+          <button
+            type="button"
+            @click="assist('OUTLINE')"
+            :disabled="
+              locked ||
+              !result.scopeValid ||
+              !(fields.idea.trim() || fields.abstract.trim())
+            "
+          >
+            生成草稿预览
+          </button>
+          <button
+            type="button"
+            @click="confirmEnglish = true"
+            :disabled="locked || !result.scopeValid || !fields.body.trim()"
+          >
+            英译预览
+          </button>
+        </div>
+        <section v-if="confirmEnglish" class="warning">
+          <p>
+            仅将当前初始正文发送给已配置的翻译模型，可能涉及外部服务。请先确认正文可以外发。
+          </p>
+          <button type="button" :disabled="locked" @click="assist('ENGLISH')">
+            授权本次英译
+          </button>
+          <button type="button" @click="confirmEnglish = false">
+            取消英译
+          </button>
+        </section>
+        <section v-if="suggestion" class="assist-preview">
+          <strong
+            >{{ suggestion.mode === "OUTLINE" ? "本地草稿" : "英文翻译" }} ·
+            待核</strong
+          >
+          <p>
+            外部调用
+            {{ suggestion.externalCalls }} 次。保留上方手改，仅在确认后追加。
+          </p>
+          <p class="preview-text">{{ suggestion.body }}</p>
+          <ul>
+            <li v-for="ref in suggestion.references" :key="ref.workId">
+              {{ ref.title }} · {{ ref.workId }}
+            </li>
+          </ul>
+          <button type="button" :disabled="locked" @click="appendSuggestion">
+            追加待核正文
+          </button>
+          <button type="button" @click="suggestion = null">取消预览</button>
+        </section>
       </details>
       <button
         type="button"
@@ -148,7 +201,7 @@
             <span
               >命题 {{ c.number }} · {{ c.decision.sentence }}
               <small v-if="alreadyWritten(c.decision.sentence)"
-                >已在正文中</small
+                >已在正文中，待核句可在下方预览原位重核</small
               >
             </span>
           </label>
@@ -179,7 +232,12 @@
           </div>
         </template>
         <section v-if="preview" class="preview" aria-label="写入预览">
-          <strong
+          <strong v-if="replacement"
+            >原位重核 · 第
+            {{ draft.lines.findIndex((l) => l.lineId === replacement) + 1 }} 句
+            · 原文保持不变，服务端复查终检依据</strong
+          >
+          <strong v-else
             >写入预览 ·
             {{
               after
@@ -206,7 +264,7 @@
               @click="confirmInsert"
               :disabled="locked || dirty"
             >
-              确认写入
+              {{ replacement ? "确认原位重核" : "确认写入" }}
             </button>
           </div>
         </section>
@@ -217,12 +275,54 @@
           saving ? "正在保存…" : dirty ? "修改待保存" : "已同步"
         }}</span>
         <button
-          v-if="!historical && draft.lastInsertion?.length"
+          v-if="
+            !historical &&
+            (draft.lastInsertion?.length || draft.undoPreview?.items?.length)
+          "
           :disabled="locked || dirty || !!conflict || !!recovery"
           @click="undo"
         >
           撤销本次写入
         </button>
+      </div>
+      <section
+        v-if="undoChanges"
+        class="undo-preview preview"
+        aria-label="撤销变更预览"
+      >
+        <strong>撤销变更预览 · 稿件版本 {{ undoChanges.draftRev }}</strong>
+        <p v-if="undoChanges.changedSinceInsert">
+          写入后已有其他修改。仅撤销未被改写的内容。
+        </p>
+        <ol>
+          <li v-for="entry in undoChanges.items" :key="entry.lineId">
+            <strong>{{ undoLabels[entry.action] }}</strong>
+            <p>写入时 · {{ entry.originalText }}</p>
+            <p>当前 · {{ entry.text || "已删除" }}</p>
+          </li>
+        </ol>
+        <p v-if="!undoChanges.canUndo">
+          没有可安全撤销的内容，手改和已删除项保持不变。
+        </p>
+        <button :disabled="locked" @click="undoChanges = null">取消撤销</button>
+        <button
+          v-if="undoChanges.canUndo"
+          :disabled="locked || dirty || readOnly"
+          @click="confirmUndo"
+        >
+          确认撤销
+        </button>
+      </section>
+      <div
+        v-if="
+          !recovery &&
+          !conflict &&
+          rows.some((line) => actualStatus(line, draft) !== 'VERIFIED')
+        "
+        class="review-notice"
+      >
+        手改内容保留待核。请对照本次判定和证据，重新选取通过终检的句子。
+        <button type="button" @click="$emit('review')">回到核验</button>
       </div>
       <p v-if="!rows.length">正文为空，可选取核验句或手动添加待核内容。</p>
       <section v-for="(line, i) of rows" :key="line.localId" class="editor-row">
@@ -248,6 +348,19 @@
           :readonly="readOnly"
           @input="markEdit"
         />
+        <div v-if="issueFor(line)" class="review-notice">
+          <p>本版复核 · {{ issueFor(line).message }}</p>
+          <p v-if="issueFor(line).originalText">
+            原句 · {{ issueFor(line).originalText }}
+          </p>
+        </div>
+        <button
+          v-if="!historical && matchFor(line)"
+          :disabled="locked || dirty || readOnly || !!preview"
+          @click="previewRecheck(line)"
+        >
+          预览原位重核
+        </button>
       </section>
       <div class="actions" v-if="!historical">
         <button @click="addLine" :disabled="readOnly">新增待核句</button>
@@ -320,19 +433,23 @@
   </section>
 </template>
 <script setup>
-import { ref, computed, onBeforeUnmount, watch } from "vue";
+import { ref, computed, onBeforeUnmount, onMounted, watch } from "vue";
 import { request, download, downloadText } from "./api.js";
 import {
   newDraft,
   candidateRows,
   insertPayload,
+  recheckPayload,
   editPayload,
   actualStatus,
   reconcile,
 } from "./verifiedWriting.js";
 
+defineEmits(["review"]);
 const props = defineProps({
   result: Object,
+  initialDraft: String,
+  initialCompose: Boolean,
   records: Array,
   projectId: String,
   userId: [String, Number],
@@ -355,6 +472,55 @@ const initialFields = [
   { key: "body", name: "初始正文" },
 ];
 const fields = ref({ title: "", idea: "", abstract: "", body: "" });
+const suggestion = ref(null),
+  confirmEnglish = ref(false);
+watch(
+  [fields, () => props.result.scopeValid],
+  () => {
+    suggestion.value = null;
+    confirmEnglish.value = false;
+  },
+  { deep: true, flush: "sync" },
+);
+
+function assist(mode) {
+  const remote = mode === "ENGLISH";
+  if (!props.result.scopeValid || (remote && !confirmEnglish.value)) return;
+  confirmEnglish.value = false;
+  suggestion.value = null;
+  perform(async () => {
+    const scopeId = props.result.scopeId;
+    const input = { scopeId, mode, confirmed: true, allowRemote: remote };
+    if (remote) input.body = fields.value.body;
+    else {
+      const validated = newDraft({ ...fields.value, title: "预览" }, scopeId);
+      if (validated.idea) input.idea = validated.idea;
+      if (validated.abstract) input.abstract = validated.abstract;
+    }
+    const preview = await request(
+      "/projects/" + encodeURIComponent(props.projectId) + "/draft-assist",
+      {
+        method: "POST",
+        body: input,
+      },
+    );
+    if (!active || !props.result.scopeValid || scopeId !== props.result.scopeId)
+      return;
+    if (
+      preview.mode !== mode ||
+      preview.status !== "UNVERIFIED" ||
+      !preview.body?.trim()
+    )
+      throw new Error("草稿预览不可用，已保留现有内容。");
+    suggestion.value = preview;
+  });
+}
+function appendSuggestion() {
+  if (!suggestion.value || !props.result.scopeValid) return;
+  fields.value.body = [fields.value.body, suggestion.value.body]
+    .filter(Boolean)
+    .join("\n\n");
+}
 const inventory = ref([]),
   draft = ref(null),
   rows = ref([]),
@@ -402,6 +568,7 @@ let active = true,
   timer,
   pendingSave;
 const receipts = new Map();
+const lastAppend = ref(null);
 function clearSignals() {
   error.value = "";
   message.value = "";
@@ -430,6 +597,7 @@ function fail(e) {
     SOURCE_INVALID: "原文依据已失效",
     NOT_VERIFIED: "未通过终检",
     DUPLICATE: "正文已含此句",
+    REPLACEMENT_MISMATCH: "正文与终检句不一致或已被核验，请重新检查。",
   };
   const detail = (e.invalidItems || []).map((item) => {
     const candidate = choices.value.find(
@@ -475,7 +643,56 @@ async function perform(action) {
     busy.value = false;
   }
 }
-function openEditor() {
+const compositionKey =
+  "research-new-writing:" +
+  JSON.stringify([props.userId, props.projectId, props.result.scopeId]);
+const compositionPending = computed(
+  () =>
+    !draft.value &&
+    Object.values(fields.value).some((value) => value.length > 0),
+);
+const restored = ref(false);
+function persistComposition() {
+  try {
+    if (compositionPending.value)
+      sessionStorage.setItem(compositionKey, JSON.stringify(fields.value));
+    else sessionStorage.removeItem(compositionKey);
+    return true;
+  } catch {
+    error.value = "本机暂存失败。请导出副本，或先完成草稿创建。";
+    return false;
+  }
+}
+function restoreComposition() {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(compositionKey));
+    if (
+      !cached ||
+      !Object.keys(fields.value).every((key) => typeof cached[key] === "string")
+    )
+      return false;
+    fields.value = {
+      title: cached.title,
+      body: cached.body,
+      idea: cached.idea,
+      abstract: cached.abstract,
+    };
+    restored.value = true;
+    message.value =
+      "已恢复本账号在本标签页暂存的初填内容。新稿尚未创建，正文待核。";
+    return true;
+  } catch {
+    error.value = "无法读取本机暂存的初填内容。";
+    return false;
+  }
+}
+watch(fields, persistComposition, { deep: true, flush: "sync" });
+
+onMounted(() => {
+  if (props.initialDraft || props.initialCompose)
+    openEditor(props.initialDraft);
+});
+function openEditor(resumeId) {
   opened.value = !opened.value;
   if (!opened.value || draft.value) return;
   perform(async () => {
@@ -484,13 +701,19 @@ function openEditor() {
     );
     if (!active) return;
     inventory.value = entries;
-    if (entries.length) await readDraft(entries[0].draftId);
+    if (resumeId) {
+      if (!entries.some((item) => item.draftId === resumeId))
+        throw new Error("该内容不可用");
+      await readDraft(resumeId);
+    } else if (!restoreComposition() && entries.length && !props.initialCompose)
+      await readDraft(entries[0].draftId);
   });
 }
 function setDraft(value, isHistory = false) {
   if (!active) return;
   if (value.scopeId !== props.result.scopeId)
     throw new Error("草稿与核验范围不一致。");
+  undoChanges.value = null;
   draft.value = value;
   rows.value = value.lines.map(rowWithId);
   conflict.value = null;
@@ -546,6 +769,7 @@ function create() {
   });
 }
 function previewInsert() {
+  undoChanges.value = null;
   clearSignals();
   report.value = null;
   try {
@@ -563,10 +787,15 @@ function confirmInsert() {
   if (!preview.value || dirty.value) return;
   perform(async () => {
     const d = draft.value;
-    const body = insertPayload(props.result, d, selected.value, after.value);
+    const body = replacement.value
+      ? recheckPayload(props.result, d, selected.value[0], replacement.value)
+      : insertPayload(props.result, d, selected.value, after.value);
     if (JSON.stringify(body) !== JSON.stringify(preview.value))
       throw new Error("终检或插入位置已变化，请重新预览。");
     const saved = await post(path(d.draftId) + "/insert", body);
+    lastAppend.value = replacement.value
+      ? null
+      : JSON.stringify([saved.draftId, saved.draftRev]);
     setDraft({
       ...saved,
       title: d.title,
@@ -607,6 +836,7 @@ function restore() {
   message.value = "已恢复本地编辑，检查后请手动保存。";
 }
 function markEdit() {
+  undoChanges.value = null;
   clearTimeout(timer);
   clearSignals();
   report.value = null;
@@ -635,6 +865,14 @@ function discardConflict() {
   clearSignals();
 }
 function downloadDraft(source = rows.value) {
+  if (compositionPending.value) {
+    const text = [
+      fields.value.title,
+      ...initialFields.map(({ key, name }) => name + "\n" + fields.value[key]),
+    ].join("\n\n");
+    downloadText("本地副本 · 全文待核\n\n" + text, "待核新稿.txt");
+    return;
+  }
   const copy = Array.isArray(source) ? source : rows.value;
   downloadText(
     "本地副本 · 全文待核\n\n" + copy.map((l) => l.text).join("\n\n"),
@@ -660,8 +898,8 @@ async function saveLoop() {
       draft.value = {
         ...saved,
         title: d.title,
-        lastInsertion: [],
-        references: d.references,
+        lastInsertion: saved.lastInsertion || [],
+        references: saved.references || d.references,
       };
       rows.value = updated;
       latestRev.value = saved.draftRev;
@@ -674,6 +912,36 @@ async function saveLoop() {
       );
       if (entry) entry.draftRev = saved.draftRev;
       cache();
+      // Re-read the server's review and undo information without replacing
+      // the editor. A user may already have typed their next change.
+      if (
+        !dirty.value &&
+        (d.lastInsertion?.length ||
+          saved.lines.some((l) => l.status !== "VERIFIED"))
+      ) {
+        try {
+          const current = await details(d.draftId);
+          if (
+            active &&
+            current.draftRev === saved.draftRev &&
+            current.scopeId === d.scopeId &&
+            current.draftId === d.draftId
+          ) {
+            const { lastInsertion, undoPreview, reviewIssues, references } =
+              current;
+            Object.assign(draft.value, {
+              lastInsertion,
+              undoPreview,
+              reviewIssues,
+              references,
+            });
+          }
+        } catch (e) {
+          if (!active || e.status === 401 || e.code === "STALE_CONTEXT")
+            return false;
+          error.value = "保存成功，复核与撤销详情暂不可用。请重新打开草稿。";
+        }
+      }
     }
     message.value = "已保存版本 " + draft.value.draftRev + "。";
     return true;
@@ -691,12 +959,86 @@ function saveDraft() {
   pendingSave = saveLoop().finally(() => (pendingSave = null));
   return pendingSave;
 }
+const undoChanges = ref(null);
+const undoLabels = {
+  REMOVE: "移除未改写句",
+  RESTORE: "恢复原句状态",
+  KEEP_EDIT: "保留手改",
+  ALREADY_REMOVED: "已移除，保持删除",
+};
+function issueFor(line) {
+  return draft.value?.reviewIssues?.find((item) => item.lineId === line.lineId);
+}
+function matchFor(line) {
+  if (!["UNVERIFIED", "INVALIDATED"].includes(line.status)) return;
+  return choices.value.find(({ decision }) => decision.sentence === line.text)
+    ?.decision;
+}
+function previewRecheck(line) {
+  clearSignals();
+  undoChanges.value = null;
+  report.value = null;
+  const decision = matchFor(line);
+  if (!decision) return;
+  try {
+    const body = recheckPayload(
+      props.result,
+      draft.value,
+      decision,
+      line.lineId,
+    );
+    selection.value = [decision.sentenceId];
+    preview.value = body;
+  } catch (e) {
+    fail(e);
+  }
+}
+const replacement = computed(() => preview.value?.selected[0]?.replaceLineId);
 async function undo() {
-  const ids = new Set(draft.value.lastInsertion);
-  if (!ids.size || dirty.value || locked.value || readOnly.value) return;
+  if (dirty.value || locked.value || readOnly.value) return;
+  const d = draft.value;
+  if (d.undoPreview?.items?.length) {
+    preview.value = null;
+    report.value = null;
+    undoChanges.value = { ...d.undoPreview, draftRev: d.draftRev };
+    return;
+  }
+  // Older responses do not advertise /undo. Only a just-acknowledged,
+  // untouched append in this tab can use the legacy revision-checked edit.
+  const ids = new Set(d.lastInsertion);
+  if (
+    !ids.size ||
+    lastAppend.value !== JSON.stringify([d.draftId, d.draftRev]) ||
+    ![...ids].every((id) =>
+      d.lines.some((l) => l.lineId === id && l.status === "VERIFIED"),
+    )
+  ) {
+    error.value = "无法核对变更，请刷新稿件并查看修订。";
+    return;
+  }
   rows.value = rows.value.filter((l) => !ids.has(l.lineId));
   markEdit();
   if (await saveDraft()) message.value = "已撤销上次写入，并重建书目。";
+}
+function confirmUndo() {
+  const d = draft.value,
+    change = undoChanges.value;
+  if (
+    !change?.canUndo ||
+    d.draftRev !== change.draftRev ||
+    dirty.value ||
+    readOnly.value
+  )
+    return;
+  perform(async () => {
+    const saved = await post(path(d.draftId) + "/undo", {
+      draftRev: d.draftRev,
+      confirmed: true,
+    });
+    setDraft({ ...saved, title: d.title });
+    await readDraft(d.draftId);
+    message.value = "已撤销未改写部分，保留后续手改。";
+  });
 }
 function preflight(mode) {
   report.value = null;
@@ -746,7 +1088,7 @@ watch(
   },
 );
 function guard(event) {
-  if (dirty.value || busy.value) {
+  if (dirty.value || busy.value || compositionPending.value) {
     event.preventDefault();
     event.returnValue = "";
   }
@@ -758,9 +1100,28 @@ onBeforeUnmount(() => {
   active = false;
   window.removeEventListener("beforeunload", guard);
 });
-defineExpose({ saveDraft, downloadDraft });
+defineExpose({
+  saveDraft,
+  downloadDraft,
+  pendingComposition: () => compositionPending.value,
+  persistComposition,
+  resumeDraft: () => (opened.value ? draft.value?.draftId : undefined),
+});
 </script>
 <style scoped>
+.review-notice,
+.assist-preview {
+  margin: 12px 0;
+  padding: 12px;
+  background: #eef6ef;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.preview-text {
+  white-space: pre-wrap;
+  max-height: 280px;
+  overflow: auto;
+}
 .writing-entry,
 .actions,
 header {

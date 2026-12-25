@@ -18,7 +18,8 @@ export function newDraft(fields, scopeId) {
 }
 function allowed(d, run) {
   return (
-    run.status === "SUCCEEDED" &&
+    !run.readOnly &&
+    ["SUCCEEDED", "PARTIAL"].includes(run.status) &&
     d &&
     eligibility(d, run.scopeValid) &&
     d.claimId &&
@@ -55,6 +56,29 @@ export function insertPayload(run, draft, selected, afterLineId) {
       return { claimId, claimRev, decisionRev, sentenceId, sentenceRev };
     }),
   };
+}
+// A saved manual line can be rechecked only against exactly one eligible
+// decision. Retain the server's line revision and omit the client's text.
+export function recheckPayload(run, draft, decision, lineId) {
+  const line = draft.lines.find((item) => item.lineId === lineId);
+  if (
+    !line ||
+    !Number.isInteger(line.lineRev) ||
+    line.lineRev < 1 ||
+    !["INVALIDATED", "UNVERIFIED"].includes(line.status) ||
+    line.text !== decision.sentence
+  )
+    throw new Error("正文或修订已变化，请保存后重新核对。");
+  const request = insertPayload(
+    run,
+    { ...draft, lines: draft.lines.filter((l) => l.lineId !== lineId) },
+    [decision],
+  );
+  Object.assign(request.selected[0], {
+    replaceLineId: lineId,
+    replaceLineRev: line.lineRev,
+  });
+  return request;
 }
 export function actualStatus(line, draft) {
   const original =

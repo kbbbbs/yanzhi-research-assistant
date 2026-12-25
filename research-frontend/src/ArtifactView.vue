@@ -64,6 +64,19 @@
       <div class="graph-details">
         <div v-if="selectedNode">
           <strong class="graph-node-title">{{ selectedNode.fullTitle }}</strong>
+          <el-button
+            size="small"
+            type="primary"
+            link
+            @click="
+              $emit('source', {
+                paperId: selectedNode.paperId || selectedNode.id,
+                fromGraph: true,
+              })
+            "
+          >
+            查看原文并选段
+          </el-button>
           <span class="muted"
             >PageRank {{ Number(selectedNode.rank || 0).toFixed(4) }}</span
           >

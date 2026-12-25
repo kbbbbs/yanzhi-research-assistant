@@ -23,6 +23,18 @@
           >下一页</el-button
         >
       </div>
+      <label v-if="!textMode"
+        >缩放
+        <select aria-label="阅读缩放" v-model.number="zoom" @change="render">
+          <option
+            v-for="scale in [0.75, 1, 1.25, 1.5, 2]"
+            :key="scale"
+            :value="scale"
+          >
+            {{ scale * 100 }}%
+          </option>
+        </select>
+      </label>
       <el-switch v-model="linked" active-text="联动定位" />
       <el-select
         v-model="targetLanguage"
@@ -47,7 +59,13 @@
         {{ translationStatus }}
       </span>
     </div>
-    <div class="reader-grid">
+    <p v-if="error && textMode" class="error-message">
+      原件暂不可预览，已降级为解析文本。{{ error }}
+    </p>
+    <p v-if="locationMessage" class="location-message" role="status">
+      {{ locationMessage }}
+    </p>
+    <div class="reader-grid" :class="{ 'text-mode': textMode }">
       <nav class="reader-outline" aria-label="论文目录">
         <p class="small-label">目录</p>
         <button
@@ -79,6 +97,7 @@
       <div
         ref="pdfPane"
         class="pdf-pane"
+        v-show="!textMode"
         @mouseup="selectText"
         @mouseover="hoverText"
         @mouseleave="clearHover"
@@ -95,6 +114,7 @@
       <div
         ref="translationPane"
         class="translation-pane"
+        @mouseup="selectText"
         @scroll.passive="onTranslationScroll"
       >
         <p class="small-label">{{ translation ? "对照译文" : "原文段落" }}</p>
@@ -105,7 +125,7 @@
           class="reading-block"
           :class="{ active: activeBlock === block.id }"
           :data-block-id="block.id"
-          @click="goBlock(block)"
+          @click="!windowHasSelection() && goBlock(block)"
         >
           <span class="block-location"
             >第 {{ block.page || 1 }} 页 · {{ block.type || "正文" }}</span
@@ -138,12 +158,47 @@
     <div v-if="selectionText" class="selection-card" role="status">
       <button
         class="close-button"
-        aria-label="关闭划词翻译"
+        aria-label="取消选段"
         @click="clearSelection"
       >
         ×</button
       ><small>{{ selectionText }}</small>
-      <p>{{ selectionBusy ? "翻译中…" : selectionResult }}</p>
+      <p v-if="!choices.length">无法对齐，请在原文段落中重新选取连续文字。</p>
+      <label v-if="choices.length > 1"
+        >核对原句与位置
+        <select aria-label="选择对应原文" v-model="choice">
+          <option :value="-1">请选择</option>
+          <option v-for="(item, i) in choices" :key="i" :value="i">
+            第 {{ item.anchor.page || 1 }} 页 · {{ item.anchor.blockId }} · 第
+            {{ item.anchor.start + 1 }} 字 · {{ item.quote.slice(0, 40) }}
+          </option>
+        </select>
+      </label>
+      <p v-if="chosen?.translation">对应原文 · {{ chosen.quote }}</p>
+      <p v-if="selectionBusy || selectionResult">
+        {{ selectionBusy ? "翻译中…" : selectionResult }}
+      </p>
+      <div class="selection-actions">
+        <el-button size="small" :disabled="!chosen" @click="sendPassage('ask')"
+          >提问</el-button
+        >
+        <el-button
+          size="small"
+          :disabled="!chosen"
+          type="primary"
+          @click="sendPassage('verify')"
+          >核验选段</el-button
+        >
+        <el-button size="small" :disabled="!chosen" @click="sendPassage('save')"
+          >存摘录</el-button
+        >
+        <el-button
+          size="small"
+          :disabled="selectionBusy"
+          @click="translateSelection(selectionText)"
+          >翻译选段</el-button
+        >
+      </div>
     </div>
   </section>
 </template>
@@ -153,6 +208,11 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.js?url";
 import { authorizedBlob, downloadText, request } from "./api.js";
+import {
+  passages,
+  resolveLocation,
+  boxCorners as normalizedBox,
+} from "./researchHandoff.js";
 import { anchoredTranslation } from "./state.js";
 import { renderMarkdown } from "./markdown.js";
 
@@ -165,7 +225,7 @@ const props = defineProps({
   translationTask: Object,
   anchor: Object,
 });
-defineEmits(["translate"]);
+const emit = defineEmits(["translate", "passage"]);
 const targetLanguage = defineModel("language", { type: String, default: "zh" });
 const canvas = ref(null),
   textLayer = ref(null),
@@ -240,17 +300,28 @@ function markers(block) {
     ).filter((marker) => marker.blockId === block.id)
   );
 }
-function normalizedBox(box) {
-  if (Array.isArray(box)) return box;
-  if (box && typeof box === "object")
-    return [
-      box.x || box.left || 0,
-      box.y || box.top || 0,
-      box.width || 0,
-      box.height || 0,
-    ];
-  return null;
+const textFile = computed(() =>
+  /\.(txt|md)$/i.test(props.paper.filename || props.paper.fileRef),
+);
+const textMode = computed(
+  () => textFile.value || Boolean(error.value && blocks.value.length),
+);
+const zoom = ref(
+  [0.75, 1, 1.25, 1.5, 2].includes(props.anchor?.zoom) ? props.anchor.zoom : 1,
+);
+const locationMessage = ref("");
+const edition = computed(() => ({
+  id: props.paper.id,
+  parseRevision: props.structure?.parseRevision ?? props.paper.parseRevision,
+}));
+function prepareText() {
+  pageCount.value = blocks.value.reduce(
+    (max, b) => Math.max(max, Number(b.page) || 1),
+    1,
+  );
+  pdfReady.value = blocks.value.length > 0;
 }
+
 async function load() {
   const sequence = ++loadSequence;
   loading.value = true;
@@ -263,6 +334,7 @@ async function load() {
   loading.value = true;
   page.value = 1;
   try {
+    if (textFile.value) return;
     const blob = await authorizedBlob(
       `/projects/${props.projectId}/papers/${props.paper.id}/file`,
     );
@@ -287,11 +359,18 @@ async function load() {
       error.value =
         failure.message || "PDF无法显示。可以在论文库下载原件核验。";
   } finally {
-    if (sequence === loadSequence) loading.value = false;
+    if (sequence === loadSequence) {
+      loading.value = false;
+      if (textMode.value) {
+        prepareText();
+        await nextTick();
+        await applyAnchor(props.anchor);
+      }
+    }
   }
 }
 async function render() {
-  if (!document || !canvas.value) return;
+  if (textMode.value || !document || !canvas.value) return;
   const sequence = ++renderSequence;
   if (renderTask) {
     renderTask.cancel();
@@ -304,7 +383,9 @@ async function render() {
     if (sequence !== renderSequence) return;
     const available = Math.max(360, (pdfPane.value?.clientWidth || 600) - 44);
     const original = pdfPage.getViewport({ scale: 1 });
-    viewport = pdfPage.getViewport({ scale: available / original.width });
+    viewport = pdfPage.getViewport({
+      scale: (available * zoom.value) / original.width,
+    });
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
     canvas.value.width = viewport.width * ratio;
     canvas.value.height = viewport.height * ratio;
@@ -360,6 +441,7 @@ async function goBlock(block, syncSide = true) {
       scrollLocked = false;
     }, 400);
   }
+  highlight.value = null;
   const bbox = normalizedBox(block.bbox);
   if (bbox && viewport) {
     const normalized =
@@ -374,11 +456,12 @@ async function goBlock(block, syncSide = true) {
       height =
         (Number(bbox[3]) - Number(bbox[1])) *
         (normalized ? viewport.height : factor);
+    if (x + width > viewport.width || y + height > viewport.height) return;
     highlight.value = {
       left: `${x}px`,
       top: `${y}px`,
-      width: `${Math.max(4, width)}px`,
-      height: `${Math.max(14, height)}px`,
+      width: `${width}px`,
+      height: `${height}px`,
     };
     scrollLocked = true;
     pdfPane.value?.scrollTo({ top: Math.max(0, y - 80), behavior: "smooth" });
@@ -493,22 +576,53 @@ async function translateSelection(text) {
     if (sequence === selectionSequence) selectionBusy.value = false;
   }
 }
-function selectText() {
-  const selected = window.getSelection()?.toString();
-  if (selected && selected.trim()) translateSelection(selected);
+const choices = ref([]),
+  choice = ref(-1);
+const chosen = computed(() => choices.value[choice.value]);
+function windowHasSelection() {
+  return Boolean(window.getSelection()?.toString().trim());
+}
+function selectText(event) {
+  if (props.structure?.requestedRevision) return;
+  const selected = window.getSelection()?.toString().trim();
+  if (!selected) return;
+  clearSelection();
+  selectionText.value = selected;
+  const translated = Boolean(event.target.closest(".translated-paragraph"));
+  const blockId = event.target.closest(".reading-block")?.dataset.blockId;
+  choices.value = passages(
+    edition.value,
+    pairedBlocks.value,
+    selected,
+    translated
+      ? { translated: true }
+      : blockId
+        ? { blockId }
+        : { page: page.value },
+  );
+  choice.value = choices.value.length === 1 ? 0 : -1;
+}
+function sendPassage(action) {
+  if (chosen.value)
+    emit("passage", { action, ...chosen.value, zoom: zoom.value });
 }
 function hoverText(event) {
   clearHover();
   if (event.target.parentElement !== textLayer.value || !event.altKey) return;
   const value = event.target.textContent;
   if (value?.trim())
-    hoverTimer = setTimeout(() => translateSelection(value), 650);
+    hoverTimer = setTimeout(() => {
+      clearSelection();
+      translateSelection(value);
+    }, 650);
 }
 function clearHover() {
   clearTimeout(hoverTimer);
 }
 function clearSelection() {
   ++selectionSequence;
+  choices.value = [];
+  choice.value = -1;
   selectionText.value = "";
   selectionResult.value = "";
   selectionBusy.value = false;
@@ -532,12 +646,52 @@ watch(
   { immediate: true },
 );
 watch(targetLanguage, clearSelection);
+watch(
+  () => props.paper.parseRevision,
+  () => {
+    clearSelection();
+    if (!props.anchor?.parseRevision) {
+      highlight.value = null;
+      locationMessage.value = "解析版本已变更，请重新打开原件。";
+      pdfReady.value = false;
+    }
+  },
+);
 async function applyAnchor(anchor, initializing = false) {
   if (!anchor || !pdfReady.value || (loading.value && !initializing)) return;
-  const blockId = anchor.blockId || anchor.sourceBlockIds?.[0] || anchor.id;
-  const block = blocks.value.find((item) => item.id === blockId);
-  if (block) await goBlock(block);
-  else await goPage(anchor.page || anchor.pageNo || 1);
+  if (!props.structure) return;
+  highlight.value = null;
+  activeBlock.value = "";
+  // A legacy response may omit the revision even after an explicit
+  // historical request. Show the matching quote for manual inspection only.
+  const requested = props.structure.requestedRevision;
+  const editionToInspect = requested
+    ? { id: props.paper.id, parseRevision: requested }
+    : edition.value;
+  const { block, error } = resolveLocation(editionToInspect, blocks.value, {
+    ...anchor,
+    blockId: anchor.blockId || anchor.sourceBlockIds?.[0] || anchor.id,
+  });
+  if (requested) {
+    if (block && anchor.quote) {
+      await goPage(block.page || 1);
+      activeBlock.value = block.id;
+    }
+    locationMessage.value =
+      "定位待核。历史响应未提供解析修订，不能自动确认坐标。请手动核对原句。";
+    return;
+  }
+  if (error) {
+    locationMessage.value = error;
+    return;
+  }
+  await goBlock(block);
+  locationMessage.value = highlight.value
+    ? ""
+    : "已定位到第 " +
+      (block.page || 1) +
+      " 页，暂无可靠坐标。原文 · " +
+      (anchor.quote || block.text);
 }
 watch(
   () => props.anchor,
@@ -546,7 +700,12 @@ watch(
 );
 watch(
   () => props.structure,
-  () => applyAnchor(props.anchor),
+  async () => {
+    clearSelection();
+    if (textMode.value) prepareText();
+    await nextTick();
+    await applyAnchor(props.anchor);
+  },
 );
 onBeforeUnmount(() => {
   ++loadSequence;
@@ -556,3 +715,31 @@ onBeforeUnmount(() => {
   document?.destroy();
 });
 </script>
+<style scoped>
+.location-message {
+  padding: 8px 16px;
+  color: #75541e;
+  background: #fffaeb;
+  overflow-wrap: anywhere;
+}
+.selection-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.selection-actions .el-button {
+  margin: 0;
+}
+.selection-card {
+  overflow-wrap: anywhere;
+}
+.selection-card select {
+  max-width: 100%;
+}
+@media (min-width: 1060px) {
+  .reader-grid.text-mode {
+    grid-template-columns: 170px minmax(0, 1fr);
+  }
+}
+</style>

@@ -1,5 +1,10 @@
 <template>
-  <section class="decisions" aria-label="核验判定">
+  <section
+    ref="judgments"
+    tabindex="-1"
+    class="decisions"
+    aria-label="核验判定"
+  >
     <header>
       <strong>逐项判定</strong>
       <span v-if="result.summary"
@@ -31,6 +36,53 @@
           record.date.dateBasis
         }}
       </p>
+      <details
+        v-if="
+          record.date &&
+          (record.date.precision ||
+            record.date.scopeConfirmedBy != null ||
+            record.date.locations?.length)
+        "
+        class="origin-dates"
+      >
+        <summary>起点日期与早版原句</summary>
+        <p v-if="record.date.precision">
+          精度 ·
+          {{ datePrecision[record.date.precision] || record.date.precision }}
+        </p>
+        <p v-if="record.date.scopeConfirmedBy != null">
+          账号
+          {{
+            record.date.scopeConfirmedBy
+          }}
+          仅确认范围，日期和结论仍须核对原文。
+        </p>
+        <ol v-if="record.date.locations?.length">
+          <li v-for="(location, i) in record.date.locations" :key="i">
+            <p>
+              {{ location.date }} · 版本 {{ location.versionId }} · 解析修订
+              {{ location.parseRev }}
+              <span v-if="location.page"> · 第 {{ location.page }} 页</span>
+              · 块 {{ location.blockId }} · 字符 [{{ location.start }},
+              {{ location.end }})
+            </p>
+            <blockquote>{{ location.quote }}</blockquote>
+            <button
+              v-if="
+                location.versionId &&
+                location.quote &&
+                location.blockId &&
+                location.parseRev
+              "
+              @click="
+                $emit('back', { anchor: location, quote: location.quote })
+              "
+            >
+              查看起点原文
+            </button>
+          </li>
+        </ol>
+      </details>
       <div v-if="record.initial && record.final" class="compare">
         <span
           >初核 · {{ verdicts[record.initial.verdict] }} · 已核
@@ -45,7 +97,7 @@
           {{ verdicts[record.latest.verdict] || record.latest.verdict }}</strong
         >
         <span>{{
-          eligibility(record.latest, result.scopeValid)
+          eligibility(record.latest, result.scopeValid && !result.readOnly)
             ? "符合采用条件"
             : "不可采用"
         }}</span>
@@ -135,6 +187,7 @@
               }}, {{ evidence.anchor.end }})
             </p>
             <blockquote>{{ evidence.quote }}</blockquote>
+            <button @click="$emit('back', evidence)">定位原文</button>
             <p v-if="evidence.anchor.cell">
               表格　{{ cellText(evidence.anchor.cell) }}
             </p>
@@ -152,6 +205,15 @@
             >
           </template>
         </div>
+        <div v-if="record.priority.length" class="reading-order">
+          <strong>优先阅读 · 前 {{ record.priority.length }} 份</strong>
+          <ol>
+            <li v-for="entry in record.priority" :key="entry.versionId">
+              {{ source(entry.versionId) }} ·
+              {{ priorityReason(entry.priorityReason) }}
+            </li>
+          </ol>
+        </div>
         <details>
           <summary>逐文核查 · {{ record.latest.totalCount }} 份版本</summary>
           <div
@@ -164,6 +226,10 @@
               {{ check.checked ? "已核" : "未核" }} ·
               {{ describe(check.reason) }}
             </div>
+            <p v-if="trace?.readingOrder">
+              阅读顺序 {{ trace.readingOrder }} ·
+              {{ priorityReason(trace.priorityReason) }}
+            </p>
             <p v-if="trace">
               {{ relations[trace.dateRelation] || "时间待核" }} ·
               {{ trace.reportedDate || "日期不明" }}　{{ trace.dateBasis }}
@@ -211,8 +277,16 @@
       <p v-else>尚未完成此项判定。</p>
     </section>
     <VerifiedWriting
-      v-if="result.status === 'SUCCEEDED' && result.scopeId"
+      v-if="
+        !result.readOnly &&
+        result.scopeValid &&
+        ['SUCCEEDED', 'PARTIAL'].includes(result.status) &&
+        result.scopeId
+      "
       ref="writing"
+      :initial-draft="initialDraft"
+      :initial-compose="initialCompose"
+      @review="judgments.focus()"
       :records="records"
       :result="result"
       :project-id="projectId"
@@ -225,16 +299,30 @@ import { computed, ref, onBeforeUnmount } from "vue";
 import { request } from "./api.js";
 import { eligibility, labels, choices } from "./verificationClaims.js";
 import VerifiedWriting from "./VerifiedWriting.vue";
+defineEmits(["back"]);
+const judgments = ref(null);
 const writing = ref(null);
 defineExpose({
+  pendingComposition: () => writing.value?.pendingComposition(),
+  persistComposition: () => writing.value?.persistComposition(),
+  resumeDraft: () => writing.value?.resumeDraft(),
   saveDraft: () => writing.value?.saveDraft() ?? true,
   downloadDraft: () => writing.value?.downloadDraft(),
 });
 const props = defineProps({
   result: Object,
+  initialDraft: String,
+  initialCompose: Boolean,
   projectId: String,
   userId: [String, Number],
 });
+const datePrecision = {
+  DAY: "日",
+  MONTH: "月",
+  YEAR: "年",
+  INTERVAL: "区间",
+  UNKNOWN: "未知",
+};
 const verdicts = {
   SUPPORTED: "支持",
   REFUTED: "反驳",
@@ -265,6 +353,10 @@ const reasons = {
   ...verdicts,
   ...relations,
   BOTH_DIRECTIONS: "同条件下同时出现支持与反对结果",
+  ROW_NOT_ALIGNED: "配置不一致",
+  TABLE_REVIEW_REQUIRED: "表格需人工复核",
+  NO_RESOURCE_MEASUREMENT: "无所需资源实测",
+  UNIT_MISMATCH: "单位不符",
   CONDITION_MISMATCH: "适用条件不一致",
   DIRECT_COUNTER: "直接反证",
   NO_BASELINE: "缺少对照基线",
@@ -314,6 +406,14 @@ const cellText = (c) =>
         v,
     )
     .join(" · ");
+const priorityReason = (code) =>
+  ({
+    METHOD_CITATION: "方法引用",
+    CITATION: "引用原作",
+    TOPIC: "主题相关",
+    UNRESOLVED_DATE: "时间待核",
+    EXCLUDED: "已排除",
+  })[code] || "顺序待核";
 const records = computed(() => {
   const r = props.result;
   const ids = [
@@ -339,7 +439,11 @@ const records = computed(() => {
         (t) => t.claimId === id && t.versionId === check.versionId,
       ),
     }));
-    return { id, item, date, initial, final, latest, checks };
+    const priority = (r.traces || [])
+      .filter((t) => t.claimId === id && t.readingOrder > 0)
+      .sort((a, b) => a.readingOrder - b.readingOrder)
+      .slice(0, 5);
+    return { id, item, date, initial, final, latest, checks, priority };
   });
 });
 const evidence = ref(null),

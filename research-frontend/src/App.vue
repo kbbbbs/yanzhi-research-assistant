@@ -40,7 +40,11 @@
   </div>
   <div v-else class="workspace">
     <aside class="sidebar">
-      <a class="brand" href="#" title="科研工作台" @click.prevent="goHome"
+      <a
+        class="brand"
+        href="#"
+        title="科研工作台"
+        @click.prevent="guardedTransition(goHome)"
         ><span class="brand-mark small">研</span>
         <div>研知<span>科研助手</span></div></a
       >
@@ -67,7 +71,7 @@
           :class="{ active: tab === item.id }"
           :aria-label="item.name"
           :title="item.name"
-          @click="tab = item.id"
+          @click="item.id !== tab && guardedTransition(() => (tab = item.id))"
         >
           <component :is="item.icon" /><span>{{ item.name }}</span
           ><span
@@ -134,16 +138,13 @@
           </div>
           <div class="library-summary">
             <div>
-              <span>{{ papers.length }}</span
-              >份文献
+              <span>{{ papers.length }}</span>份文献
             </div>
             <div>
-              <span>{{ activeTasks.length }}</span
-              >项进行中
+              <span>{{ activeTasks.length }}</span>项进行中
             </div>
             <div>
-              <span>{{ writingArtifacts.length }}</span
-              >份写作成果
+              <span>{{ writingArtifacts.length }}</span>份写作成果
             </div>
           </div>
           <div class="inline-actions">
@@ -189,6 +190,58 @@
               <span>{{ activeTasks.length }}</span>项进行中任务
             </div>
           </div>
+          <section
+            v-if="uploadRows.length"
+            class="upload-report"
+            aria-live="polite"
+          >
+            <header>
+              <strong
+                >接收 {{ uploadCount("ACCEPTED") }} · 重复
+                {{ uploadCount("DUPLICATE") }} · 拒绝
+                {{ uploadCount("REJECTED") }}</strong
+              >
+              <el-button
+                v-if="retryableUploads.length"
+                size="small"
+                :disabled="uploading"
+                @click="sendUploads(retryableUploads)"
+                >重试失败文件</el-button
+              >
+              <el-button
+                size="small"
+                link
+                :disabled="uploading"
+                @click="uploadRows = []"
+                >关闭回执</el-button
+              >
+            </header>
+            <ol>
+              <li v-for="row in uploadRows" :key="row.inputIndex">
+                <span
+                  >{{ row.file.name }} · {{ uploadLabels[row.status]
+                  }}{{ row.cached ? " · 已复用解析" : "" }}</span
+                >
+                <span v-if="receiptPaper(row)">
+                  · {{ formatStatus(receiptPaper(row).status) }}</span
+                >
+                <span
+                  v-if="row.message || receiptPaper(row)?.error"
+                  class="error-message"
+                >
+                  {{ row.message || receiptPaper(row).error }}</span
+                >
+                <el-button
+                  v-if="receiptPaper(row)?.status === 'FAILED'"
+                  :disabled="uploading"
+                  link
+                  type="primary"
+                  @click="paperCommand('parse', receiptPaper(row))"
+                  >重试解析</el-button
+                >
+              </li>
+            </ol>
+          </section>
           <div class="toolbar">
             <el-input
               v-model="paperFilter"
@@ -207,9 +260,29 @@
                 label="失败"
                 value="FAILED" /></el-select
             ><span class="muted selection-count"
-              >已选 {{ selectedPaperIds.length }} 篇</span
+              >已选 {{ selectedPaperIds.length }} 篇 · 隐藏
+              {{ hiddenCount }} 篇</span
+            >
+            <el-button
+              v-if="hiddenCount"
+              link
+              type="primary"
+              @click="keepVisible"
+              >仅保留可见项</el-button
             >
           </div>
+          <details v-if="selectedPaperIds.length" class="selection-list">
+            <summary>查看已选</summary>
+            <ol>
+              <li v-for="id in selectedPaperIds" :key="id">
+                {{ versionLabel(papers.find((p) => p.id === id) || { id }) }}
+                {{ visibleIds.has(id) ? "" : "（隐藏）" }}
+                <el-button size="small" link @click="togglePaper(id)"
+                  >移除</el-button
+                >
+              </li>
+            </ol>
+          </details>
           <div v-if="filteredPapers.length" class="paper-list">
             <article
               v-for="paper in filteredPapers"
@@ -254,7 +327,25 @@
                     <Warning />检测到相似论文或其他版本
                   </template>
                   <span v-if="paper.preferred">当前首选版</span>
-                  <el-button size="small" link type="primary" @click="openDuplicate(paper)"
+                  <el-button
+                    v-if="
+                      groups.get(paper.workId)?.length > 1 &&
+                      groups.get(paper.workId)[0].id === paper.id
+                    "
+                    link
+                    size="small"
+                    @click="toggleGroup(paper.workId)"
+                    >{{
+                      expandedGroups.includes(paper.workId)
+                        ? "收起版本"
+                        : "展开版本（" + groups.get(paper.workId).length + "）"
+                    }}</el-button
+                  >
+                  <el-button
+                    size="small"
+                    link
+                    type="primary"
+                    @click="openDuplicate(paper)"
                     >处理版本</el-button
                   >
                 </div>
@@ -316,11 +407,14 @@
               }}
             </h3>
             <p>上传PDF、扫描论文或文本资料，也可以从检索结果导入。</p>
-            <el-button @click="uploadInput.click()">选择文件</el-button>
+            <el-button :disabled="uploading" @click="uploadInput.click()"
+              >选择文件</el-button
+            >
           </div>
           <div class="library-footer">
             <p class="muted">
-              PDF单文件最多200 MiB、1000页。上传后将显示真实处理进度。
+              每批 1–50 份，总计最多 500 MiB。PDF 最多 200 MiB、1000 页，TXT 和
+              MD 最多 20 MiB。
             </p>
             <el-button
               :disabled="!selectedPaperIds.length"
@@ -352,6 +446,31 @@
                 :value="paper.id"
             /></el-select>
           </div>
+          <details
+            v-if="excerpts.length"
+            class="reader-excerpts selection-list"
+          >
+            <summary>我的摘录 · 本机 · 本项目 {{ excerpts.length }} 条</summary>
+            <ol>
+              <li v-for="(entry, index) in excerpts" :key="index">
+                {{ entry.title }} · 第 {{ entry.anchor.page || 1 }} 页 ·
+                {{ entry.quote }}
+                <el-button
+                  size="small"
+                  link
+                  type="primary"
+                  @click="returnPassage(entry)"
+                  >查看原文</el-button
+                >
+                <el-button
+                  size="small"
+                  link
+                  @click="saveExcerpts(excerpts.filter((_, i) => i !== index))"
+                  >移除摘录</el-button
+                >
+              </li>
+            </ol>
+          </details>
           <DocumentReader
             v-if="selectedPaper?.fileRef"
             :key="`${projectId}-${selectedPaper.id}`"
@@ -363,6 +482,7 @@
             :translation-task="readingTranslationTask"
             :anchor="readingAnchor"
             @translate="translatePaper"
+            @passage="usePassage"
           />
           <div v-else class="empty-state">
             <Reading />
@@ -372,6 +492,12 @@
         </section>
 
         <section v-else-if="tab === 'ask'" class="page-content question-page">
+          <el-button
+            v-if="readerSource"
+            link
+            @click="returnPassage(readerSource)"
+            >回到选段</el-button
+          >
           <div class="page-heading">
             <div>
               <span class="eyebrow">EVIDENCE & COMPARISON</span>
@@ -506,6 +632,14 @@
         <section v-else-if="tab === 'discovery'" class="page-content">
           <div class="page-heading">
             <div>
+              <div v-if="supplement">
+                <el-button type="primary" @click="tab = 'analysis'"
+                  >返回本次核验</el-button
+                >
+                <p>
+                  仅在提交检索或导入时执行操作。导入后请返回原范围并手动选择补充版本。
+                </p>
+              </div>
               <span class="eyebrow">DISCOVERY</span>
               <h1>检索与追踪</h1>
               <p>查找相关论文，持续跟进研究进展。</p>
@@ -645,7 +779,9 @@
         <section
           v-else-if="tab === 'analysis'"
           class="page-content"
-          :class="{ 'analysis-graph': selectedArtifact?.type?.toUpperCase() === 'GRAPH' }"
+          :class="{
+            'analysis-graph': selectedArtifact?.type?.toUpperCase() === 'GRAPH',
+          }"
         >
           <div class="page-heading">
             <div>
@@ -695,6 +831,14 @@
             :selected-ids="selectedPaperIds"
             :tasks="tasks"
             :initial-run="scopeTaskId"
+            :initial-draft="scopeDraftId"
+            :initial-compose="scopeCompose"
+            :initial-passage="readerSource"
+            :initial-items="
+              supplement?.run === scopeTaskId ? supplement.items : null
+            "
+            @supplement="findSupplement"
+            @back="returnPassage"
             @refresh="refresh"
           />
           <div class="artifact-browser">
@@ -1083,11 +1227,20 @@
       :show-close="false"
       :close-on-press-escape="false"
     >
-      <p>保存失败。可重试、导出本地副本后继续，或取消并保留当前编辑。</p>
+      <p v-if="newCompositionDialog">
+        新稿尚未创建。可暂存到当前标签页，或导出待核副本。暂存仅供本账号在本项目、同一核验范围内恢复。
+      </p>
+      <p v-else>保存失败。可重试、导出本地副本后继续，或取消并保留当前编辑。</p>
       <template #footer>
         <el-button @click="finishGuard('cancel')">取消</el-button>
         <el-button @click="finishGuard('copy')">导出副本并继续</el-button>
-        <el-button type="primary" @click="finishGuard('retry')"
+        <el-button
+          v-if="newCompositionDialog"
+          type="primary"
+          @click="finishGuard('stash')"
+          >保存在本机并继续</el-button
+        >
+        <el-button v-else type="primary" @click="finishGuard('retry')"
           >重试保存</el-button
         >
       </template>
@@ -1121,57 +1274,153 @@
     >
       <template v-if="duplicatePaper">
         <p>当前文献（新版本） · {{ versionLabel(duplicatePaper.paper) }}</p>
-        <label class="field-label" for="version-candidate">选择另一篇文献</label>
+        <label class="field-label" for="version-candidate"
+          >选择另一篇文献</label
+        >
         <select
           id="version-candidate"
           v-model="duplicatePaper.candidateId"
           :disabled="busy || duplicatePaper.conflict"
-          style="width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px"
-          @change="duplicatePaper.preferredVersionId = ''; duplicatePaper.error = ''"
+          style="
+            width: 100%;
+            padding: 8px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+          "
+          @change="
+            duplicatePaper.preferredVersionId = '';
+            duplicatePaper.error = '';
+          "
         >
-          <option value="" disabled>选择相似候选，或手动选择同项目的文献</option>
-          <option v-for="other in duplicatePaper.others" :key="other.id" :value="other.id">
-            {{ duplicatePaper.matches.has(other.id) ? "相似候选" : "手动选择" }} · {{ versionLabel(other) }}
+          <option value="" disabled>
+            选择相似候选，或手动选择同项目的文献
+          </option>
+          <option
+            v-for="other in duplicatePaper.others"
+            :key="other.id"
+            :value="other.id"
+          >
+            {{ duplicatePaper.matches.has(other.id) ? "相似候选" : "手动选择" }}
+            · {{ versionLabel(other) }}
           </option>
         </select>
         <p v-if="!duplicatePaper.others.length" class="muted">
           项目内还没有其他可选文献。请先上传另一版。
         </p>
         <article v-if="duplicateCandidate" class="duplicate-candidate">
-          <strong>另一篇文献（现有版本） · {{ versionLabel(duplicateCandidate) }}</strong>
-          <p>{{ duplicateMatch?.recommendation || duplicateMatch?.reason || duplicateMatch?.message || "请核对两篇文献是否属于同一研究。" }}</p>
+          <strong
+            >另一篇文献（现有版本） ·
+            {{ versionLabel(duplicateCandidate) }}</strong
+          >
+          <p>
+            {{
+              duplicateMatch?.recommendation ||
+              duplicateMatch?.reason ||
+              duplicateMatch?.message ||
+              "请核对两篇文献是否属于同一研究。"
+            }}
+          </p>
           <small>
-            内容重合度 {{ versionScore(duplicateMatch?.contentOverlap ?? duplicateMatch?.similarity) }}
+            内容重合度
+            {{
+              versionScore(
+                duplicateMatch?.contentOverlap ?? duplicateMatch?.similarity,
+              )
+            }}
             · 语义相似度 {{ versionScore(duplicateMatch?.semanticSimilarity) }}
           </small>
-          <label class="field-label" for="version-preferred">保留两个版本时的首选文献</label>
+          <p v-if="duplicateMatch?.identityStatus">
+            {{
+              {
+                SAME_IDENTIFIER: "标识相同",
+                IDENTIFIER_CONFLICT: "标识冲突，需人工确认",
+              }[duplicateMatch.identityStatus] || "请人工核对标识"
+            }}
+          </p>
+          <div
+            v-for="(side, i) in [
+              duplicateMatch?.identifiers,
+              duplicateMatch?.otherIdentifiers,
+            ]"
+            :key="i"
+          >
+            <strong>{{ i ? "现有版本" : "新版本" }}</strong>
+            <span>
+              · DOI {{ side?.doi || "未提供" }} · arXiv
+              {{ side?.arxivId || "未提供" }}</span
+            >
+            <p>
+              代表段 ·
+              {{
+                (i ? duplicateMatch?.otherExcerpt : duplicateMatch?.excerpt) ||
+                "暂无原文段落"
+              }}
+            </p>
+          </div>
+          <label class="field-label" for="version-preferred"
+            >保留两个版本时的首选文献</label
+          >
           <select
             id="version-preferred"
             v-model="duplicatePaper.preferredVersionId"
             :disabled="busy || duplicatePaper.conflict"
-            style="width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 6px"
+            style="
+              width: 100%;
+              padding: 8px;
+              border: 1px solid var(--border);
+              border-radius: 6px;
+            "
           >
             <option value="" disabled>请选择首选文献</option>
-            <option v-for="item in [duplicatePaper.paper, duplicateCandidate]" :key="item.id" :value="item.id">
+            <option
+              v-for="item in [duplicatePaper.paper, duplicateCandidate]"
+              :key="item.id"
+              :value="item.id"
+            >
               {{ versionLabel(item) }}
             </option>
           </select>
-          <p v-if="!hasVersionRevisions" role="alert">缺少文献修订号，请刷新论文库后重新核对。</p>
+          <p v-if="!hasVersionRevisions" role="alert">
+            缺少文献修订号，请刷新论文库后重新核对。
+          </p>
         </article>
-        <p class="muted">选择首选版不会删除历史原件。判定为独立文献会将当前文献单独分组。取消会保留待判状态。</p>
-        <p v-if="duplicatePaper.error" role="alert" class="error-message">{{ duplicatePaper.error }}</p>
+        <p class="muted">
+          选择首选版不会删除历史原件。判定为独立文献会将当前文献单独分组。取消会保留待判状态。
+        </p>
+        <p v-if="duplicatePaper.error" role="alert" class="error-message">
+          {{ duplicatePaper.error }}
+        </p>
       </template>
       <template #footer>
-        <div v-if="duplicatePaper" class="inline-actions" style="flex-wrap: wrap">
+        <div
+          v-if="duplicatePaper"
+          class="inline-actions"
+          style="flex-wrap: wrap"
+        >
           <el-button @click="duplicatePaper = null">取消</el-button>
-          <el-button :disabled="!canResolveDuplicate" @click="resolveDuplicate('INDEPENDENT')"
-            >判定为独立文献</el-button>
-          <el-button :disabled="!canResolveDuplicate" @click="resolveDuplicate('PREFER_EXISTING')"
-            >保留现有首选版本</el-button>
-          <el-button :disabled="!canResolveDuplicate" @click="resolveDuplicate('PREFER_NEW')"
-            >将新版本设为首选</el-button>
-          <el-button type="primary" :disabled="!canResolveDuplicate || !duplicatePaper.preferredVersionId"
-            @click="resolveDuplicate('KEEP_BOTH')">保留两个版本</el-button>
+          <el-button
+            :disabled="!canResolveDuplicate"
+            @click="resolveDuplicate('INDEPENDENT')"
+            >判定为独立文献</el-button
+          >
+          <el-button
+            :disabled="!canResolveDuplicate"
+            @click="resolveDuplicate('PREFER_EXISTING')"
+            >保留现有首选版本</el-button
+          >
+          <el-button
+            :disabled="!canResolveDuplicate"
+            @click="resolveDuplicate('PREFER_NEW')"
+            >将新版本设为首选</el-button
+          >
+          <el-button
+            type="primary"
+            :disabled="
+              !canResolveDuplicate || !duplicatePaper.preferredVersionId
+            "
+            @click="resolveDuplicate('KEEP_BOTH')"
+            >保留两个版本</el-button
+          >
         </div>
       </template>
     </el-dialog>
@@ -1263,6 +1512,13 @@ import {
   Star,
 } from "@element-plus/icons-vue";
 import { renderMarkdown } from "./markdown.js";
+import {
+  actionLimit,
+  groupedPapers,
+  paperGroups,
+  uploadEntries,
+  uploadLimit,
+} from "./researchHandoff.js";
 import VerificationScope from "./VerificationScope.vue";
 const DocumentReader = defineAsyncComponent(
   () => import("./DocumentReader.vue"),
@@ -1313,6 +1569,8 @@ const projects = ref([]),
   papers = ref([]),
   tasks = ref([]),
   scopeTaskId = ref(""),
+  scopeDraftId = ref(""),
+  scopeCompose = ref(false),
   artifacts = ref([]),
   subscriptions = ref([]),
   recommendations = ref([]);
@@ -1409,16 +1667,134 @@ const readyPapers = computed(() =>
 const activeTasks = computed(() =>
   tasks.value.filter((item) => !isTerminalTask(item)),
 );
-const filteredPapers = computed(() =>
+const expandedGroups = ref([]);
+const matchingPapers = computed(() =>
   papers.value.filter(
     (item) =>
       (statusFilter.value === "ALL" || item.status === statusFilter.value) &&
-      paperTitle(item).toLowerCase().includes(paperFilter.value.toLowerCase()),
+      [paperTitle(item), item.filename].some((label) =>
+        label?.toLowerCase().includes(paperFilter.value.trim().toLowerCase()),
+      ),
   ),
 );
+const groups = computed(() => paperGroups(matchingPapers.value));
+const filteredPapers = computed(() =>
+  groupedPapers(matchingPapers.value, expandedGroups.value),
+);
+const visibleIds = computed(
+  () => new Set(filteredPapers.value.map((paper) => paper.id)),
+);
+const hiddenCount = computed(
+  () => selectedPaperIds.value.filter((id) => !visibleIds.value.has(id)).length,
+);
+function toggleGroup(workId) {
+  expandedGroups.value = expandedGroups.value.includes(workId)
+    ? expandedGroups.value.filter((id) => id !== workId)
+    : [...expandedGroups.value, workId];
+}
+async function keepVisible() {
+  const hidden = new Set(
+    selectedPaperIds.value.filter((id) => !visibleIds.value.has(id)),
+  );
+  const sequence = projectSequence;
+  try {
+    await ElMessageBox.confirm(
+      "从选择中移除 " + hidden.size + " 份隐藏文献？不会删除原件。",
+      "仅保留可见项",
+      { confirmButtonText: "确认移除", cancelButtonText: "取消" },
+    );
+    if (sequence === projectSequence)
+      selectedPaperIds.value = selectedPaperIds.value.filter(
+        (id) => !hidden.has(id),
+      );
+  } catch {}
+}
+function acceptsCount(action) {
+  const message = actionLimit(action, selectedPaperIds.value.length);
+  if (message) ElMessage.warning(message);
+  return !message;
+}
 const selectedPaper = computed(() =>
   papers.value.find((item) => item.id === readingPaperId.value),
 );
+const supplement = ref(null);
+const readerSource = ref(null),
+  excerptRevision = ref(0);
+const excerptKey = computed(() =>
+  JSON.stringify(["research-excerpts", user.value?.id, projectId.value]),
+);
+const excerpts = computed(() => {
+  void excerptRevision.value;
+  try {
+    const items = JSON.parse(localStorage.getItem(excerptKey.value) || "[]");
+    return Array.isArray(items)
+      ? items.filter((e) => e?.quote && e.anchor?.versionId)
+      : [];
+  } catch {
+    return [];
+  }
+});
+function saveExcerpts(entries) {
+  try {
+    localStorage.setItem(excerptKey.value, JSON.stringify(entries));
+    excerptRevision.value++;
+    return true;
+  } catch {
+    ElMessage.error("无法保存至本机，请检查浏览器存储空间。");
+    return false;
+  }
+}
+function returnPassage({ anchor, quote, zoom }) {
+  const paper = papers.value.find((p) => p.id === anchor.versionId);
+  if (!paper) return ElMessage.error("此原文已不在当前项目中。");
+  return guardedTransition(() =>
+    openPaper(paper, {
+      ...anchor,
+      quote,
+      zoom,
+      paperId: paper.id,
+      parseRevision: anchor.parseRev,
+    }),
+  );
+}
+function usePassage({ action, ...source }) {
+  const id = source.anchor.versionId;
+  const paper = selectedPaper.value;
+  if (!paper || id !== paper.id) return;
+  if (action === "save") {
+    const key = JSON.stringify(source.anchor);
+    const entries = excerpts.value.filter(
+      (e) => JSON.stringify(e.anchor) !== key,
+    );
+    if (saveExcerpts([{ ...source, title: paperTitle(paper) }, ...entries]))
+      ElMessage.success("已存至本机摘录。");
+    return;
+  }
+  if (
+    paper.parseRevision !== source.anchor.parseRev ||
+    paper.archived ||
+    !source.anchor.parseRev
+  )
+    return ElMessage.error(
+      "当前解析修订与原句不一致，请重新打开当前版本选取原文。",
+    );
+  const ids = selectedPaperIds.value.includes(id)
+    ? selectedPaperIds.value
+    : [...selectedPaperIds.value, id];
+  const issue = actionLimit(action, ids.length);
+  if (issue) return ElMessage.warning(issue);
+  selectedPaperIds.value = ids;
+  supplement.value = null;
+  readerSource.value = source;
+  scopeTaskId.value = "";
+  scopeCompose.value = false;
+  scopeDraftId.value = "";
+  if (action === "verify") tab.value = "analysis";
+  else {
+    question.value = "请解释这段原文：" + source.quote;
+    tab.value = "ask";
+  }
+}
 let readingRequest = 0;
 const readingTranslation = computed(() =>
   translationForReading(
@@ -1545,7 +1921,8 @@ const projectTitle = computed(() =>
 );
 const artifactEditor = ref(null);
 const scopeEditor = ref(null);
-const draftDialog = ref(false);
+const draftDialog = ref(false),
+  newCompositionDialog = ref(false);
 const switching = ref(false);
 let decideDraft;
 function goHome() {
@@ -1575,9 +1952,19 @@ function takeLink() {
     project,
     tab: q.get("tab"),
     paper: q.get("paper"),
+    run: q.get("run"),
+    draft: q.get("draft"),
     artifact: q.get("artifact"),
   };
-  for (const key of ["project", "projectId", "tab", "paper", "artifact"])
+  for (const key of [
+    "project",
+    "projectId",
+    "tab",
+    "paper",
+    "artifact",
+    "run",
+    "draft",
+  ])
     q.delete(key);
   history.replaceState(history.state, "", url);
   return target;
@@ -1589,13 +1976,16 @@ function finishGuard(choice) {
   decideDraft = null;
 }
 async function protectDraft() {
-  return (await protectEditor(scopeEditor)) && (await protectEditor(artifactEditor));
+  return (
+    (await protectEditor(scopeEditor)) && (await protectEditor(artifactEditor))
+  );
 }
 async function protectEditor(target) {
   const editor = target.value;
   if (!editor) return true;
   while (user.value && editor === target.value) {
-    if (await editor.saveDraft())
+    newCompositionDialog.value = Boolean(editor.pendingComposition?.());
+    if (!newCompositionDialog.value && (await editor.saveDraft()))
       return !!user.value && editor === target.value;
     if (!user.value || editor !== target.value) return false;
     const choice = await new Promise((resolve) => {
@@ -1603,6 +1993,7 @@ async function protectEditor(target) {
       draftDialog.value = true;
     });
     if (choice === "cancel") return false;
+    if (choice === "stash") return Boolean(editor.persistComposition?.());
     if (choice === "copy") {
       editor.downloadDraft();
       return true;
@@ -1652,6 +2043,10 @@ async function login() {
 
 function resetProject() {
   scopeTaskId.value = "";
+  scopeDraftId.value = "";
+  scopeCompose.value = false;
+  readerSource.value = null;
+  supplement.value = null;
   invalidateRequests();
   ++projectSequence;
   ++readingRequest;
@@ -1668,6 +2063,8 @@ function resetProject() {
     subscriptions,
     recommendations,
     selectedPaperIds,
+    uploadRows,
+    expandedGroups,
     searchResults,
     searchErrors,
     csvColumns,
@@ -1735,6 +2132,7 @@ function endSession(expired) {
             ? selectedArtifact.value?.id
             : null,
           paper: tab.value === "reader" ? readingPaperId.value : null,
+          ...(tab.value === "analysis" ? scopeEditor.value?.resume() : {}),
         }
       : null;
   if (returnTarget)
@@ -1780,32 +2178,47 @@ async function loadProjects() {
     globalError.value = "该内容不可用";
 }
 
+async function confirmProjectDuplicate() {
+  try {
+    await ElMessageBox.confirm(
+      "已有同名项目。新项目会使用独立的资料和任务。",
+      "确认新建同名项目",
+      { confirmButtonText: "仍要创建", cancelButtonText: "取消" },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function createProject() {
   const { title, valid, duplicate } = projectTitle.value;
   if (!valid || busy.value || switching.value) return;
   await guardedTransition(async () => {
-    if (duplicate) {
-      try {
-        await ElMessageBox.confirm(
-          "已有同名项目。新项目会使用独立的资料和任务。",
-          "确认新建同名项目",
-          { confirmButtonText: "仍要创建", cancelButtonText: "取消" },
-        );
-      } catch {
-        return;
-      }
-    }
-    if (
-      !user.value ||
-      !projectDialog.value ||
-      title !== projectTitle.value.title
-    )
-      return;
-    await perform(async () => {
-      const project = await request("/projects", {
+    const current = () =>
+      user.value && projectDialog.value && title === projectTitle.value.title;
+    if (duplicate && !(await confirmProjectDuplicate())) return;
+    if (!current()) return;
+    const create = (confirmed) =>
+      request("/projects", {
         method: "POST",
-        body: { title },
+        body: confirmed ? { title, confirmDuplicate: true } : { title },
       });
+    await perform(async () => {
+      let project;
+      try {
+        project = await create(duplicate);
+      } catch (error) {
+        if (
+          duplicate ||
+          error.status !== 409 ||
+          error.code !== "DUPLICATE_PROJECT"
+        )
+          throw error;
+        if (!current() || !(await confirmProjectDuplicate()) || !current())
+          return;
+        project = await create(true);
+      }
       projects.value.unshift(project);
       await enterProject(project.id);
     });
@@ -1826,6 +2239,19 @@ async function enterProject(id, target = null, explicit = true) {
   const sequence = projectSequence;
   await refresh();
   if (!target || sequence !== projectSequence) return;
+  if (target.run || target.draft) {
+    const run = tasks.value.find(
+      (t) => t.id === target.run && t.type === "verify_scope",
+    );
+    if (!run) {
+      globalError.value = "该内容不可用";
+      return;
+    }
+    openScope(run);
+    scopeDraftId.value = target.draft || "";
+    scopeCompose.value = target.compose === true;
+    return;
+  }
   if (target.artifact) {
     const match = [
       ["analysis", analysisArtifacts],
@@ -1850,7 +2276,7 @@ async function enterProject(id, target = null, explicit = true) {
   ) {
     tab.value = target.tab;
     return;
-  } else if (!target.tab) return;
+  } else if (!target.tab) return goHome();
   globalError.value = "该内容不可用";
 }
 async function refresh() {
@@ -1947,8 +2373,29 @@ function applyResult(task) {
   }
   resultActions.delete(task.id);
 }
+function findSupplement({ run, items, versions }) {
+  return guardedTransition(() => {
+    supplement.value = { run, items: JSON.parse(JSON.stringify(items)) };
+    scopeTaskId.value = run;
+    scopeDraftId.value = "";
+    scopeCompose.value = false;
+    if (!selectedPaperIds.value.length) {
+      const allowed = new Set(
+        papers.value.filter((p) => !p.archived).map((p) => p.id),
+      );
+      selectedPaperIds.value = (versions || [])
+        .map((v) => v.versionId)
+        .filter((id) => allowed.has(id));
+    }
+    tab.value = "discovery";
+  });
+}
 function openScope(task) {
+  supplement.value = null;
   selectedArtifact.value = null;
+  readerSource.value = null;
+  scopeDraftId.value = "";
+  scopeCompose.value = false;
   scopeTaskId.value = task.id;
   tab.value = "analysis";
 }
@@ -1971,33 +2418,80 @@ function showResult(task) {
     tab.value = "analysis";
   }
 }
-async function uploadPapers(event) {
+const uploadLabels = {
+  PENDING: "上传中",
+  REJECTED: "拒绝",
+  ACCEPTED: "已接收",
+  DUPLICATE: "已存在",
+};
+const uploadRows = ref([]);
+const uploadCount = (status) =>
+  uploadRows.value.filter((row) => row.status === status).length;
+const retryableUploads = computed(() =>
+  uploadRows.value.filter((row) => row.status === "REJECTED" && row.canRetry),
+);
+const receiptPaper = (row) => papers.value.find((p) => p.id === row.paperId);
+function uploadPapers(event) {
   const files = Array.from(event.target.files || []);
-  if (!files.length) return;
-  if (files.some((file) => file.size > 200 * 1024 * 1024)) {
-    fail(new Error("单文件不能超过200 MiB"));
+  event.target.value = "";
+  if (uploading.value || !files.length) return;
+  const limit = uploadLimit(files);
+  if (limit) {
+    uploadRows.value = [];
+    ElMessage.error(limit);
     return;
   }
-  const sequence = projectSequence;
+  uploadRows.value = uploadEntries(files);
+  return sendUploads(
+    uploadRows.value.filter((row) => row.status === "PENDING"),
+  );
+}
+
+// Retry indices belong to the new multipart request, not to its file names.
+async function sendUploads(pending) {
+  if (uploading.value || !pending.length) return;
   uploading.value = true;
+  const sequence = projectSequence;
   try {
     const form = new FormData();
-    files.forEach((file) => form.append("files", file));
+    for (const row of pending) {
+      form.append("files", row.file);
+      row.status = "PENDING";
+      row.message = "";
+    }
     const data = await request(`${projectPath()}/papers`, {
       method: "POST",
       body: form,
     });
-    for (const task of data.tasks || []) knownTasks.set(task.id, task.status);
-    await refresh();
     if (sequence !== projectSequence) return;
-    ElMessage.success(`已接收 ${data.papers?.length || files.length} 个文件`);
+    pending.forEach((row, index) => {
+      const receipt = data.receipts?.find((r) => r.inputIndex === index);
+      const error = data.errors?.find((r) => r.inputIndex === index);
+      if (
+        receipt &&
+        ["ACCEPTED", "DUPLICATE", "REJECTED"].includes(receipt.status)
+      ) {
+        row.status = receipt.status;
+        row.paperId = receipt.paperId;
+        row.message = receipt.message || error?.message;
+        row.cached = receipt.cached;
+      } else {
+        row.status = "REJECTED";
+        row.message = error?.message || "缺少文件回执，请刷新论文库核对。";
+      }
+    });
+    for (const task of data.tasks || []) knownTasks.set(task.id, task.status);
   } catch (error) {
-    fail(error);
+    for (const row of pending) {
+      row.status = "REJECTED";
+      row.message = error.message;
+    }
   } finally {
     if (sequence === projectSequence) uploading.value = false;
-    event.target.value = "";
   }
+  if (sequence === projectSequence) await refresh();
 }
+
 function togglePaper(id) {
   selectedPaperIds.value = selectedPaperIds.value.includes(id)
     ? selectedPaperIds.value.filter((item) => item !== id)
@@ -2029,7 +2523,11 @@ async function selectReadingPaper() {
     const structure = await request(
       `${projectPath()}/papers/${selected}/structure${historical ? `?parseRevision=${revision}` : ""}`,
     );
-    if (sequence === readingRequest) readingStructure.value = structure;
+    if (sequence === readingRequest)
+      readingStructure.value =
+        historical && structure.parseRevision == null
+          ? { ...structure, requestedRevision: revision }
+          : structure;
   });
 }
 async function openSource(source) {
@@ -2042,6 +2540,7 @@ async function openSource(source) {
     fail(new Error("该出处对应的论文不在当前项目中。"));
     return;
   }
+  if (source.fromGraph) return guardedTransition(() => openPaper(paper));
   await openPaper(paper, source);
 }
 async function paperCommand(command, paper) {
@@ -2100,15 +2599,23 @@ function versionScore(value) {
 }
 function openDuplicate(paper) {
   const matches = new Map(
-    (paper.duplicateCandidates || []).map((item) => [item.paperId || item.id, item]),
+    (paper.duplicateCandidates || []).map((item) => [
+      item.paperId || item.id,
+      item,
+    ]),
   );
   // Keep the revisions the user actually saw, even if polling refreshes the list.
   const others = papers.value
     .filter((item) => item.id !== paper.id && !item.archived)
     .sort((a, b) => Number(matches.has(b.id)) - Number(matches.has(a.id)));
   duplicatePaper.value = {
-    paper, others, matches, candidateId: "", preferredVersionId: "",
-    conflict: false, error: "",
+    paper,
+    others,
+    matches,
+    candidateId: "",
+    preferredVersionId: "",
+    conflict: false,
+    error: "",
   };
 }
 const duplicateCandidate = computed(() => {
@@ -2118,11 +2625,14 @@ const duplicateCandidate = computed(() => {
 const duplicateMatch = computed(() =>
   duplicatePaper.value?.matches.get(duplicateCandidate.value?.id),
 );
-const hasVersionRevisions = computed(() =>
-  duplicatePaper.value?.paper.revision != null && duplicateCandidate.value?.revision != null,
+const hasVersionRevisions = computed(
+  () =>
+    duplicatePaper.value?.paper.revision != null &&
+    duplicateCandidate.value?.revision != null,
 );
-const canResolveDuplicate = computed(() =>
-  hasVersionRevisions.value && !busy.value && !duplicatePaper.value.conflict,
+const canResolveDuplicate = computed(
+  () =>
+    hasVersionRevisions.value && !busy.value && !duplicatePaper.value.conflict,
 );
 
 async function resolveDuplicate(decision) {
@@ -2137,14 +2647,19 @@ async function resolveDuplicate(decision) {
     decision,
   };
   if (decision === "KEEP_BOTH") {
-    if (![paper.id, candidate.id].includes(selection.preferredVersionId)) return;
+    if (![paper.id, candidate.id].includes(selection.preferredVersionId))
+      return;
     body.preferredVersionId = selection.preferredVersionId;
   } else if (decision !== "INDEPENDENT") {
-    body.preferredVersionId = decision === "PREFER_NEW" ? paper.id : candidate.id;
+    body.preferredVersionId =
+      decision === "PREFER_NEW" ? paper.id : candidate.id;
   }
   await perform(async () => {
     try {
-      await request(`${projectPath()}/papers/${paper.id}/duplicate`, { method: "POST", body });
+      await request(`${projectPath()}/papers/${paper.id}/duplicate`, {
+        method: "POST",
+        body,
+      });
     } catch (error) {
       if (selection !== duplicatePaper.value) return;
       selection.conflict = error.status === 409;
@@ -2175,6 +2690,7 @@ async function translatePaper(targetLanguage) {
     );
 }
 async function ask() {
+  if (!acceptsCount("ask")) return;
   await submitTask(
     "/ask",
     { paperIds: selectedPaperIds.value, question: question.value.trim() },
@@ -2182,6 +2698,8 @@ async function ask() {
   );
 }
 async function analysis(type) {
+  if (["compare", "graph", "review"].includes(type) && !acceptsCount(type))
+    return;
   await submitTask(
     `/analysis/${type}`,
     {
@@ -2305,6 +2823,14 @@ async function createChart() {
   });
 }
 async function startRun() {
+  if (!autoPlan.value) {
+    if (runSteps.value.includes("compare") && !acceptsCount("compare")) return;
+    if (
+      runSteps.value.some((step) => ["graph", "review"].includes(step)) &&
+      !acceptsCount("run")
+    )
+      return;
+  }
   const task = await submitTask("/runs", {
     paperIds: selectedPaperIds.value,
     topic: runTopic.value,
@@ -2380,3 +2906,30 @@ onBeforeUnmount(() => {
   window.removeEventListener("research-unauthorized", unauthorized);
 });
 </script>
+<style scoped>
+.upload-report,
+.selection-list {
+  background: #f0f6fa;
+  border-radius: 10px;
+  padding: 12px 16px;
+  line-height: 1.7;
+  font-size: 14px;
+}
+.upload-report header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.upload-report ol,
+.selection-list ol {
+  max-height: 12rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: 8px 0 0;
+  padding-left: 22px;
+}
+.selection-list summary {
+  cursor: pointer;
+}
+</style>

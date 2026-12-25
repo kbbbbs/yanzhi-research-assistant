@@ -42,6 +42,10 @@
       </div>
       <div v-for="(entry, i) in current.sources" :key="i" class="bound">
         <blockquote>{{ entry.quote }}</blockquote>
+        <p v-if="entry.translation">参考译文 · {{ entry.translation }}</p>
+        <el-button link type="primary" @click="$emit('back', entry)"
+          >回到选段</el-button
+        >
         <div class="line">
           <small
             >{{ title(entry.anchor.versionId) }} · {{ entry.anchor.blockId }} ·
@@ -167,6 +171,17 @@
           />
         </label>
       </div>
+      <small
+        v-if="
+          current.claimType === 'EFFICIENCY' &&
+          current.conditions.efficiencyType !== 'THEORY'
+        "
+      >
+        请填写同环境、同工作量下的对照基线和指标方向，并明确指标，例如峰值显存。
+      </small>
+      <small v-if="spec.optional.includes('tableNumber')">
+        限定表格时，输入正整数表号，并在下方勾选目标版本。请核对表中配置、行列和单位。
+      </small>
       <fieldset v-if="spec.required.includes('versionIds')">
         <legend>目标版本</legend>
         <small v-if="current.claimType === 'RELATION'"
@@ -270,6 +285,9 @@
       <strong v-else-if="['FAILED', 'CANCELLED'].includes(result?.status)"
         >核验未完成。若资料没有变化，可重试本次任务。</strong
       >
+      <strong v-else-if="result?.status === 'PARTIAL'"
+        >部分完成。仅允许采用已独立通过终检的命题，其余保留待核。</strong
+      >
       <strong v-else-if="result?.stage === 'COMPLETE'">本次核验已结束</strong>
       <strong v-else-if="result?.stage === 'INITIAL'">正在初核</strong>
       <strong v-else-if="result?.stage === 'FINAL'">正在终检</strong>
@@ -288,9 +306,36 @@
       <p>执行编号 {{ runId }}</p>
       <template v-if="result">
         <p v-for="line in coverageNotes(result)" :key="line">{{ line }}</p>
-        <p v-if="result.scopeValid === false" role="alert">
+        <p v-if="result.readOnly" role="alert">
+          历史规则
+          {{ result.rules }} 的记录只供回看，需要按当前规则重新核验后才能采用。
+        </p>
+        <p v-else-if="result.scopeValid === false" role="alert">
           核验依据已变更。历史结果只供回看，请重新预览。
         </p>
+        <div
+          v-if="
+            result.decisions?.some(
+              (d) =>
+                d.gaps?.length ||
+                ['INSUFFICIENT', 'PENDING', 'INCOMPARABLE'].includes(d.verdict),
+            )
+          "
+        >
+          <p>
+            请按下方各命题的缺口补充文献。检索和导入需手动操作，返回后请勾选新增版本，重新确认命题和范围。
+          </p>
+          <el-button
+            @click="
+              $emit('supplement', {
+                run: runId,
+                items,
+                versions: result.versions,
+              })
+            "
+            >手动补文</el-button
+          >
+        </div>
         <p v-if="result.waitingFor">{{ result.waitingFor }}</p>
         <template v-if="!result.decisions?.length"
           ><div v-for="item in result.origins" :key="item.claimId">
@@ -302,6 +347,9 @@
         >
         <VerificationDecisions
           ref="decisionView"
+          :initial-draft="initialRun === runId ? initialDraft : ''"
+          :initial-compose="initialRun === runId && initialCompose"
+          @back="$emit('back', $event)"
           :user-id="userId"
           v-if="result.decisions?.length"
           :key="runId"
@@ -349,6 +397,7 @@ import {
   confirmBody,
 } from "./verificationScope.js";
 
+import { resolveLocation } from "./researchHandoff.js";
 import VerificationDecisions from "./VerificationDecisions.vue";
 import {
   row,
@@ -363,6 +412,13 @@ import {
 } from "./verificationClaims.js";
 const decisionView = ref(null);
 defineExpose({
+  pendingComposition: () => decisionView.value?.pendingComposition(),
+  persistComposition: () => decisionView.value?.persistComposition(),
+  resume: () => ({
+    run: runId.value,
+    draft: decisionView.value?.resumeDraft(),
+    compose: decisionView.value?.pendingComposition(),
+  }),
   saveDraft: () => decisionView.value?.saveDraft() ?? true,
   downloadDraft: () => decisionView.value?.downloadDraft(),
 });
@@ -373,8 +429,12 @@ const props = defineProps({
   selectedIds: Array,
   tasks: Array,
   initialRun: String,
+  initialDraft: String,
+  initialCompose: Boolean,
+  initialPassage: Object,
+  initialItems: Array,
 });
-const emit = defineEmits(["refresh"]);
+const emit = defineEmits(["refresh", "back", "supplement"]);
 const root = () => "/projects/" + props.projectId;
 const examples = {
   object: "例如，图像建模",
@@ -382,6 +442,7 @@ const examples = {
   configuration: "例如，八层、相同训练预算",
   split: "例如，split-A",
   precision: "例如，2",
+  tableNumber: "例如，4",
   baseline: "例如，Global-A",
 };
 const categories = {
@@ -390,7 +451,22 @@ const categories = {
   removed: "移出",
   changed: "修订变化",
 };
-const items = ref([row()]),
+const source = props.initialPassage;
+const items = ref(
+    props.initialItems?.length
+      ? JSON.parse(JSON.stringify(props.initialItems))
+      : [
+          source
+            ? {
+                ...row(),
+                text: source.translation || source.quote,
+                sourceId: source.anchor.versionId,
+                blockId: source.anchor.blockId,
+                sources: [source],
+              }
+            : row(),
+        ],
+  ),
   active = ref(0),
   current = computed(() => items.value[active.value]);
 const spec = computed(() => fields(current.value));
@@ -455,9 +531,17 @@ function origin(item) {
 function sourcesOf(item) {
   const all = [...item.sources];
   if (item.quote.trim()) all.push(origin(item));
-  for (const s of all)
-    if (paper(s.anchor.versionId)?.parseRevision !== s.anchor.parseRev)
+  for (const s of all) {
+    const p = paper(s.anchor.versionId),
+      doc = docs.value[s.anchor.versionId];
+    if (
+      !p ||
+      p.parseRevision !== s.anchor.parseRev ||
+      (doc &&
+        resolveLocation(p, doc.blocks, { ...s.anchor, quote: s.quote }).error)
+    )
       throw new Error("绑定的原文修订已变化，请移除后重新确认。");
+  }
   return [...new Map(all.map((s) => [JSON.stringify(s.anchor), s])).values()];
 }
 function build(item, draft = false) {
@@ -595,7 +679,7 @@ async function loadPaper() {
     const blocks = (doc.blocks || []).filter((b) => b.id && b.text?.trim());
     if (!blocks.length) throw new Error("没有可定位的原文，请检查解析状态。");
     docs.value[id] = { pin, blocks };
-    item.blockId = blocks[0].id;
+    if (!blocks.some((b) => b.id === item.blockId)) item.blockId = blocks[0].id;
   } catch (e) {
     if (n === readEpoch && e.code !== "STALE_CONTEXT") {
       error.value = e.message;

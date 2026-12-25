@@ -1,11 +1,12 @@
 export function projectName(rawTitle, projects) {
-  const title = rawTitle.trim();
+  const clean = (value) => value.replace(/^[\s\u0085]+|[\s\u0085]+$/gu, "");
+  const title = clean(rawTitle);
   const length = Array.from(title).length;
   return {
     title,
     valid: length >= 1 && length <= 200,
     duplicate: projects.some(
-      (project) => (project.title || project.name || "").trim() === title,
+      (project) => clean(project.title || project.name || "") === title,
     ),
   };
 }
