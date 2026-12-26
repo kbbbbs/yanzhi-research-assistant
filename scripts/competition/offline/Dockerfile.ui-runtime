@@ -1,0 +1,20 @@
+ARG QA_BASE=research10040-p0-java:20261226
+FROM ${QA_BASE}
+USER root
+RUN set -eu; \
+    ln -s /tmp/research-ui-tools/node/bin/node /usr/local/bin/node; \
+    printf '#!/bin/sh\nexec /usr/local/bin/node /tmp/research-ui-tools/npm/bin/npm-cli.js "$@"\n' > /usr/local/bin/npm; \
+    chmod 755 /usr/local/bin/npm; \
+    ln -s /tmp/research-ui-tools/modules/research-ui /opt/research-ui; \
+    ln -s /tmp/research-ui-tools/browser /ms-playwright; \
+    for library in \
+        libatk-1.0.so.0 libatk-bridge-2.0.so.0 libdbus-1.so.3 \
+        libX11.so.6 libXcomposite.so.1 libXdamage.so.1 \
+        libXext.so.6 libXfixes.so.3 libXrandr.so.2 \
+        libgbm.so.1 libexpat.so.1 libxcb.so.1 \
+        libxkbcommon.so.0 libasound.so.2 libatspi.so.0 \
+        libXrender.so.1 libdrm.so.2 libwayland-server.so.0 \
+        libXau.so.6 libXdmcp.so.6 libXi.so.6 \
+        libgcrypt.so.20 libgpg-error.so.0; do \
+        ln -s "/tmp/research-ui-tools/libs/$library" "/usr/lib/x86_64-linux-gnu/$library"; \
+    done

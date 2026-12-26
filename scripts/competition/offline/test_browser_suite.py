@@ -3,6 +3,9 @@ import copy
 import json
 import re
 from pathlib import Path
+import tarfile
+import io
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -128,19 +131,92 @@ class BrowserSuiteTests(unittest.TestCase):
             path.write_text(json.dumps({**evidence,key:bad}))
             with self.assertRaises(ValueError): bs.writing_receipt(self.base)
 
+    def test_runtime_extracts_normal_files_and_internal_bin_link(self):
+        archive = self.base / "runtime.tgz"
+        with tarfile.open(archive, "w:gz") as output:
+            file = tarfile.TarInfo("node_modules/example/cli.js")
+            file.size = 2
+            file.mode = 0o755
+            output.addfile(file, io.BytesIO(b"ok"))
+            link = tarfile.TarInfo("node_modules/.bin/example")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../example/cli.js"
+            output.addfile(link)
+        target = self.base / "runtime"
+        if os.name == "nt":
+            # Host may lack permission to create symlinks. Validate the reviewed
+            # destination in that case; the real archives are extracted on Linux.
+            with patch.object(Path, "symlink_to") as create:
+                bs.extract_runtime(archive, target)
+                create.assert_called_once_with("../example/cli.js")
+        else:
+            bs.extract_runtime(archive, target)
+            self.assertEqual(b"ok", (target / "node_modules/.bin/example").read_bytes())
+        self.assertEqual(b"ok", (target / "node_modules/example/cli.js").read_bytes())
+
+    def test_runtime_rejects_escaping_targets_and_overwrites(self):
+        for index, names in enumerate((("../outside",), ("/absolute",), ("one", "one"), ("badlink",))):
+            archive = self.base / "bad.tgz"
+            with tarfile.open(archive, "w:gz") as output:
+                for name in names:
+                    item = tarfile.TarInfo(name)
+                    if name == "badlink":
+                        item.name = "node_modules/.bin/example"
+                        item.type = tarfile.SYMTYPE
+                        item.linkname = "../../../outside"
+                    output.addfile(item)
+            with self.assertRaises(ValueError):
+                bs.extract_runtime(archive, self.base / str(index))
+
+    def reader_files(self):
+        quote = "A grounded paragraph reports a repeated image measurement."
+        for name, payload in (
+            ("reader-location.json", json.dumps({"pdf": {"page": 2, "quote": quote, "mode": "page-and-quote"},
+                                                  "text": {"page": 1, "quote": quote, "mode": "page-and-quote"}}).encode()),
+            ("reader-revision.json", json.dumps({"interrupted": 1, "before": 1, "current": 2, "reopened": 1,
+                "original": "b1", "currentBlock": "b1", "reopenedBlock": "b1", "requestedRevisions": ["1"],
+                "page": 2, "quote": "A preserved quotation identifies the historical edition."}).encode()),
+            ("reader-archived-page.png", b"\x89PNG\r\n\x1a\narchived"),
+            ("reader-pdf-unavailable.png", b"\x89PNG\r\n\x1a\ntext"),
+            ("pdf-page-two.png", b"\x89PNG\r\n\x1a\nexample"),
+            ("核验结果.md", "# 核验结果\n冻结范围 S1\n第 1 页：future ablation experiment".encode()),
+        ):
+            (self.base / name).write_bytes(payload)
+
+    def test_reader_receipts_reject_wrong_real_page(self):
+        self.reader_files()
+        self.assertEqual(6, len(bs.reader_receipts(self.base)))
+        proof = self.base / "reader-location.json"
+        observed = json.loads(proof.read_text())
+        observed["pdf"]["page"] = 1
+        proof.write_text(json.dumps(observed))
+        with self.assertRaises(ValueError):
+            bs.reader_receipts(self.base)
+
     def test_summary_requires_live_artifacts_and_test_counts(self):
+        self.reader_files()
         for name, txt in (("核验稿.md","2.80 测试组乙 2022 D2.txt"),("工作稿.md","待核 9.99")):
             (self.base/name).write_text(txt,encoding="utf-8")
         (self.base/"live-research-chart.png").write_bytes(b"\x89PNG\r\n\x1a\nother")
-        report=dict(ui_unit=32,ui_mock=72,ui_build=True,ui_live=5,downloads=bs.downloads(self.base),
+        report=dict(reader=bs.reader_receipts(self.base),ui_unit=33,ui_mock=72,ui_build=True,ui_live=7,downloads=bs.downloads(self.base),
                     chart=bs.digest(self.base/"live-research-chart.png"))
         for name, last, sha in bs.D02:
+            observed = {"n": 4, "missing": 0, "min": last, "max": 4.06,
+                        "first": 4.06, "last": last, "mean": (4.06 + 3.47 + 3.13 + last) / 4,
+                        "lastMinusFirst": last - 4.06}
             (self.base/(name+".json")).write_text(json.dumps(dict(sourceSha256=sha,rows=4,adoptable=False,
-                verificationStatus="REVIEW_REQUIRED",statistics={"NLL_bits_per_dim":{"lastMinusFirst":last-4.06}})))
+                columns=["bsize","NLL_bits_per_dim"], x="bsize", y=["NLL_bits_per_dim"],
+                verificationStatus="REVIEW_REQUIRED", statistics={"NLL_bits_per_dim": observed})))
             (self.base/(name+".md")).write_text("图注待核",encoding="utf-8")
         report["d02"] = bs.chart_receipts(self.base)
         (self.base/"writing-safety.json").write_text(json.dumps(self.make_writing_evidence()))
         report["writing"] = bs.writing_receipt(self.base)
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            bs.verify_receipt(report,self.base)
+        session = self.base/"session-recovery.json"
+        session.write_text(json.dumps(dict(rejectedSaves=[401,401],serverRevision=4,unchanged=True,
+                    restoredByOwner=True,otherAccountRecovery=False,otherAccountDraft=[404,"NOT_FOUND"])))
+        report["session_recovery"] = bs.digest(session)
         bs.verify_receipt(report,self.base)
         for k,v in (("ui_live",4),("ui_mock",71),("ui_build",False),("ui_unit",0),("downloads",{}),("chart","")):
             with self.assertRaises(ValueError):
@@ -150,9 +226,16 @@ class BrowserSuiteTests(unittest.TestCase):
         changed = self.base/"WrongRow.csv.json"
         value = json.loads(changed.read_text())
         for changes in ({"adoptable":True},{"sourceSha256":bs.D02[0][2]},{"verificationStatus":"VERIFIED"},
+                        {"x":"NLL_bits_per_dim"}, {"y":["bsize"]}, {"columns":["bsize","score"]},
                         {"statistics":{"NLL_bits_per_dim":{"lastMinusFirst":-1.07}}}):
             changed.write_text(json.dumps({**value,**changes}))
-            with self.assertRaises(ValueError):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                bs.chart_receipts(self.base)
+        for changes in ({"first":5.06,"last":3.90}, {"mean":3.13}, {"min":2.99},
+                        {"n":3,"missing":1}, {"missing":False}):
+            stats = {**value["statistics"]["NLL_bits_per_dim"], **changes}
+            changed.write_text(json.dumps({**value,"statistics":{"NLL_bits_per_dim":stats}}))
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
                 bs.chart_receipts(self.base)
 
 if __name__=="__main__":

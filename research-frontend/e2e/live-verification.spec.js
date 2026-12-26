@@ -115,14 +115,14 @@ test("local papers keep separate versions and a confirmed scope excludes an unse
   expect(body).not.toContain("unselected-study");
 });
 
-function twoPagePdf(quote) {
+function twoPagePdf(quote, drawingOnlyFirstPage = false) {
   const pages = ["First page for the offline research reader.", quote];
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
   ];
   for (const [i, text] of pages.entries()) {
-    const contents = `BT /F1 14 Tf 72 670 Td (${text}) Tj ET\n`;
+    const contents = drawingOnlyFirstPage && i === 0 ? "0 0 0 rg 100 100 320 400 re f\n" : `BT /F1 14 Tf 72 670 Td (${text}) Tj ET\n`;
     objects.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> /Contents ${4 + 2 * i} 0 R >>`,
       `<< /Length ${contents.length} >>\nstream\n${contents}endstream`,
@@ -219,4 +219,101 @@ test("P06 reopens a real second PDF page and preserves a text-only location", as
     }
   }
   await writeFile(testInfo.outputPath("reader-location.json"), JSON.stringify(proof));
+});
+
+test("P06 shows parsed text on an unavailable PDF and reopens its archived revision after reparse", async ({page}, testInfo) => {
+  test.skip(!process.env.RESEARCH_LIVE_TEST, "Needs the isolated research service.");
+  test.setTimeout(180000);
+  const button = name => page.getByRole("button", {name, exact: true});
+  const quote = "A preserved quotation identifies the historical edition.";
+  await page.goto("/");
+  await page.getByPlaceholder("请输入用户名").fill(process.env.RESEARCH_TEST_USER || "teacher");
+  await page.getByPlaceholder("请输入密码").fill(process.env.RESEARCH_TEST_PASSWORD);
+  await button("登录").click();
+  await button("＋ 新建项目").click();
+  await page.getByPlaceholder("例如，视觉语言模型文献研究").fill("Reader fallback " + Date.now());
+  await button("创建项目").click();
+  await button("进入论文库").click();
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name:"ArchivedReader.pdf", mimeType:"application/pdf", buffer:twoPagePdf(quote, true)
+  });
+  const row = page.locator(".paper-row").filter({hasText:"ArchivedReader"});
+  await expect(row.locator(".status-pill")).toContainText("部分完成", {timeout:60000});
+  // Only interrupt the browser's file transport. Structure, parsing and revisions use the real service.
+  let interrupted = 0;
+  await page.route("**/papers/*/file", route => { interrupted++; return route.abort("failed"); });
+  const opened = page.waitForResponse(r => /\/papers\/[^/]+\/structure$/.test(r.url()) && r.status() === 200);
+  await row.getByRole("button",{name:"阅读",exact:true}).click();
+  const response = await opened;
+  const old = await response.json();
+  const source = old.blocks.find(b => b.text.includes(quote));
+  expect(source.page).toBe(2);
+  const paperUrl = new URL(response.url()).pathname.replace(/\/structure$/, "");
+  await expect(page.locator(".reader-shell .error-message").filter({hasText:"原件暂不可预览，已降级为解析文本"})).toBeVisible();
+  await button("下一页").click();
+  await expect(page.locator(".pager input")).toHaveValue("2");
+  const para = page.locator(".source-paragraph").filter({hasText:quote}).first();
+  await expect(para).toBeVisible();
+  await expect(page.locator(".reader-shell canvas")).toBeHidden();
+  await page.locator(".reader-shell").screenshot({path:testInfo.outputPath("reader-pdf-unavailable.png")});
+  await para.evaluate((el, q) => {
+    const walker = window.document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while (node = walker.nextNode()) {
+      const begin = node.textContent.indexOf(q);
+      if (begin < 0) continue;
+      const range = window.document.createRange();
+      range.setStart(node,begin); range.setEnd(node,begin+q.length);
+      const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      el.dispatchEvent(new MouseEvent("mouseup",{bubbles:true})); return;
+    }
+    throw new Error("Parsed fallback lost the source quote");
+  }, quote);
+  await button("核验选段").click();
+  await expect(page.locator(".scope .bound blockquote")).toHaveText(quote);
+  const replay = await page.evaluate(async url => {
+    const response = await fetch(url+"/parse",{method:"POST",headers:{Authorization:"Bearer "+sessionStorage.getItem("research-token")}});
+    return response.status;
+  },paperUrl);
+  expect(replay).toBeGreaterThanOrEqual(200); expect(replay).toBeLessThan(300);
+  async function readLatest() {
+    return page.evaluate(async url => {
+      const response=await fetch(url+"/structure",{headers:{Authorization:"Bearer "+sessionStorage.getItem("research-token")}});
+      if (!response.ok) throw new Error("Structure did not load");
+      return response.json();
+    },paperUrl);
+  }
+  await expect.poll(async () => {
+    const latest = await readLatest();
+    return ["PARTIAL", "READY"].includes(latest.status) ? latest.parseRevision : 0;
+  },{timeout:65000}).toBeGreaterThan(old.parseRevision);
+  const latest = await readLatest();
+  const nextBlock = latest.blocks.find(b=>b.text.includes(quote));
+  expect(nextBlock.page).toBe(source.page);
+  const requestedRevisions = [];
+  page.on("request", req => {
+    const url = new URL(req.url());
+    if (url.pathname === paperUrl + "/structure") requestedRevisions.push(url.searchParams.get("parseRevision"));
+  });
+  const archivedRequest=page.waitForResponse(r => new URL(r.url()).pathname===paperUrl+"/structure"
+    && new URL(r.url()).searchParams.get("parseRevision")===String(old.parseRevision) && r.status()===200);
+  await button("回到选段").click();
+  const archived=await (await archivedRequest).json();
+  expect(archived.parseRevision).toBe(old.parseRevision);
+  const archivedBlock = archived.blocks.find(b => b.id === source.id);
+  expect(archivedBlock.text).toBe(source.text);
+  expect(archivedBlock.page).toBe(source.page);
+  await expect(page.locator(".reading-block.active")).toHaveAttribute("data-block-id", source.id);
+  await expect(page.locator(".reading-block.active")).toContainText(quote);
+  await expect(page.locator(".pager input")).toHaveValue("2");
+  await expect(page.locator(".pdf-pane canvas")).toBeHidden();
+  expect(interrupted).toBeGreaterThan(0);
+  expect(requestedRevisions.length).toBeGreaterThan(0);
+  expect(new Set(requestedRevisions)).toEqual(new Set([String(old.parseRevision)]));
+  await page.locator(".reader-shell").screenshot({path:testInfo.outputPath("reader-archived-page.png")});
+  await writeFile(testInfo.outputPath("reader-revision.json"),JSON.stringify({
+    interrupted, before:old.parseRevision, current:latest.parseRevision, reopened:archived.parseRevision,
+    original:source.id, currentBlock:nextBlock.id, reopenedBlock:archivedBlock.id, requestedRevisions,
+    quote, page:source.page
+  }));
 });

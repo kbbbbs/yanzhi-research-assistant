@@ -1,6 +1,7 @@
 """Optional full-stack checks in the same already isolated Linux namespace as JUnit."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,8 @@ import shutil
 import socket
 import subprocess
 import time
+import tarfile
+from pathlib import PurePosixPath
 
 DEPS = Path("/opt/research-ui")
 LIVE = {"live-d06.spec.js", "live-verification.spec.js", "live-workspace.spec.js"}
@@ -119,6 +122,76 @@ def downloads(folder):
     return {k: hashlib.sha256(v.encode()).hexdigest() for k, v in files.items()}
 
 
+def extract_runtime(archive, destination):
+    destination.mkdir(parents=True, exist_ok=False)
+    seen = set()
+    links = []
+    total = 0
+    with tarfile.open(archive, "r|gz") as source:
+        for item in source:
+            relative = PurePosixPath(item.name)
+            if not relative.parts and item.isdir():
+                continue
+            require(relative.parts and not relative.is_absolute() and ".." not in relative.parts
+                    and "\\" not in item.name and ":" not in item.name and relative not in seen,
+                    "invalid or repeated runtime archive member")
+            seen.add(relative)
+            total += item.size
+            require(len(seen) < 50000 and total < 1200 * 1024**2, "runtime archive exceeds budget")
+            path = destination / relative
+            if item.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if item.issym():
+                target = PurePosixPath(item.linkname)
+                require(path.parent.name == ".bin" and not target.is_absolute()
+                        and "\\" not in item.linkname and ":" not in item.linkname
+                        and (path.parent / target).resolve().is_relative_to(destination.resolve()),
+                        "invalid runtime executable link")
+                links.append((path, item.linkname))
+                continue
+            require(item.isfile(), "unexpected runtime archive member type")
+            with source.extractfile(item) as contents, path.open("xb") as target:
+                shutil.copyfileobj(contents, target)
+            path.chmod(0o755 if item.mode & 0o111 else 0o644)
+    for path, target in links:
+        require((path.parent / target).is_file() and not path.exists(), "missing or duplicate runtime link")
+        path.symlink_to(target)
+
+
+def runtime_hashes():
+    return {'browser.tgz': 'd118d349c02d7bcd690c04581400b3451af275435b208432843f757d4adab8e7',
+     'libs.tgz': 'efc18486e2741393f849705ff8f4fdc1176ba9485898667259e5e69330c16072',
+     'modules.tgz': 'fb2fa67e07c7bf0a6c4e6f4084fd599c621c6e565cbad5d7dc940aaf308b962f',
+     'node.tgz': 'aeeec7b8a2e7c2a27c173262366acd5a14c0298545e6b7de778805c5452506e9',
+     'npm.tgz': 'e7ba7f949848d0375f29ad33586d2584cb92366f9808002091e66906b6ae04e9'}
+
+
+def stage_runtime(source, destination):
+    destination.mkdir(exist_ok=False)
+    for name, expected in runtime_hashes().items():
+        path = source / name
+        require(path.is_file() and not path.is_symlink(), "runtime archive missing")
+        target = destination / name
+        shutil.copyfile(path, target)
+        require(digest(target) == expected, "unrecognized runtime archive")
+
+
+def prepare_runtime(inputs):
+    archives = inputs / "ui-archives"
+    if not archives.exists():
+        return
+    expected = runtime_hashes()
+    require({p.name for p in archives.iterdir()} == set(expected), "runtime archive set changed")
+    for name, checksum in expected.items():
+        require(digest(archives / name) == checksum, "unrecognized runtime archive")
+    root = Path("/tmp/research-ui-tools")
+    root.mkdir(mode=0o700, exist_ok=False)
+    for name in expected:
+        extract_runtime(archives / name, root / name.removesuffix(".tgz"))
+
+
 def dependencies(front):
     require((DEPS/"node_modules/.bin/playwright").is_file() and (DEPS/"node_modules/.bin/vite").is_file()
             and (DEPS/"package-lock.json").is_file(), "Linux UI dependencies missing")
@@ -156,10 +229,19 @@ def chart_receipts(folder):
                 require("图注待核" in text,"lost review warning")
                 continue
             data = json.loads(text)
-            delta = data["statistics"]["NLL_bits_per_dim"]["lastMinusFirst"]
+            measure = "NLL_bits_per_dim"
             require(data.get("verificationStatus")=="REVIEW_REQUIRED" and data.get("adoptable") is False
                     and data.get("sourceSha256")==sha and data.get("rows")==4
-                    and abs(delta-(last-4.06))<1e-6, "wrong chart source, data or review status")
+                    and data.get("columns") == ["bsize", measure]
+                    and data.get("x") == "bsize" and data.get("y") == [measure],
+                    "wrong chart source, axes or review status")
+            stats = data.get("statistics", {}).get(measure, {})
+            expected = {"n": 4, "missing": 0, "first": 4.06, "last": last,
+                        "min": last, "max": 4.06, "mean": (4.06 + 3.47 + 3.13 + last) / 4,
+                        "lastMinusFirst": last - 4.06}
+            require(all(type(stats.get(key)) in (int, float)
+                        and math.isclose(stats[key], target, rel_tol=0, abs_tol=1e-9)
+                        for key, target in expected.items()), "wrong D02 chart statistics")
     return proofs
 
 
@@ -179,12 +261,57 @@ def writing_receipt(folder):
     return digest(paths[0])
 
 
+def session_receipt(folder):
+    files = list(folder.rglob("session-recovery.json"))
+    require(len(files) == 1 and not files[0].is_symlink() and files[0].stat().st_size < 1024,
+            "missing session recovery evidence")
+    data = json.loads(files[0].read_text("utf-8"))
+    revision = data.pop("serverRevision", None)
+    expected = dict(rejectedSaves=[401,401], unchanged=True, restoredByOwner=True,
+                    otherAccountRecovery=False, otherAccountDraft=[404,"NOT_FOUND"])
+    require(type(revision) is int and revision >= 2 and
+            json.dumps(data, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "incomplete session recovery evidence")
+    return digest(files[0])
+
+
+def reader_receipts(folder):
+    paths = {}
+    for name in ("reader-location.json", "pdf-page-two.png", "核验结果.md", "reader-revision.json",
+                 "reader-pdf-unavailable.png", "reader-archived-page.png"):
+        matches = list(folder.rglob(name))
+        require(len(matches) == 1 and not matches[0].is_symlink()
+                and matches[0].stat().st_size < 16 * 1024**2, "missing or duplicate reader proof")
+        paths[name] = matches[0]
+    modes = json.loads(paths["reader-location.json"].read_text("utf-8"))
+    quote = "A grounded paragraph reports a repeated image measurement."
+    require(modes["pdf"]["page"] == 2 and modes["text"]["page"] == 1
+            and modes["pdf"]["quote"] == modes["text"]["quote"] == quote
+            and modes["pdf"]["mode"] in ("overlapping-box", "page-and-quote")
+            and modes["text"]["mode"] == "page-and-quote", "unexpected reader location")
+    revision = json.loads(paths["reader-revision.json"].read_text("utf-8"))
+    require(revision["interrupted"] >= 1 and revision["current"] > revision["before"] == revision["reopened"]
+            and revision["original"] == revision["reopenedBlock"] and revision["page"] == 2
+            and set(revision["requestedRevisions"]) == {str(revision["before"])}
+            and revision["quote"] == "A preserved quotation identifies the historical edition.",
+            "unexpected historical reader revision")
+    for name, path in paths.items():
+        if name.endswith(".png"):
+            require(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "missing reader screenshot")
+    markdown = paths["核验结果.md"].read_text("utf-8")
+    require(all(part in markdown for part in ("# 核验结果", "冻结范围", "第 1 页", "future ablation experiment"))
+            and "unselected-study" not in markdown, "unexpected verification report")
+    return {name: digest(path) for name, path in paths.items()}
+
+
 def verify_receipt(report, results):
+    require(report.get("reader") == reader_receipts(results), "reader or report evidence changed")
     require(report.get("ui_build") is True and report.get("ui_mock",0) >= 72
-            and report.get("ui_unit",0) >= 32 and report.get("ui_live",0) >= 5,
+            and report.get("ui_unit",0) >= 33 and report.get("ui_live",0) >= 7,
             "missing or incomplete browser results")
     require(chart_receipts(results)==report.get("d02"), "missing or changed D02 proof")
     require(writing_receipt(results)==report.get("writing"), "missing or changed D11 or T08 proof")
+    require(report.get("session_recovery") == session_receipt(results), "session receipt changed")
     chart = results/"live-research-chart.png"
     require(chart.is_file() and not chart.is_symlink() and chart.stat().st_size < 16*1024**2
             and chart.read_bytes().startswith(b"\x89PNG\r\n\x1a\n") and report.get("chart")==digest(chart)
@@ -195,6 +322,7 @@ def execute(inputs, scratch, results, cp, env, report, verify_isolation):
     verify_isolation()
     report["stage"] = "frontend-dependencies"
     front = scratch/"research-frontend"
+    prepare_runtime(inputs)
     dependencies(inputs/"ui")
     shutil.copytree(inputs/"ui", front)
     # The cache stays in tmpfs. The original config is unchanged.
@@ -210,6 +338,29 @@ def execute(inputs, scratch, results, cp, env, report, verify_isolation):
             command_env.update(RESEARCH_LIVE_TEST="1", RESEARCH_TEST_USER="teacher", RESEARCH_TEST_PASSWORD=live)
         task = subprocess.run(args,cwd=front,env=command_env,stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
+        if task.returncode and "--reporter=json" in args:
+            try:
+                details = json.loads(task.stdout)
+            except (ValueError, UnicodeError):
+                details = {}
+            failures = []
+            pending = list(details.get("suites", []))
+            while pending:
+                suite = pending.pop()
+                pending.extend(suite.get("suites", []))
+                for spec in suite.get("specs", []):
+                    name = Path(spec.get("file", "")).name
+                    if spec.get("ok") or name not in {p.name for p in (front / "e2e").glob("*.spec.js")}:
+                        continue
+                    lines = []
+                    for test in spec.get("tests", []):
+                        for result in test.get("results", []):
+                            for err in result.get("errors", []):
+                                loc = err.get("location") or {}
+                                if Path(loc.get("file", "")).name == name and type(loc.get("line")) is int:
+                                    lines.append(loc["line"])
+                    failures.append({"file": name, "test_line": spec.get("line"), "assertion_lines": lines})
+            report["ui_failures"] = failures
         require(task.returncode == 0, "frontend command failed")
         return task.stdout.decode("utf-8")
 
@@ -238,6 +389,26 @@ def execute(inputs, scratch, results, cp, env, report, verify_isolation):
     password=secrets.token_urlsafe(24)
     service_env=dict(env, RESEARCH_BOOTSTRAP_PASSWORD=password, RESEARCH_JWT_SECRET=secrets.token_hex(32),
                      RESEARCH_BIND="127.0.0.1", RESEARCH_PORT="8091")
+    # Sign a deliberately expired teacher session using the disposable server's own JWT library.
+    # The browser receives only the expired credential, never the signing key.
+    fixture_source = scratch/"ExpiredSession.java"
+    fixture_source.write_text("""import java.time.Instant;
+import java.util.Date;
+import java.nio.charset.StandardCharsets;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+class ExpiredSession {
+    public static void main(String[] args) {
+        var secret = System.getenv("RESEARCH_JWT_SECRET").getBytes(StandardCharsets.UTF_8);
+        System.out.print(Jwts.builder().subject("2")
+            .expiration(Date.from(Instant.now().minusSeconds(300)))
+            .signWith(Keys.hmacShaKeyFor(secret)).compact());
+    }
+}
+""", encoding="utf-8")
+    expired = subprocess.run(["java", "-cp", cp, str(fixture_source)], env=service_env,
+                             check=True, capture_output=True, timeout=45)
+    environment["RESEARCH_TEST_EXPIRED_SESSION"] = expired.stdout.decode("ascii").strip()
     verify_isolation()
     proc = subprocess.Popen(["java","-Xmx1500m","-Djava.awt.headless=true","-Duser.home="+str(scratch),
                              "-cp",cp,"com.cupk.research.ResearchApplication"],
@@ -253,13 +424,15 @@ def execute(inputs, scratch, results, cp, env, report, verify_isolation):
                 time.sleep(.5)
         else:
             raise ValueError("backend did not start")
-        folder = browser(LIVE,"ui_live",5,password)
+        folder = browser(LIVE,"ui_live",7,password)
         require(proc.poll() is None, "backend did not remain available")
         report["stage"]="downloads"
         report["downloads"]=downloads(folder)
         report["d02"]=chart_receipts(folder)
         report["writing"] = writing_receipt(folder)
-        for name in (*report["downloads"], *report["d02"], "writing-safety.json"):
+        report["session_recovery"] = session_receipt(folder)
+        report["reader"] = reader_receipts(folder)
+        for name in (*report["reader"], *report["downloads"], *report["d02"], "writing-safety.json", "session-recovery.json"):
             shutil.copyfile(next(folder.rglob(name)), results/name)
         chart = front/"test-results/live-research-chart.png"
         require(chart.is_file() and chart.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "missing live chart")
