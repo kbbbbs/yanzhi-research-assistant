@@ -225,6 +225,28 @@ def check_real_scope(project, owner, other, report):
            "verified download or ticket account isolation")
     proof["writing"] = dict(bRevision=written["draftRev"], cStatus=code, cUnchanged=True,
                             foreignEvidence=404, foreignTicket=404, markdownSha256=hashlib.sha256(file).hexdigest())
+    early_path = project + "/papers/" + early["id"]
+    late_path = project + "/papers/" + late["id"]
+    old_early = ok("GET", early_path, owner)
+    old_late = ok("GET", late_path, owner)
+    expect(old_late["preferred"] and not old_early["preferred"], "initial preferred edition")
+    switch = dict(decision="KEEP_BOTH", candidateId=late["id"], expectedRevision=old_early["revision"],
+                  expectedCandidateRevision=old_late["revision"], preferredVersionId=early["id"])
+    ok("POST", early_path + "/duplicate", owner, data=switch)
+    stale, _ = api("POST", early_path + "/duplicate", owner, data=switch)
+    expect(stale == 409, "stale preferred-edition update")
+    new_early = ok("GET", early_path, owner)
+    new_late = ok("GET", late_path, owner)
+    expect(new_early["preferred"] and not new_late["preferred"] and
+           new_early["workRev"] == old_early["workRev"], "preferred edition changed membership")
+    for path, original in ((late_path, old_late), (early_path, old_early)):
+        expect(hashlib.sha256(ok("GET", path + "/file", owner)).hexdigest() == original["sha256"],
+               "original edition changed")
+    previous = ok("GET", project + "/runs/" + b["runId"] + "?include=scope", owner)
+    expect(previous["decisions"] == b["decisions"] and previous["versions"] == b["versions"],
+           "changing preferred edition modified the historical run")
+    proof["preference"] = dict(fromVersion=late["id"], toVersion=early["id"], preservedRun=b["runId"],
+                               staleUpdate=stale, originalHashes=[old_late["sha256"], old_early["sha256"]])
 
 
 def run(work, report):
@@ -270,6 +292,12 @@ def run(work, report):
                "private project isolation")
         expect(api("GET", project)[0] == 401, "missing login")
         report["accounts"] = dict(concurrent=statuses, wrongPassword=bad, foreignProject=private_status, unsigned=401)
+        if sys.argv[1:] == ["--limits"]:
+            import upload_limits
+            checkpoint(report, "upload boundaries")
+            upload_limits.run(work, project, owner, api, ok, expect, report, checkpoint)
+            report.update(stage="complete", status="PASS")
+            return
         if sys.argv[1:] == ["--real-scope"]:
             checkpoint(report, "real paper uptake")
             check_real_scope(project, owner, other, report)

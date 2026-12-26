@@ -86,5 +86,9 @@ public final class OfflineSuite implements TestExecutionListener {
                     summary.getContainersFailedCount(), summary.getContainersSkippedCount(),
                     summary.getContainersAbortedCount());
         }
+        // Embedded servers in Spring's test context cache keep non-daemon threads alive.
+        // The report is closed; normal JVM shutdown now runs the Spring cleanup hooks.
+        // The parent verifier decides success from every JUnit event and the totals.
+        System.exit(0);
     }
 }

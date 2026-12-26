@@ -219,6 +219,7 @@
     "com.cupk.research.documents.ScientificAuthorScopeTest": 6,
     "com.cupk.research.documents.ScientificClaimValidatorTest": 15,
     "com.cupk.research.documents.TableRegionTest": 1,
+    "com.cupk.research.ControlledRelationsIT": 2,
     "com.cupk.research.DraftAssistHttpTest": 5,
     "com.cupk.research.DraftRevisionHttpTest": 4,
     "com.cupk.research.MeasurementConditionsHttpTest": 1,
@@ -229,7 +230,7 @@
     "com.cupk.research.RealPaperAcceptanceIT": 2,
     "com.cupk.research.ResearchHttpTest": 3,
     "com.cupk.research.SourceVersionOriginTest": 2,
-    "com.cupk.research.VerificationDraftHttpTest": 12,
+    "com.cupk.research.VerificationDraftHttpTest": 14,
     "com.cupk.research.VerificationPartialHttpTest": 6,
     "com.cupk.research.VerificationReadingOrderHttpTest": 2,
     "com.cupk.research.VerificationRuleHistoryHttpTest": 2,
@@ -244,9 +245,12 @@
     "verification/D04/Audio22.txt",
     "verification/D04/Early.txt",
     "verification/D04/Late.txt",
+    "verification/D02/series.zip",
     "verification/D06/D0.txt",
     "verification/D06/D1.txt",
     "verification/D06/D2.txt",
-    "verification/D06/D2B.txt"
+    "verification/D06/D2B.txt",
+    "verification/G20/G01.txt",
+    "verification/G20/G02.txt"
   ]
 }

@@ -10,7 +10,7 @@ import stage
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=("intake", "real-scope"))
+    parser.add_argument("scenario", choices=("intake", "real-scope", "limits"))
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--papers", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -29,11 +29,13 @@ def main():
     results.mkdir()
     for name in ("accept.py", "paper_http_probe.py", "suite.json"):
         shutil.copyfile(launch.HERE/name, runner/name)
+    if args.scenario == "limits":
+        shutil.copyfile(launch.HERE/"upload_limits.py", runner/"upload_limits.py")
     mounts = {"/runner":runner, "/results":results, "/inputs":inputs, "/papers":papers}
     cmd = launch.create_args(args.image, mounts)
     cmd[-1] = "/runner/paper_http_probe.py"
-    if args.scenario == "real-scope":
-        cmd.append("--real-scope")
+    if args.scenario != "intake":
+        cmd.append("--" + args.scenario)
     cmd[1:1] = ["--cpus", "2"]
     cid = launch.docker(*cmd)
     try:
@@ -49,6 +51,8 @@ def main():
         receipt = dict(scenario=args.scenario, container=cid, image=args.image, network="none",
                        proof=stage.digest(results/"http-proof.json"), runner=stage.digest(runner/"paper_http_probe.py"),
                        inputs=proof["inputs"])
+        if args.scenario == "limits":
+            receipt["fixtureRunner"] = stage.digest(runner/"upload_limits.py")
         (out/"verified.json").write_text(json.dumps(receipt, sort_keys=True)+"\n", encoding="utf-8")
     finally:
         launch.docker("rm", "--force", cid)

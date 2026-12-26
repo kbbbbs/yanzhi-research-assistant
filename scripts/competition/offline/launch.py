@@ -77,7 +77,8 @@ def validate(spec, cid, image, paths, *, scenario="suite"):
     conf = spec["Config"]
     entry = {"suite": ["-I", "-B", "/runner/accept.py"],
              "intake": ["-I", "-B", "/runner/paper_http_probe.py"],
-             "real-scope": ["-I", "-B", "/runner/paper_http_probe.py", "--real-scope"]}[scenario]
+             "real-scope": ["-I", "-B", "/runner/paper_http_probe.py", "--real-scope"],
+             "limits": ["-I", "-B", "/runner/paper_http_probe.py", "--limits"]}[scenario]
     require(conf["User"] == "10001:10001" and conf["Entrypoint"] == ["python3"]
             and conf["Cmd"] == entry, "unexpected container entry")
     host = spec["HostConfig"]

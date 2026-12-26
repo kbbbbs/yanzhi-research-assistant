@@ -349,4 +349,112 @@ class VerificationDraftHttpTest extends VerificationHttpFixture {
         send(owner,path+"/insert",key(),insert(1,0),422);
         assertTrue(read(path).get("lines").isEmpty());
     }
+    private static final String TABLE4_SOURCE="Image Transformer，第 6 页表 4，CIFAR-10 测试集，八层、一维局部注意力、分类分布";
+
+    /** Upload both unmodified official CSVs and retain their plotted data, caption and review status. */
+    private JsonNode makeTable4Chart(String name,byte[] csv,String expectedHash) throws Exception {
+        var part=new org.springframework.mock.web.MockMultipartFile("file",name,"text/csv",csv);
+        var response=http.perform(multipart(root+"/datasets").file(part).header("Authorization",owner))
+                .andReturn().getResponse();
+        assertEquals(200,response.getStatus());
+        String ref=json.readTree(response.getContentAsByteArray()).get("fileRef").asText();
+        var spec=Map.of("kind","line","x","bsize","y",List.of("NLL_bits_per_dim"),"xUnit","tokens",
+                "yUnit","bits/dim","title",TABLE4_SOURCE);
+        var task=send(owner,"/charts",null,Map.of("csvFileRef",ref,"spec",spec),200);
+        String taskPath="/tasks/"+task.get("id").asText();
+        for(int i=0;i<600 && Set.of("RUNNING","QUEUED").contains(task.path("status").asText());i++){
+            tasks.dispatch();
+            Thread.sleep(100);
+            task=read(taskPath);
+        }
+        assertEquals("SUCCEEDED",task.path("status").asText());
+        var chart=task.get("result");
+        assertEquals(expectedHash,chart.at("/data/sourceSha256").asText());
+        assertEquals(ref,chart.at("/data/inputFileRef").asText());
+        assertEquals(TABLE4_SOURCE,chart.get("title").asText());
+        assertEquals("REVIEW_REQUIRED",chart.get("verificationStatus").asText());
+        assertFalse(chart.get("adoptable").asBoolean(true));
+        assertTrue(chart.get("verificationNote").asText().contains("人工核实原表、行配置"));
+        assertFalse(chart.get("content").asText().isBlank());
+        return chart;
+    }
+
+    @Test void officialTable4RowReplacementKeepsTheWarningInWorkAndOnlyAudioInVerifiedDraft() throws Exception {
+        create();
+        var inserted=send(owner,path+"/insert",key(),insert(1,2),200);
+        var audio=inserted.at("/lines/0");
+        assertEquals("VERIFIED",audio.get("status").asText());
+        var samples=new LinkedHashMap<String,byte[]>();
+        try(var stream=Objects.requireNonNull(getClass().getResourceAsStream("/verification/D02/series.zip"));
+            var archive=new java.util.zip.ZipInputStream(stream)){
+            for(var entry=archive.getNextEntry();entry!=null;entry=archive.getNextEntry())
+                samples.put(entry.getName(),archive.readAllBytes());
+        }
+        String correctName="ImageTransformer_Table4_CIFAR10.csv", wrongName="WrongRow.csv";
+        assertEquals(Set.of(correctName,wrongName),samples.keySet());
+        var correct=makeTable4Chart(correctName,samples.get(correctName),
+                "b603c7c547653ae683ca0560bea77b8a9f0df7af9c9ff3b4b5e31564b8496cf3");
+        var wrong=makeTable4Chart(wrongName,samples.get(wrongName),
+                "b510025b9fde6718e8d2c24cbffd4f7ccdec8a897d2e0b55f6511de91ec36842");
+        assertNotEquals(correct.get("id"),wrong.get("id"));
+        assertEquals(correct.at("/data/spec"),wrong.at("/data/spec"));
+        var goodRows=new String(samples.get(correctName),StandardCharsets.UTF_8).lines().toList();
+        var wrongRows=new String(samples.get(wrongName),StandardCharsets.UTF_8).lines().toList();
+        assertEquals(goodRows.subList(0,4),wrongRows.subList(0,4));
+        assertEquals("256,2.99",goodRows.getLast());
+        assertEquals("256,2.90",wrongRows.getLast());
+
+        // This is the public manual writing path. Neither CSV caption has a verified sentence ID.
+        var unchanged=line(audio,audio.get("text").asText());
+        var goodText=table4Caption(correct,correctName,goodRows.getLast());
+        var first=edit(2,List.of(unchanged,Map.of("text",goodText)),200);
+        var caption=first.at("/lines/1");
+        assertEquals("UNVERIFIED",caption.get("status").asText());
+        var wrongText=table4Caption(wrong,wrongName,wrongRows.getLast());
+        var changed=edit(3,List.of(unchanged,line(caption,wrongText)),200);
+        assertEquals("UNVERIFIED",changed.at("/lines/1/status").asText());
+        assertEquals(2,changed.at("/lines/1/lineRev").asInt());
+        assertEquals(audio.get("lineRev"),changed.at("/lines/0/lineRev"));
+        assertEquals("VERIFIED",changed.at("/lines/0/status").asText());
+        var workTicket=preview(4,"WORK");
+        var verifiedTicket=preview(4,"VERIFIED");
+        String work=download(owner,workTicket,200), verified=download(owner,verifiedTicket,200);
+        String note=wrong.get("verificationNote").asText();
+        assertTrue(work.contains("待核") && work.contains(note));
+        assertTrue(work.contains(TABLE4_SOURCE) && work.contains(wrongName) && work.contains("256,2.90"));
+        assertFalse(work.contains("256,2.99"));
+        assertEquals(caption.get("lineId"),verifiedTicket.at("/excluded/0/lineId"));
+        assertEquals("UNVERIFIED",verifiedTicket.at("/excluded/0/reason").asText());
+        assertEquals(List.of(audio.get("lineId").asText()),json.convertValue(verifiedTicket.get("included"),List.class));
+        assertEquals(List.of(d2.get("id")),json.convertValue(verifiedTicket.get("referenceIds"),List.class));
+        assertTrue(verified.contains(audio.get("text").asText()) && verified.contains("TestAudio")
+                && verified.contains("2.80 bits/dim") && verified.contains(d2.get("id").toString()));
+        assertFalse(verified.contains("256,2.90") || verified.contains(wrongName) || verified.contains(TABLE4_SOURCE));
+        assertEquals(goodText,read(path+"?rev=3").at("/lines/1/text").asText());
+        var receiptPath=System.getProperty("research.acceptance.receipt");
+        if(receiptPath!=null){
+            var directory=java.nio.file.Path.of(receiptPath).getParent();
+            var proof=new LinkedHashMap<String,Object>();
+            proof.put("source",TABLE4_SOURCE);
+            proof.put("chartIds",List.of(correct.get("id"),wrong.get("id")));
+            proof.put("csvSha256",List.of(correct.at("/data/sourceSha256"),wrong.at("/data/sourceSha256")));
+            proof.put("endpointRows",List.of(goodRows.getLast(),wrongRows.getLast()));
+            proof.put("chartStatuses",List.of(correct.get("verificationStatus"),wrong.get("verificationStatus")));
+            proof.put("reviewNote",note);
+            proof.put("draftRevisions",List.of(3,4));
+            proof.put("captionStatus",changed.at("/lines/1/status"));
+            proof.put("independentStatus",changed.at("/lines/0/status"));
+            proof.put("verifiedReferenceIds",verifiedTicket.get("referenceIds"));
+            proof.put("excluded",verifiedTicket.get("excluded"));
+            var create=java.nio.file.StandardOpenOption.CREATE_NEW;
+            java.nio.file.Files.writeString(directory.resolve("d02-linked-draft.json"),json.writeValueAsString(proof),create);
+            java.nio.file.Files.writeString(directory.resolve("d02-linked-work.md"),work,create);
+            java.nio.file.Files.writeString(directory.resolve("d02-linked-verified.md"),verified,create);
+        }
+    }
+
+    private String table4Caption(JsonNode chart,String filename,String endpoint){
+        return chart.get("title").asText()+"。CSV 来源 "+filename+"，末行 "+endpoint+" bits/dim。"
+                +chart.get("content").asText()+" "+chart.get("verificationNote").asText();
+    }
 }
