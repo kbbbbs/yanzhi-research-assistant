@@ -60,21 +60,18 @@ public class VerificationDrafts {
     public List<Map<String,Object>> list(String project,String scope) {
         return store.list(project,CURRENT).stream().filter(d->scope==null || scope.equals(d.get("scopeId")))
                 .map(d->Map.of("draftId",d.get("id"),"title",d.get("title"),
-                        "draftRev",d.get("revision"),"scopeId",d.get("scopeId"))).toList();
+                        "draftRev",d.get("revision"),"scopeId",d.get("scopeId"),
+                        "updatedAt",d.get("updatedAt"),"createdAt",d.get("createdAt"),
+                        "runId",Objects.toString(d.get("runId"),""))).toList();
     }
 
     public Map<String,Object> create(int owner,String project,String key,Map<String,Object> input){
         return scopes.once(owner,project,"drafts",key,input,()->{
             only(input,"scopeId","title","idea","abstract","body");
             var scope=id(input,"scopeId");
-            var plan=store.list(project,"verification_plan").stream()
-                    .filter(p->scope.equals(p.get("scopeId")) && map(p,"receipt").containsKey("runId"))
-                    .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
             var draft=new LinkedHashMap<String,Object>();
             draft.put("title",required(input,"title").strip());
-            draft.put("scopeId",scope);
-            draft.put("planId",plan.get("id"));
-            draft.put("runId",map(plan,"receipt").get("runId"));
+            bindScope(project,scope,draft,false);
             var lines=new ArrayList<Map<String,Object>>();
             if(input.containsKey("idea"))lines.add(fresh("研究想法　"+text(input,"idea",6000)));
             if(input.containsKey("abstract"))lines.add(fresh("摘要　"+text(input,"abstract",3000)));
@@ -99,17 +96,7 @@ public class VerificationDrafts {
     }
 
     private static List<Map<String,Object>> references(Map<String,Object> draft){
-        var ordered=new LinkedHashMap<String,Map<String,Object>>();
-        for(var row:rows(draft,"lines")){
-            if(!"VERIFIED".equals(row.get("status")))continue;
-            for(var src:rows(row,"sources")){
-                String work=required(src,"workId");
-                var title=Objects.toString(src.get("title"),"");
-                if(title.isBlank())title=Objects.toString(src.get("filename"),work);
-                ordered.putIfAbsent(work,Map.of("workId",work,"title",title));
-            }
-        }
-        return List.copyOf(ordered.values());
+        return DraftExport.bibliography(rows(draft,"lines"));
     }
 
     private static Map<String,Object> view(Map<String,Object> draft,boolean details,int latest){
@@ -117,7 +104,7 @@ public class VerificationDrafts {
         var disabled=new LinkedHashSet<>(stringList(draft.get("invalidatedLineIds")));
         for(var line:rows(draft,"lines")){
             var stored=new LinkedHashMap<>(line);
-            stored.keySet().retainAll(Set.of("lineId","lineRev","text","status","evidenceIds"));
+            stored.keySet().retainAll(Set.of("lineId","lineRev","text","kind","status","evidenceIds","figure"));
             if("INVALIDATED".equals(line.get("status")))disabled.add(required(line,"lineId"));
             lines.add(stored);
         }
@@ -132,6 +119,7 @@ public class VerificationDrafts {
         result.put("referenceIds",refs.stream().map(r->r.get("workId")).toList());
         if(details){
             result.put("title",draft.get("title"));
+            if(draft.containsKey("copyOf"))result.put("copyOf",draft.get("copyOf"));
             result.put("references",refs);
             result.put("revisions",IntStream.rangeClosed(1,latest).boxed().toList());
             result.put("lastInsertion",draft.get("lastInsertion"));
@@ -165,6 +153,28 @@ public class VerificationDrafts {
         store.put(project,REFERENCES,VerificationEngine.key(history,"bibliography"),
                 Map.of("draftId",id,"draftRev",rev,"entries",references(saved)));
         return view(saved,false,rev);
+    }
+
+    /** Only the question service can supply these server-reconstructed sentences. */
+    Map<String,Object> insertQuestions(String project,Map<String,Object> draft,List<Map<String,Object>> facts,int index) {
+        if(!draft.containsKey("id")) {
+            // Keep an empty initial revision so the normal undo/history path can reverse this insertion.
+            String id=required(commit(project,draft,List.of(),List.of()),"draftId");
+            draft=store.get(project,CURRENT,id);
+        }
+        refresh(project,draft);
+        var lines=new ArrayList<>(rows(draft,"lines"));
+        var added=new ArrayList<String>();
+        for(var fact:facts) {
+            var line=new LinkedHashMap<>(fact);
+            String id=newId();
+            line.put("lineId",id);line.put("lineRev",1);
+            lines.add(index++,line);added.add(id);
+        }
+        draft.put("lines",lines);
+        draft.put("lastInsertion",added);
+        draft.put("lastInsertionRev",positive(draft,"revision")+1);
+        return commit(project,draft,added,List.of());
     }
 
     private static void checkSelection(Map<String,Object> selected){
@@ -220,7 +230,7 @@ public class VerificationDrafts {
                 if(position<0 || positive(lines.get(position),"lineRev")!=targetRevision)
                     throw conflict(positive(draft,"revision"));
                 var existing=lines.get(position);
-                if(!Set.of("UNVERIFIED","INVALIDATED").contains(existing.get("status"))
+                if(existing.containsKey("figure") || !Set.of("UNVERIFIED","INVALIDATED").contains(existing.get("status"))
                         || !item.get("text").equals(existing.get("text")))reason="REPLACEMENT_MISMATCH";
             }
                 if(reason!=null){
@@ -230,6 +240,7 @@ public class VerificationDrafts {
             var lineId=target==null?newId():target;
                 item.put("lineId",lineId);
             item.put("lineRev",targetRevision+1);
+            if(target!=null && lines.get(position).containsKey("kind"))item.put("kind",lines.get(position).get("kind"));
             if(target==null)lines.add(index++,item);
             else lines.set(position,item);
                 added.add(lineId);
@@ -243,19 +254,117 @@ public class VerificationDrafts {
         });
     }
 
+    public Map<String,Object> insertChart(int owner,String project,String id,String key,Map<String,Object> input) {
+        return scopes.once(owner,project,"drafts/"+id+"/insert-chart",key,input,()->{
+            only(input,"draftRev","chartId","chartRev","caption","afterLineId","confirmed");
+            if(!Boolean.TRUE.equals(input.get("confirmed")))throw invalid("请先预览并确认图形与图注");
+            var draft=current(project,id,input);
+            refresh(project,draft);
+            String chartId=id(input,"chartId");
+            var line=ChartBinding.line(store,sources,project,draft,chartId,positive(input,"chartRev"));
+            if(!required(input,"caption").equals(line.get("text")))throw invalid("图注与预览不一致，请重新确认");
+            var lines=new ArrayList<>(rows(draft,"lines"));
+            if(lines.stream().anyMatch(l->chartId.equals(map(l,"figure").get("chartId"))))
+                throw invalid("此图版本已在稿件中");
+            int index=lines.size();
+            if(input.containsKey("afterLineId")){
+                index=lines.stream().map(l->l.get("lineId")).toList().indexOf(id(input,"afterLineId"))+1;
+                if(index==0)throw conflict(positive(draft,"revision"));
+            }
+            String lineId=newId();
+            line.put("lineId",lineId);line.put("lineRev",1);
+            lines.add(index,line);
+            draft.put("lines",lines);
+            draft.put("lastInsertion",List.of(lineId));
+            draft.put("lastInsertionRev",positive(draft,"revision")+1);
+            return commit(project,draft,List.of(lineId),List.of());
+        });
+    }
+
     public Map<String,Object> save(int owner,String project,String id,Map<String,Object> input){
         store.lockProject(project,owner);
         only(input,"draftRev","lines");
         var draft=current(project,id,input);
-        var previous=new LinkedHashMap<String,Map<String,Object>>();
-        for(var row:rows(draft,"lines"))previous.put(required(row,"lineId"),row);
+        var changed=editLines(draft,input);
+        // Older snapshots only retained lastInsertion until the first subsequent save.
+        if(!stringList(draft.get("lastInsertion")).isEmpty())
+            draft.putIfAbsent("lastInsertionRev",positive(draft,"revision"));
+        refresh(project,draft);
+        return commit(project,draft,List.of(),changed);
+    }
+
+    /** Only the supplied source revision identifies which changes a conflicting local edit made.
+     * No server proof, revision metadata or undo record can be supplied by the caller. */
+    public Map<String,Object> copy(int owner,String project,String id,String key,Map<String,Object> input){
+        return scopes.once(owner,project,"drafts/"+id+"/copy",key,input,()->{
+            only(input,"draftRev","title","scopeId","lines");
+            int rev=positive(input,"draftRev");
+            var original=store.get(project,CURRENT,id);
+            if(rev>positive(original,"revision"))throw new ResponseStatusException(NOT_FOUND);
+            var source=map(store.get(project,HISTORY,historyId(id,rev)),"snapshot");
+            if(!id.equals(source.get("id")) || !Objects.equals(rev,source.get("revision")))throw stale();
+            String priorScope=required(source,"scopeId");
+            String scope=input.containsKey("scopeId")?id(input,"scopeId"):priorScope;
+            boolean switched=!scope.equals(priorScope);
+            var draft=new LinkedHashMap<String,Object>();
+            if(switched)bindScope(project,scope,draft,true);
+            else copyBinding(source,draft);
+            String title=required(source,"title");
+            draft.put("title",input.containsKey("title")?text(input,"title",200).strip():title+" · 副本");
+            draft.put("copyOf",Map.of("draftId",id,"draftRev",rev,"scopeId",priorScope,"title",title));
+            draft.put("lastInsertion",List.of());
+            if(input.containsKey("lines"))editLines(source,input);
+            var lines=rows(source,"lines");
+            for(var line:lines){
+                line.put("lineId",newId());
+                line.put("lineRev",1);
+                if(switched && "VERIFIED".equals(line.get("status"))){
+                    line.put("scopeChanged",true);
+                    DraftProof.invalidate(line);
+                }
+            }
+            draft.put("lines",lines);
+            refresh(project,draft);
+            var invalidated=lines.stream().filter(line->"INVALIDATED".equals(line.get("status")))
+                    .map(line->required(line,"lineId")).toList();
+            return commit(project,draft,List.of(),invalidated);
+        });
+    }
+
+    private static void copyBinding(Map<String,Object> source,Map<String,Object> target) {
+        for(String key:List.of("scopeId","runId","planId","questionVersions"))
+            if(source.containsKey(key))target.put(key,source.get(key));
+    }
+
+    private void bindScope(String project,String scope,Map<String,Object> draft,boolean allowQuestion) {
+        var plan=store.list(project,"verification_plan").stream()
+                .filter(p->scope.equals(p.get("scopeId")) && map(p,"receipt").containsKey("runId"))
+                .findFirst();
+        if(plan.isPresent()){
+            draft.put("scopeId",scope);
+            draft.put("planId",plan.get().get("id"));
+            draft.put("runId",map(plan.get(),"receipt").get("runId"));
+        } else if(allowQuestion){
+            var question=store.list(project,CURRENT).stream()
+                    .filter(d->scope.equals(d.get("scopeId")) && d.containsKey("questionVersions"))
+                    .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+            copyBinding(question,draft);
+        } else throw new ResponseStatusException(NOT_FOUND);
+    }
+
+    private static List<String> editLines(Map<String,Object> draft,Map<String,Object> input) {
+        var previous=byId(draft);
         var changed=new ArrayList<String>();
         var lines=new ArrayList<Map<String,Object>>();
         for(var next:rows(input,"lines")){
-            only(next,"lineId","lineRev","text");
+            only(next,"lineId","lineRev","text","kind");
             String value=required(next,"text");
+            String kind=next.containsKey("kind")?required(next,"kind"):null;
+            if(kind!=null && !Set.of("BODY","CAPTION").contains(kind))throw invalid("行类型只能是正文或图注");
             if(!next.containsKey("lineId") && !next.containsKey("lineRev")){
-                lines.add(fresh(value));
+                var added=fresh(value);
+                if(kind!=null)added.put("kind",kind);
+                lines.add(added);
                 continue;
             }
             String lineId=id(next,"lineId");
@@ -263,22 +372,20 @@ public class VerificationDrafts {
             if(row==null)throw invalid("句子编号不存在或重复");
             int rev=positive(row,"lineRev");
             if(positive(next,"lineRev")!=rev)throw conflict(positive(draft,"revision"));
-            if(!value.equals(row.get("text"))){
-                if("VERIFIED".equals(row.get("status"))){
-                    DraftProof.invalidate(row);
-                    changed.add(lineId);
-                }
-                row.put("text",value);
-                row.put("lineRev",rev+1);
+            boolean wordingChanged=!value.equals(row.get("text"));
+            boolean kindChanged=kind!=null && !kind.equals(row.getOrDefault("kind","BODY"));
+            if(kindChanged && row.containsKey("figure"))throw invalid("带图的图注不可改为正文，请移除后另建正文");
+            if(wordingChanged && "VERIFIED".equals(row.get("status"))){
+                DraftProof.invalidate(row);
+                changed.add(lineId);
             }
+            if(wordingChanged)row.put("text",value);
+            if(kindChanged)row.put("kind",kind);
+            if(wordingChanged || kindChanged)row.put("lineRev",rev+1);
             lines.add(row);
         }
         draft.put("lines",lines);
-        // Older snapshots only retained lastInsertion until the first subsequent save.
-        if(!stringList(draft.get("lastInsertion")).isEmpty())
-            draft.putIfAbsent("lastInsertionRev",positive(draft,"revision"));
-        refresh(project,draft);
-        return commit(project,draft,List.of(),changed);
+        return changed;
     }
 
     private record UndoItem(String id,String action,String originalText,String text,Map<String,Object> before) {
@@ -394,7 +501,8 @@ public class VerificationDrafts {
         refresh(project,draft);
         int rev=positive(draft,"revision");
         if(!fingerprint(draft,mode).equals(permission.get("fingerprint")))throw conflict(rev);
-        var markdown=DraftExport.markdown(required(draft,"title"),required(draft,"scopeId"),rows(draft,"lines"),mode);
+        var markdown=DraftExport.markdown(required(draft,"title"),required(draft,"scopeId"),rows(draft,"lines"),mode,
+                figure->ChartBinding.inline(store,project,figure));
         return new Download("research-"+mode.toLowerCase(Locale.ROOT)+"-v"+rev+".md",markdown);
     }
 }

@@ -18,34 +18,51 @@ final class DraftProof {
     private final Map<String,Map<String,Object>> decisions=new HashMap<>();
     private final Map<String,List<String>> dateSources=new HashMap<>();
     private final int artifactRev;
+    private final Map<String,Object> draft;
+    private QuestionProof questionProof;
     private final boolean published;
 
     DraftProof(ResearchStore store,FrozenSources sources,String project,Map<String,Object> draft) {
+        this(store,sources,project,draft,0);
+    }
+
+    private DraftProof(ResearchStore store,FrozenSources sources,String project,Map<String,Object> draft,int historicalRev) {
+        this.draft=draft;
         this.store=store;
         this.sources=sources;
         this.project=project;
         run=required(draft,"runId");
         scope=required(draft,"scopeId");
+        if(draft.containsKey("questionVersions") && !draft.containsKey("planId")) {
+            plan=null;published=false;artifactRev=0;
+            return;
+        }
         plan=store.find(project,"verification_plan",required(draft,"planId"));
         var task=store.find(project,"task",run);
         published=task!=null && VerificationEngine.published(task);
         // A retry does not retract the previously published independent sentences.
         // They must still reproduce exactly, and no new adoption is possible here.
-        boolean retryingPartial=task!=null && Set.of("QUEUED","RUNNING").contains(task.get("status"))
-                && "PARTIAL".equals(map(task,"result").get("status"));
-        var result=store.find(project,"verification_review",VerificationEngine.key(scope,"FINAL",VerificationEngine.RULES));
-        var initial=store.find(project,"verification_review",VerificationEngine.key(scope,"INITIAL",VerificationEngine.RULES));
+        boolean retryingPartial=task!=null && Set.of("QUEUED","RUNNING","FAILED","CANCELLED").contains(task.get("status"))
+                && "PARTIAL".equals(map(task,"result").get("status"))
+                && scope.equals(map(task,"result").get("scopeId"))
+                && VerificationEngine.RULES.equals(map(task,"result").get("rules"));
+        int rev=historicalRev==0?VerificationEngine.reviewRevision(task):historicalRev;
+        var result=store.find(project,"verification_review",VerificationEngine.reviewKey(scope,"FINAL",VerificationEngine.RULES,rev));
+        var initial=plan!=null && plan.containsKey("initialScopeId")?result:
+                store.find(project,"verification_review",VerificationEngine.reviewKey(scope,"INITIAL",VerificationEngine.RULES,rev));
         if(plan==null || task==null || initial==null || result==null || !"FINAL".equals(result.get("stage"))
                 || !scope.equals(result.get("scopeId")) || !scope.equals(plan.get("scopeId"))
                 || !VerificationEngine.RULES.equals(plan.get("rules"))
                 || !run.equals(map(plan,"receipt").get("runId")) || !(published || retryingPartial)
                 || !VerificationScopes.TASK.equals(task.get("type"))
-                || !scope.equals(map(task,"input").get("scopeId")) ||
-                !plan.get("id").equals(map(task,"input").get("planId"))) {
+                || !scope.equals(map(task,"result").get("scopeId"))
+                || !plan.getOrDefault("initialScopeId",scope).equals(map(task,"input").get("scopeId"))
+                || !plan.get("planId").equals(map(task,"input").get("planId"))
+                || !plan.get("id").equals(map(task,"result").getOrDefault("expandedPlanId",plan.get("planId")))) {
             artifactRev=0;
             return;
         }
-        artifactRev=positive(result,"revision");
+        artifactRev=result.containsKey("reviewRev")?positive(result,"reviewRev"):positive(result,"revision");
         for(var d:rows(initial,"originDates"))
             dateSources.put(required(d,"claimId"),stringList(d.get("versionIds")));
         for(var p:rows(plan,"versions"))pins.put(required(p,"versionId"),p);
@@ -71,13 +88,7 @@ final class DraftProof {
     }
 
     private Map<String,Object> excerpt(String id,String claimId) {
-        var record=store.get(project,VerificationEngine.EVIDENCE,id);
-        var evidence=new LinkedHashMap<>(map(record,"payload"));
-        if(!run.equals(record.get("runId")) || !scope.equals(evidence.get("scopeId"))
-                || !id.equals(evidence.remove("evidenceId"))
-                || !id.equals(VerificationEngine.key(scope,claimId,sources.digest(evidence)))) throw stale();
-        evidence.put("evidenceId",id);
-        return evidence;
+        return VerificationEngine.checkedExcerpt(store,sources,project,run,scope,claimId,id);
     }
 
     private static final java.util.regex.Pattern TITLE = java.util.regex.Pattern.compile(
@@ -199,7 +210,34 @@ final class DraftProof {
 
     void recheck(Map<String,Object> line) {
         if(!"VERIFIED".equals(line.get("status")))return;
-        var updated=reconstruct(map(line,"selected"));
+        var selected=map(line,"selected");
+        if(selected.containsKey("chartId")){
+            try {
+                var actual=ChartBinding.line(store,sources,project,draft,required(selected,"chartId"),positive(selected,"chartRev"));
+                if(line.entrySet().containsAll(actual.entrySet()))return;
+            } catch(VerificationProblem | ResponseStatusException stale) {
+                // Preserve the original version for history, but remove its citation from current exports.
+            }
+            line.put("sourceInvalid",true);
+            invalidate(line);
+            return;
+        }
+        if(selected.containsKey("questionTaskId")) {
+            if(questionProof==null)questionProof=new QuestionProof(store,sources,project,draft);
+            if(!questionProof.stillVerified(line,selected)) {
+                line.put("sourceInvalid",true);
+                invalidate(line);
+            }
+            return;
+        }
+        var proof=this;
+        // A recovered batch may add earlier evidence. Keep a previously adopted
+        // sentence bound to its own published proof while the claim remains supported.
+        if(line.get("artifactRev") instanceof Number n && n.intValue()>0 && n.intValue()<artifactRev
+                && Boolean.TRUE.equals(decisions.getOrDefault(selected.get("claimId"),Map.of()).get("adoptable"))){
+            proof=new DraftProof(store,sources,project,Map.of("runId",run,"scopeId",scope,"planId",plan.get("id")),n.intValue());
+        }
+        var updated=proof.reconstruct(selected);
         if(updated==null || !line.entrySet().containsAll(updated.entrySet())){
             line.put("sourceInvalid",true);
             invalidate(line);
@@ -226,6 +264,7 @@ final class DraftProof {
         var reasons=new LinkedHashMap<String,String>();
         String original=Objects.toString(line.get("originalText"),"");
         String text=required(line,"text");
+        if(Boolean.TRUE.equals(line.get("scopeChanged")))reasons.put("SCOPE_CHANGED","已更换核验范围，请按新范围重新核查。");
         if(Boolean.TRUE.equals(line.get("sourceInvalid")))reasons.put("SOURCE_INVALID","引用依据或修订已失效，请重新核验。");
         if(original.isBlank()) {
             reasons.put("NO_VERIFIED_SOURCE","尚未绑定可采用的终检依据。");

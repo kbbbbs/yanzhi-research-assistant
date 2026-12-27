@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 MIB = 1024 * 1024
-LIMIT = 500 * MIB
+LIMIT = 500_000_000
 BOUNDARY = b"research-p0-limit-fixture"
 END = b"--" + BOUNDARY + b"--\r\n"
 
@@ -157,7 +157,7 @@ def run(work, project, token, api, ok, expect, report, checkpoint):
     expect(wire_size(parts) == LIMIT + 1, "oversized HTTP entity setup")
     status, _ = submit(project, token, parts, chunked=True)
     save("requestOver", status=status, entityBytes=wire_size(parts), chunked=True, counts=counts())
-    expect(400 <= status < 500 and counts() == [0,0], "500 MiB plus one must reject whole request")
+    expect(status == 413 and counts() == [0,0], "500 MB plus one must reject whole request")
 
     pdf(balance, 1, remaining)
     expect(wire_size(parts) == LIMIT, "exact HTTP entity setup")
@@ -166,7 +166,7 @@ def run(work, project, token, api, ok, expect, report, checkpoint):
     save("requestExact", status=status, entityBytes=wire_size(parts), pdfBytes=doc.stat().st_size,
          textBytes=txt.stat().st_size, receipts=labels, counts=counts())
     expect(status == 200 and labels == ["ACCEPTED","DUPLICATE","ACCEPTED","ACCEPTED"]
-           and counts() == [3,3], "500 MiB request with exact individual limits")
+           and counts() == [3,3], "500 MB request with exact individual limits")
     status, body = submit(project, token, fifty)
     labels = [r["status"] for r in body.get("receipts", [])]
     save("files50", status=status, submitted=len(fifty), receipts=labels, counts=counts())

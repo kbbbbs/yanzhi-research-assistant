@@ -86,6 +86,12 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             launch.validate(self.spec, CID, IMAGE, self.paths, scenario="intake")
 
+    def test_default_profile_does_not_accept_the_native_first_command(self):
+        self.spec["Config"]["Cmd"] = ["-I","-B","/runner/paper_http_probe.py","--real-default"]
+        launch.validate(self.spec, CID, IMAGE, self.paths, scenario="real-default")
+        with self.assertRaises(ValueError):
+            launch.validate(self.spec, CID, IMAGE, self.paths, scenario="real-scope")
+
     def test_unapproved_mount_or_entrypoint_never_runs(self):
         for change in ("socket", "source", "write", "command", "other", "running"):
             spec = deepcopy(self.spec)

@@ -21,9 +21,10 @@ class ResearchPageCacheTest {
     ResearchStore store;
     ResearchDocuments documents;
     String project;
+    DriverManagerDataSource database;
 
     @BeforeEach void setup() {
-        var database = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        database = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
         store = new ResearchStore(new JdbcTemplate(database), new ObjectMapper(), temp.toString());
         store.initialize();
         documents = new ResearchDocuments(store, mock(ResearchModel.class), new RuntimeModelProperties(), new ObjectMapper(), new GrobidAdapter(""));
@@ -77,6 +78,82 @@ class ResearchPageCacheTest {
         assertFalse(refreshed.containsKey("lines"));
         assertEquals("READY", upgraded.get("status"));
         assertEquals(1, ((List<?>) upgraded.get("references")).size());
+    }
+
+    private ResearchTasks.TaskContext cancellingAt(int progress) {
+        var task=mock(ResearchTasks.TaskContext.class);
+        var cancelled=new java.util.concurrent.atomic.AtomicBoolean();
+        store.beginWork(cancelled::get);
+        org.mockito.Mockito.doAnswer(call -> {
+            cancelled.set(true);
+            throw new java.util.concurrent.CancellationException();
+        }).when(task).checkpoint(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(progress));
+        return task;
+    }
+
+    @Test void cancelledInitialParseLeavesUploadRetryable() {
+        var paper=documents.upload(project,"trial.txt",new ByteArrayInputStream("An independent parsing task.".getBytes(StandardCharsets.UTF_8)));
+        String id=paper.get("id").toString();
+        try {
+            var task=cancellingAt(20);
+            assertThrows(java.util.concurrent.CancellationException.class,()->documents.parse(project,id,task));
+        } finally { store.endWork(); }
+        assertEquals("UPLOADED",store.get(project,"paper",id).get("status"));
+        assertEquals("READY",documents.parse(project,id).get("status"));
+    }
+
+    @Test void cancelledReparseKeepsPublishedPaperIndexAndPage() throws Exception {
+        String id=source().get("id").toString();
+        var original=store.get(project,"paper",id);
+        var page=documents.page(project,id,1);
+        try {
+            var task=cancellingAt(78);
+            assertThrows(java.util.concurrent.CancellationException.class,()->documents.reparse(project,id,task));
+        } finally { store.endWork(); }
+        var retained=store.get(project,"paper",id);
+        assertAll(
+            ()->assertEquals("READY",retained.get("status")),
+            ()->assertEquals(original.get("parseRevision"),retained.get("parseRevision")),
+            ()->assertEquals(original.get("indexVersion"),retained.get("indexVersion")),
+            ()->assertEquals(original.get("blocks"),retained.get("blocks")),
+            ()->assertEquals(page.get("parseRevision"),documents.page(project,id,1).get("parseRevision")));
+        assertEquals(2,documents.reparse(project,id,null).get("parseRevision"));
+    }
+
+    @Test void lateReparseCannotPublishOverNewerRevision() throws Exception {
+        String id=source().get("id").toString();
+        var older=store.get(project,"paper",id);
+        documents.reparse(project,id,null);
+        var current=store.get(project,"paper",id);
+        var page=documents.page(project,id,1);
+        var error=assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                ()->store.publishParse(project,id,older,"late-history",Map.of(pageId(id),Map.of("parseRevision",99))));
+        assertEquals(409,error.getStatusCode().value());
+        assertEquals(current,store.get(project,"paper",id));
+        assertEquals(page,documents.page(project,id,1));
+    }
+
+    @Test void cancellationInsidePublishRollsBackPageSnapshotAndPaperTogether() throws Exception {
+        String id=source().get("id").toString();
+        var original=store.get(project,"paper",id);
+        var page=documents.page(project,id,1);
+        var interceptor=new org.springframework.transaction.interceptor.TransactionInterceptor();
+        interceptor.setTransactionManager(new org.springframework.jdbc.datasource.DataSourceTransactionManager(database));
+        interceptor.setTransactionAttributeSource(new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource());
+        var factory=new org.springframework.aop.framework.ProxyFactory(store);
+        factory.addAdvice(interceptor);
+        var transactional=(ResearchStore)factory.getProxy();
+        var next=new LinkedHashMap<>(original);
+        next.put("parseRevision",2);
+        // Observe the tentative update on the transaction connection, then cancel before commit.
+        store.beginWork(()->Integer.valueOf(2).equals(store.get(project,"paper",id).get("parseRevision")));
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class,()->transactional.publishParse(
+                    project,id,next,"test-history",Map.of(pageId(id),Map.of("parseRevision",2))));
+        } finally { store.endWork(); }
+        assertEquals(original,store.get(project,"paper",id));
+        assertEquals(page,documents.page(project,id,1));
+        assertTrue(store.list(project,"paper_revision").isEmpty());
     }
 
     @Test void explicitReparseSnapshotsCurrentStructureWithoutChangingParserIdentity() throws Exception {

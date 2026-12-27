@@ -1,12 +1,10 @@
 package com.cupk.research.documents;
 
-import com.cupk.aiacademy.model.RuntimeModelProperties;
 import com.cupk.aiacademy.rag.ocr.OcrModelClient;
 import com.cupk.aiacademy.rag.ocr.OcrResultNormalizer;
 import com.cupk.aiacademy.rag.visual.VisualCropper;
 import com.cupk.research.core.ResearchStore;
 import com.cupk.research.core.ResearchTasks;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -21,19 +19,24 @@ import java.util.concurrent.CancellationException;
 public class ResearchPageOcrRepair {
     private final ResearchStore store;
     private final ResearchDocuments documents;
-    private final OcrModelClient ocr;
+    private final java.util.function.Function<byte[], OcrModelClient.Recognition> recognize;
     private final VisualCropper cropper;
 
     @Autowired
-    public ResearchPageOcrRepair(ResearchStore store, ResearchDocuments documents,
-                                 RuntimeModelProperties properties, ObjectMapper json) {
-        this(store, documents, new OcrModelClient(properties, json), new VisualCropper());
+    public ResearchPageOcrRepair(ResearchStore store, ResearchDocuments documents) {
+        this(store, documents, documents::recognizeDocument, new VisualCropper());
     }
 
     ResearchPageOcrRepair(ResearchStore store, ResearchDocuments documents, OcrModelClient ocr, VisualCropper cropper) {
+        this(store, documents, image -> ocr.recognizeDocument(image, "image/png"), cropper);
+    }
+
+    private ResearchPageOcrRepair(ResearchStore store, ResearchDocuments documents,
+                                  java.util.function.Function<byte[], OcrModelClient.Recognition> recognize,
+                                  VisualCropper cropper) {
         this.store = store;
         this.documents = documents;
-        this.ocr = ocr;
+        this.recognize = recognize;
         this.cropper = cropper;
     }
 
@@ -73,7 +76,7 @@ public class ResearchPageOcrRepair {
         if (!cached) {
             var image = cropper.crop(documents.pageImage(project, paperId, pageNo), bbox);
             checkpoint(task, "识别所选原页区域", 20);
-            var recognition = ocr.recognizeDocument(image.png(), "image/png");
+            var recognition = recognize.apply(image.png());
             checkpoint(task, "核对区域识别结果", 50);
             if (recognition.errorCode() != null) throw new IllegalStateException(recognition.errorCode());
             String text = new OcrResultNormalizer().normalize(recognition.rawText()).text();

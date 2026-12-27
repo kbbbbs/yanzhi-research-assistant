@@ -1,0 +1,27 @@
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+*.local
+*.private
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+**/data/
+**/target/
+**/dist/
+**/node_modules/
+**/test-results/
+**/playwright-report/
+**/__pycache__/
+**/.venv/
+*.log
+*.pyc
+*.class
+*.jar
+*.mv.db
+.idea/
+.vscode/
+.DS_Store

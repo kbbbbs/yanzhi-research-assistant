@@ -17,8 +17,9 @@ spring:
     multipart:
       # Keep the request guard here. The intake service rejects each oversized
       # part separately (PDF 200 MiB, text 20 MiB) and preserves valid siblings.
-      max-file-size: 500MB
-      max-request-size: 500MB
+      # Count the multipart body including boundaries and part headers, even for chunked requests.
+      max-file-size: 500000000B
+      max-request-size: 500000000B
       file-size-threshold: 0
   ai:
     openai:

@@ -68,6 +68,20 @@ export function splitQuestions(item) {
     },
   }));
 }
+export function mergeSources(sources) {
+  const byAnchor = new Map();
+  for (const source of sources) {
+    const { versionId, parseRev, blockId, page, start, end } = source.anchor;
+    const key = JSON.stringify([versionId, parseRev, blockId, page, start, end]);
+    const previous = byAnchor.get(key);
+    if (previous && previous.quote !== source.quote)
+      throw new Error("同一位置的原文不一致，请重新选取。");
+    if (previous?.translation && source.translation && previous.translation !== source.translation)
+      throw new Error("同一原文存在不同参考译文，请分别保留或重新选取。");
+    if (!previous || !previous.translation) byAnchor.set(key, source);
+  }
+  return [...byAnchor.values()];
+}
 export function fields({ claimType, quantifier, conditions }) {
   const required = [
     "object",
@@ -162,7 +176,12 @@ export function serialize(item, ids, draft = false) {
     claimType,
     quantifier,
     conditions,
-    origins: sources.map((s) => s.anchor),
+    origins: sources.map(({ anchor, translation }) => {
+      if (translation === undefined || translation === "") return { ...anchor };
+      if (typeof translation !== "string" || !translation.trim() || Array.from(translation).length > 4000)
+        throw new Error("每段参考译文须为 1 至 4000 个字符，请重新选取。");
+      return { ...anchor, translation };
+    }),
   };
 }
 export function eligibility(d, scopeValid) {

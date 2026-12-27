@@ -1,5 +1,5 @@
 <template>
-  <div class="writing-entry">
+  <div v-if="!standalone" class="writing-entry">
     <button
       type="button"
       class="launch"
@@ -10,13 +10,30 @@
     </button>
     <span v-if="!opened">按本次核验范围创建或继续编辑草稿</span>
   </div>
-  <section v-if="opened" class="verified-writing" aria-label="核验草稿">
+  <section
+    v-if="opened"
+    class="verified-writing"
+    aria-label="核验草稿"
+    data-testid="draft-editor"
+  >
     <header>
       <div>
         <strong>核验草稿</strong>
-        <p>范围 {{ result.scopeId }} · 仅使用本次终检通过的句子</p>
+        <p>
+          {{
+            historical
+              ? "历史修订 · 只读"
+              : archive
+                ? "当前范围只读"
+                : "仅采用来源核对通过的句子"
+          }}
+        </p>
+        <details class="scope-proof">
+          <summary>核验范围</summary>
+          <small>{{ result.scopeId }}</small>
+        </details>
       </div>
-      <label class="field"
+      <label v-if="!standalone" class="field"
         >选择草稿
         <select
           aria-label="选择草稿"
@@ -26,7 +43,9 @@
           "
           @change="loadDraft($event.target.value)"
         >
-          <option value="">新建草稿</option>
+          <option value="" :disabled="archive">
+            {{ archive ? "请选择已有草稿" : "新建草稿" }}
+          </option>
           <option v-for="d in inventory" :key="d.draftId" :value="d.draftId">
             {{ d.title }} · 版本 {{ d.draftRev }}
           </option>
@@ -35,7 +54,22 @@
     </header>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
-    <section v-if="!draft" class="compose">
+    <ReviewOutline
+      v-if="canReview"
+      :project-id="projectId"
+      :user-id="userId"
+      :run="result"
+      :fields="fields"
+      :draft="draft"
+      :disabled="locked || dirty || !!preview || !!undoChanges"
+      @active="reviewBusy = $event"
+      @back="$emit('back', $event)"
+      @append="appendReview"
+    />
+    <p v-if="!draft && archive" class="notice">
+      历史范围仅供复查，请选择已保存的稿件。
+    </p>
+    <section v-else-if="!draft" class="compose">
       <label class="field"
         >草稿标题<input
           v-model="fields.title"
@@ -127,6 +161,7 @@
           >查看修订
           <select
             aria-label="查看修订"
+            data-testid="draft-history"
             :value="draft.draftRev"
             :disabled="locked || dirty || !!conflict || !!recovery"
             @change="loadDraft(draft.draftId, +$event.target.value)"
@@ -141,6 +176,29 @@
           </select>
         </label>
       </header>
+      <section
+        v-if="draft.copyOf"
+        data-testid="draft-provenance"
+        class="notice"
+      >
+        <strong
+          >来源 · {{ draft.copyOf.title }} · 版本
+          {{ draft.copyOf.draftRev }}</strong
+        >
+        <p>
+          {{
+            draft.copyOf.scopeId === draft.scopeId
+              ? "沿用原稿范围，已重新检查来源。"
+              : "范围已变更，需在当前范围重新核验。"
+          }}
+          未解决 {{ draft.reviewIssues?.length || 0 }} 项。
+        </p>
+        <ol v-if="draft.reviewIssues?.length">
+          <li v-for="issue in draft.reviewIssues" :key="issue.lineId">
+            {{ issue.message }}
+          </li>
+        </ol>
+      </section>
       <p v-if="historical" class="notice">
         历史快照仅供回看，保留当时的核验标记。<button
           @click="loadDraft(draft.draftId)"
@@ -156,7 +214,11 @@
         </ol>
         <div class="actions">
           <button @click="downloadDraft">保存本地副本</button
-          ><button @click="discardConflict">
+          ><button
+            data-testid="draft-load-latest"
+            @click="discardConflict"
+            :disabled="locked"
+          >
             放弃本地修改并读取服务器版本
           </button>
         </div>
@@ -171,15 +233,71 @@
         <div class="actions">
           <button
             @click="restore"
-            :disabled="recovery.draftRev !== draft.draftRev"
+            :disabled="
+              locked || archive || recovery.draftRev !== draft.draftRev
+            "
           >
             恢复到编辑区
           </button>
           <button @click="downloadDraft(recovery.rows)">保存本地副本</button>
-          <button @click="discardCache">放弃本地副本</button>
+          <button :disabled="locked" @click="discardCache">放弃本地副本</button>
         </div>
       </section>
-      <section v-if="!historical && !conflict && !recovery" class="adoption">
+      <div class="actions" v-if="!copyForm">
+        <button
+          type="button"
+          data-testid="draft-copy"
+          @click="prepareCopy"
+          :disabled="locked || (dirty && !conflict)"
+        >
+          {{ copyLabel }}
+        </button>
+        <small v-if="historical || conflict || recovery"
+          >另存后原稿及其历史保持不变。</small
+        >
+      </div>
+      <section class="preview" v-else aria-label="另存草稿">
+        <strong>{{ copyLabel }} · 来源版本 {{ copyForm.sourceRev }}</strong>
+        <label class="field"
+          >副本标题
+          <input
+            :disabled="locked"
+            type="text"
+            v-model="copyForm.title"
+            data-testid="draft-copy-title"
+            maxlength="200"
+          />
+        </label>
+        <p v-if="targetScopeId && targetScopeId !== draft.scopeId">
+          将另存到新范围，所有正文和图注都要重新核验。原稿不会改动。
+        </p>
+        <p v-else>保留原稿，新稿将重新检查每条来源。失效句标为待核。</p>
+        <div class="actions">
+          <button type="button" @click="copyForm = null" :disabled="locked">
+            取消另存
+          </button>
+          <button
+            type="button"
+            class="primary"
+            @click="confirmCopy"
+            data-testid="draft-copy-confirm"
+            :disabled="locked || !copyForm.title.trim()"
+          >
+            确认另存
+          </button>
+        </div>
+      </section>
+      <section
+        v-if="
+          !archive &&
+          !historical &&
+          !conflict &&
+          !recovery &&
+          !copyForm &&
+          !result.question
+        "
+        class="adoption"
+      >
         <strong>选取核验句</strong>
         <p v-if="!choices.length">
           本次没有可直接采用的句子。请复核范围及来源，仍可编辑工作稿。
@@ -271,11 +389,12 @@
       </section>
       <div class="actions">
         <strong>正文 · {{ rows.length }} 句</strong>
-        <span v-if="!historical">{{
+        <span v-if="!historical && !archive">{{
           saving ? "正在保存…" : dirty ? "修改待保存" : "已同步"
         }}</span>
         <button
           v-if="
+            !archive &&
             !historical &&
             (draft.lastInsertion?.length || draft.undoPreview?.items?.length)
           "
@@ -322,7 +441,13 @@
         class="review-notice"
       >
         手改内容保留待核。请对照本次判定和证据，重新选取通过终检的句子。
-        <button type="button" @click="$emit('review')">回到核验</button>
+        <button
+          v-if="!standalone && !archive"
+          type="button"
+          @click="$emit('review')"
+        >
+          回到核验
+        </button>
       </div>
       <p v-if="!rows.length">正文为空，可选取核验句或手动添加待核内容。</p>
       <section v-for="(line, i) of rows" :key="line.localId" class="editor-row">
@@ -331,8 +456,31 @@
           <span :class="actualStatus(line, draft)">{{
             statusText[actualStatus(line, draft)]
           }}</span>
+          <select
+            class="kind"
+            data-testid="draft-kind"
+            :aria-label="'第 ' + (i + 1) + ' 句类型'"
+            :disabled="readOnly || !!line.figure"
+            :title="line.figure ? '插图与图注绑定，不能改为正文' : undefined"
+            :value="line.kind || 'BODY'"
+            @change="
+              line.kind = $event.target.value;
+              markEdit();
+            "
+          >
+            <option value="BODY">正文</option>
+            <option value="CAPTION">图注</option>
+          </select>
+          <small v-if="citationNumbers(line).length"
+            >引用
+            {{
+              citationNumbers(line)
+                .map((n) => "[" + n + "]")
+                .join(" ")
+            }}</small
+          >
           <button
-            v-if="!historical"
+            v-if="!historical && !archive"
             :disabled="readOnly"
             @click="removeLine(i)"
             :aria-label="'删除第 ' + (i + 1) + ' 句'"
@@ -340,6 +488,13 @@
             删除
           </button>
         </div>
+        <DraftFigure
+          v-if="
+            line.figure && projectId === editorProject && userId === editorUser
+          "
+          :figure="line.figure"
+          :project-id="projectId"
+        />
         <textarea
           :id="'draft-' + line.localId"
           :aria-label="'第 ' + (i + 1) + ' 句'"
@@ -355,14 +510,14 @@
           </p>
         </div>
         <button
-          v-if="!historical && matchFor(line)"
+          v-if="!archive && !historical && matchFor(line)"
           :disabled="locked || dirty || readOnly || !!preview"
           @click="previewRecheck(line)"
         >
           预览原位重核
         </button>
       </section>
-      <div class="actions" v-if="!historical">
+      <div class="actions" v-if="!historical && !archive">
         <button @click="addLine" :disabled="readOnly">新增待核句</button>
         <button
           @click="saveDraft"
@@ -375,15 +530,34 @@
           撤回未保存修改
         </button>
       </div>
-      <details v-if="draft.referenceIds?.length">
-        <summary>已保存的书目 · {{ draft.referenceIds.length }} 项</summary>
+      <details v-if="bibliography.length" class="bibliography">
+        <summary>
+          {{ dirty ? "当前书目" : "已保存的书目" }} ·
+          {{ bibliography.length }} 项
+        </summary>
         <ol>
-          <li v-for="id in draft.referenceIds" :key="id">
-            {{ draft.references?.find((r) => r.workId === id)?.title || id }}
+          <li
+            v-for="ref in bibliography"
+            :key="ref.workId"
+            data-testid="draft-reference"
+          >
+            <strong>{{ ref.title || ref.workId }}</strong>
+            <div v-for="(loc, j) in ref.locations" :key="j" class="cite-place">
+              <button
+                v-if="loc.blockId && loc.quote"
+                :disabled="locked || dirty || !!conflict || !!recovery"
+                type="button"
+                @click="$emit('back', { anchor: loc, quote: loc.quote })"
+              >
+                原文 · 第 {{ loc.page || "?" }} 页 · 解析 {{ loc.parseRev }}
+              </button>
+              <small>版本 {{ loc.versionId }}</small>
+              <blockquote v-if="loc.quote">{{ loc.quote }}</blockquote>
+            </div>
           </li>
         </ol>
       </details>
-      <section v-if="!historical" class="exports">
+      <section v-if="!archive && !historical" class="exports">
         <strong>导出预检</strong>
         <p>工作稿保留并标注待核内容。核验稿仅保留有效正文和对应来源。</p>
         <div class="actions">
@@ -435,6 +609,8 @@
 <script setup>
 import { ref, computed, onBeforeUnmount, onMounted, watch } from "vue";
 import { request, download, downloadText } from "./api.js";
+import ReviewOutline from "./ReviewOutline.vue";
+import DraftFigure from "./DraftFigure.vue";
 import {
   newDraft,
   candidateRows,
@@ -443,18 +619,26 @@ import {
   editPayload,
   actualStatus,
   reconcile,
+  restoreWritingRows,
+  copyRequest,
+  localReferences,
+  canEditHistory,
 } from "./verifiedWriting.js";
 
-defineEmits(["review"]);
+const emit = defineEmits(["review", "back", "copied"]);
 const props = defineProps({
   result: Object,
   initialDraft: String,
   initialCompose: Boolean,
-  records: Array,
+  standalone: Boolean,
+  targetScopeId: String,
+  records: { type: Array, default: () => [] },
   projectId: String,
   userId: [String, Number],
 });
-const root = "/projects/" + encodeURIComponent(props.projectId) + "/drafts";
+const editorProject = props.projectId,
+  editorUser = props.userId;
+const root = "/projects/" + encodeURIComponent(editorProject) + "/drafts";
 const path = (id) => root + "/" + encodeURIComponent(id);
 const baseKey =
   "research-writing:" +
@@ -540,16 +724,157 @@ const latestRev = ref(0),
 const historical = computed(
   () => draft.value && draft.value.draftRev < latestRev.value,
 );
+const archive = computed(() => !canEditHistory(props.result, false));
+const reviewBusy = ref(false);
+const editorReady = ref(false);
+const copyForm = ref(null);
+const canReview = computed(
+  () =>
+    !archive.value &&
+    !historical.value &&
+    !conflict.value &&
+    !recovery.value &&
+    !copyForm.value &&
+    !!props.result.runId &&
+    editorReady.value,
+);
+const copyLabel = computed(() =>
+  conflict.value || recovery.value
+    ? "另存本地修改"
+    : historical.value
+      ? "恢复为新草稿"
+      : "另存新稿",
+);
+const bibliography = computed(() => {
+  const d = draft.value;
+  if (!d) return [];
+  if (d.references?.some((r) => Array.isArray(r.locations)))
+    return localReferences(d, rows.value);
+  // Older receipts contain only the ordered IDs. Do not infer links for changed text.
+  if (dirty.value) return [];
+  return (d.referenceIds || []).map(
+    (workId) => d.references?.find((r) => r.workId === workId) || { workId },
+  );
+});
+function citationNumbers(line) {
+  if (actualStatus(line, draft.value) !== "VERIFIED") return [];
+  const ids =
+    draft.value.lines.find((l) => l.lineId === line.lineId)?.evidenceIds || [];
+  return bibliography.value.flatMap((ref, i) =>
+    ref.locations?.some((loc) => ids.includes(loc.evidenceId)) ? [i + 1] : [],
+  );
+}
+function appendReview(body) {
+  if (!body?.trim() || !canReview.value || locked.value || dirty.value) return;
+  if (!draft.value) {
+    fields.value.body = [fields.value.body, body].filter(Boolean).join("\n\n");
+    restored.value = true;
+  } else {
+    const additions = body
+      .split(/\n\s*\n/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    rows.value.push(
+      ...additions.map((text) => rowWithId({ text, kind: "BODY" })),
+    );
+    markEdit();
+  }
+}
+function prepareCopy() {
+  if (!draft.value || locked.value || (dirty.value && !conflict.value)) return;
+  clearSignals();
+  preview.value = null;
+  report.value = null;
+  undoChanges.value = null;
+  const title =
+    Array.from(draft.value.title || "草稿")
+      .slice(0, 192)
+      .join("") + " · 副本";
+  copyForm.value = {
+    title,
+    sourceRev: recovery.value?.draftRev ?? draft.value.draftRev,
+  };
+}
+function confirmCopy() {
+  const form = copyForm.value,
+    d = draft.value;
+  if (!form || !d || locked.value) return;
+  perform(async () => {
+    const local =
+      recovery.value ||
+      (conflict.value && dirty.value
+        ? { draftRev: d.draftRev, rows: rows.value }
+        : null);
+    const body = copyRequest(d, form.title, local, props.targetScopeId);
+    if (body.draftRev !== form.sourceRev)
+      throw new Error("来源版本已变化，请重新选择。");
+    const url = path(d.draftId) + "/copy";
+    const signature = JSON.stringify([url, body]);
+    if (!receipts.has(signature)) receipts.set(signature, crypto.randomUUID());
+    const receipt = await request(url, {
+      method: "POST",
+      headers: { "Idempotency-Key": receipts.get(signature) },
+      body,
+    });
+    if (!active) return;
+    if (receipt.state === "PENDING")
+      throw new Error("副本正在生成，稍后请再次确认同一操作。");
+    if (
+      !receipt.draftId ||
+      receipt.draftId === d.draftId ||
+      receipt.scopeId !== (body.scopeId || d.scopeId)
+    )
+      throw new Error("副本回执异常，已保留原稿。");
+    const saved = await details(receipt.draftId);
+    if (!active) return;
+    if (saved.scopeId !== receipt.scopeId || saved.draftId !== receipt.draftId)
+      throw new Error("副本范围已变化，请重新查看。");
+    receipts.delete(signature);
+    if (local) discardCache();
+    copyForm.value = null;
+    if (saved.scopeId === props.result.scopeId) setDraft(saved);
+    else {
+      // Keep the source read-only; its lines must never be edited/saved under a new scope.
+      rows.value = d.lines.map(rowWithId);
+      conflict.value = null;
+    }
+    message.value = "已另存为新稿，原稿与历史版本保留。";
+    emit("copied", { ...receipt, title: saved.title });
+  });
+}
+watch(
+  () => props.targetScopeId,
+  () => {
+    copyForm.value = null;
+  },
+);
+async function flush() {
+  if (
+    busy.value ||
+    reviewBusy.value ||
+    compositionPending.value ||
+    recovery.value ||
+    conflict.value
+  )
+    return false;
+  return await saveDraft();
+}
 const choices = computed(() => candidateRows(props.records, props.result));
 const selected = computed(() =>
   choices.value
     .map((c) => c.decision)
     .filter((d) => selection.value.includes(d.sentenceId)),
 );
-const locked = computed(() => busy.value || saving.value);
+const locked = computed(() => busy.value || saving.value || reviewBusy.value);
 const readOnly = computed(
   () =>
-    busy.value || !!historical.value || !!conflict.value || !!recovery.value,
+    busy.value ||
+    reviewBusy.value ||
+    archive.value ||
+    !!copyForm.value ||
+    !!historical.value ||
+    !!conflict.value ||
+    !!recovery.value,
 );
 const dirty = computed(
   () =>
@@ -558,7 +883,8 @@ const dirty = computed(
       rows.value.some(
         (l, i) =>
           l.lineId !== draft.value.lines[i]?.lineId ||
-          l.text !== draft.value.lines[i]?.text,
+          l.text !== draft.value.lines[i]?.text ||
+          (l.kind || "BODY") !== (draft.value.lines[i]?.kind || "BODY"),
       )),
 );
 const alreadyWritten = (text) =>
@@ -689,7 +1015,7 @@ function restoreComposition() {
 watch(fields, persistComposition, { deep: true, flush: "sync" });
 
 onMounted(() => {
-  if (props.initialDraft || props.initialCompose)
+  if (props.standalone || props.initialDraft || props.initialCompose)
     openEditor(props.initialDraft);
 });
 function openEditor(resumeId) {
@@ -705,8 +1031,13 @@ function openEditor(resumeId) {
       if (!entries.some((item) => item.draftId === resumeId))
         throw new Error("该内容不可用");
       await readDraft(resumeId);
-    } else if (!restoreComposition() && entries.length && !props.initialCompose)
+    } else if (
+      (archive.value || !restoreComposition()) &&
+      entries.length &&
+      !props.initialCompose
+    )
       await readDraft(entries[0].draftId);
+    if (active) editorReady.value = true;
   });
 }
 function setDraft(value, isHistory = false) {
@@ -714,6 +1045,8 @@ function setDraft(value, isHistory = false) {
   if (value.scopeId !== props.result.scopeId)
     throw new Error("草稿与核验范围不一致。");
   undoChanges.value = null;
+  copyForm.value = null;
+  recovery.value = null;
   draft.value = value;
   rows.value = value.lines.map(rowWithId);
   conflict.value = null;
@@ -734,6 +1067,7 @@ function setDraft(value, isHistory = false) {
 }
 async function readDraft(id, rev) {
   if (!id) {
+    copyForm.value = null;
     draft.value = null;
     rows.value = [];
     report.value = null;
@@ -754,7 +1088,8 @@ async function readDraft(id, rev) {
   }
 }
 function loadDraft(id, rev) {
-  if (!dirty.value && !recovery.value) perform(() => readDraft(id, rev));
+  if (!dirty.value && !recovery.value && !locked.value)
+    perform(() => readDraft(id, rev));
 }
 function create() {
   perform(async () => {
@@ -807,6 +1142,7 @@ function confirmInsert() {
   });
 }
 function discardCache() {
+  copyForm.value = null;
   recovery.value = null;
   try {
     sessionStorage.removeItem(cacheKey());
@@ -823,7 +1159,10 @@ function cache() {
   try {
     sessionStorage.setItem(
       cacheKey(),
-      JSON.stringify({ draftRev: draft.value.draftRev, rows: rows.value }),
+      JSON.stringify({
+        draftRev: draft.value.draftRev,
+        rows: rows.value.map(({ figure, ...edit }) => edit),
+      }),
     );
   } catch {
     error.value = "本地暂存失败，请及时保存修改。";
@@ -831,8 +1170,9 @@ function cache() {
 }
 function restore() {
   if (recovery.value?.draftRev !== draft.value.draftRev) return;
-  rows.value = recovery.value.rows;
+  rows.value = restoreWritingRows(draft.value, recovery.value.rows);
   recovery.value = null;
+  copyForm.value = null;
   message.value = "已恢复本地编辑，检查后请手动保存。";
 }
 function markEdit() {
@@ -843,7 +1183,7 @@ function markEdit() {
   preview.value = null;
   after.value = "";
   cache();
-  if (dirty.value) timer = setTimeout(saveDraft, 1800);
+  if (dirty.value) timer = setTimeout(saveDraft, 900);
 }
 function addLine() {
   rows.value.push(rowWithId({ text: "" }));
@@ -898,6 +1238,7 @@ async function saveLoop() {
       draft.value = {
         ...saved,
         title: d.title,
+        copyOf: saved.copyOf || d.copyOf,
         lastInsertion: saved.lastInsertion || [],
         references: saved.references || d.references,
       };
@@ -916,7 +1257,9 @@ async function saveLoop() {
       // the editor. A user may already have typed their next change.
       if (
         !dirty.value &&
-        (d.lastInsertion?.length ||
+        (d.copyOf ||
+          d.references?.length ||
+          d.lastInsertion?.length ||
           saved.lines.some((l) => l.status !== "VERIFIED"))
       ) {
         try {
@@ -970,6 +1313,7 @@ function issueFor(line) {
   return draft.value?.reviewIssues?.find((item) => item.lineId === line.lineId);
 }
 function matchFor(line) {
+  if (line.figure) return;
   if (!["UNVERIFIED", "INVALIDATED"].includes(line.status)) return;
   return choices.value.find(({ decision }) => decision.sentence === line.text)
     ?.decision;
@@ -1101,6 +1445,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", guard);
 });
 defineExpose({
+  flush,
   saveDraft,
   downloadDraft,
   pendingComposition: () => compositionPending.value,
@@ -1109,6 +1454,37 @@ defineExpose({
 });
 </script>
 <style scoped>
+select.kind {
+  width: auto;
+  min-width: 80px;
+  padding: 4px 8px;
+}
+.scope-proof {
+  font-size: 13px;
+  color: #446a5b;
+}
+.cite-place {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.cite-place blockquote {
+  margin: 0;
+  border-left: 3px solid #bdd7cf;
+  padding-left: 10px;
+  color: #385956;
+  font-size: 14px;
+}
+.bibliography ol {
+  padding-inline-start: 25px;
+}
+.bibliography li + li {
+  border-top: 1px solid #cfded8;
+  padding-top: 10px;
+}
+
 .review-notice,
 .assist-preview {
   margin: 12px 0;

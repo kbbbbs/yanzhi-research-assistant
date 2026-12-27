@@ -12,6 +12,13 @@
         {{ result.summary.supported }} / {{ result.summary.total }}</span
       >
     </header>
+    <p v-if="result.planRev">计划修订 {{ result.planRev }}</p>
+    <details v-if="result.initialScopeId">
+      <summary>范围变化 · 初核 {{ result.initialVersions.length }} 份 → 终检 {{ result.versions.length }} 份</summary>
+      <p>S0　{{ result.initialScopeId }}　→　S1　{{ result.scopeId }}</p>
+      <p v-for="v in result.supplement.added" :key="v.versionId">新增版本 {{ v.versionId }} · 解析修订 {{ v.parseRev }}</p>
+      <p>筛查 {{ result.screenedClaimIds.length }} 条命题，重新核验 {{ result.recheckedClaimIds.length }} 条。</p>
+    </details>
     <el-button :loading="exporting" @click="downloadReport">下载核验结果 Markdown</el-button>
     <p v-if="exportError" role="alert">{{ exportError }}</p>
     <div v-if="result.summary?.distribution" class="tags">
@@ -25,13 +32,16 @@
       :key="record.id"
     >
       <h3>命题 {{ i + 1 }}　{{ record.item?.text || record.id }}</h3>
-      <blockquote v-for="(s, k) of record.item?.origins || []" :key="k">
-        {{ s.quote
-        }}<small v-if="s.versionId"
-          >　{{ source(s.versionId) }} ·
-          {{ s.page ? "第 " + s.page + " 页 · " : "" }}{{ s.blockId }}</small
-        >
-      </blockquote>
+      <template v-for="(s, k) of record.item?.origins || []" :key="k">
+        <blockquote>
+          {{ s.quote
+          }}<small v-if="s.versionId"
+            >　{{ source(s.versionId) }} ·
+            {{ s.page ? "第 " + s.page + " 页 · " : "" }}{{ s.blockId }}</small
+          >
+        </blockquote>
+        <p v-if="s.translation">参考译文 · {{ s.translation }}</p>
+      </template>
       <p v-if="record.date">
         起点　{{ record.date.reportedDate || record.date.start || "时间待核"
         }}{{ record.date.end ? " 至 " + record.date.end : "" }}　{{
@@ -92,6 +102,10 @@
           不可采用</span
         >
         <span>终检 · {{ verdicts[record.final.verdict] }}</span>
+        <button type="button" @click="showChanges(record)">对照依据变化</button>
+        <button v-if="result.parentRunId && record.final.previousEvidenceChanges"
+          type="button" @click="showChanges(record, true)">与上次终检对照</button>
+        <small v-else-if="result.parentRunId">缺少同一命题修订的上次对照记录。</small>
       </div>
       <div v-if="record.latest" class="judgment" :class="record.latest.verdict">
         <strong
@@ -110,17 +124,17 @@
         >
       </div>
       <template v-if="record.latest">
-        <p>{{ record.latest.reasonCodes.map(describe).join(" · ") }}</p>
+        <p>{{ decisionReasons(record.latest) }}</p>
         <p
           v-if="eligibility(record.latest, result.scopeValid)"
           class="sentence"
         >
           {{ record.latest.sentence }}
         </p>
-        <p v-if="record.latest.gaps.length" class="gaps">
+        <p v-if="record.latest.gaps?.length" class="gaps">
           还需核对　{{ record.latest.gaps.map(describe).join("、") }}
         </p>
-        <div class="tags" v-if="record.latest.evidenceIds.length">
+        <div class="tags" v-if="record.latest.evidenceIds?.length">
           <button
             v-if="record.latest.verdict === 'CONFLICT'"
             @click="compare(record.latest.evidenceIds, record.id)"
@@ -142,6 +156,42 @@
         >
           <button type="button" class="close" @click="close">收起证据</button>
           <p v-if="error" role="alert">{{ error }}</p>
+          <template v-else-if="focus.changes">
+            <p v-if="!changes">正在核对原文及出处…</p>
+            <section v-else class="history-changes" data-testid="evidence-changes">
+              <h3>新增 {{ changes.added.length }} · 撤回 {{ changes.withdrawn.length }} · 未变化 {{ changes.kept.length }}</h3>
+              <p v-if="changes.previous">上次终检 · 计划修订 {{ changes.previous.planRev }} · 判断修订 {{ changes.before.decisionRev }} · 只读</p>
+              <p>{{ changes.previous ? "上次终检" : "初核" }}判定理由 · {{ decisionReasons(changes.before) }}</p>
+              <p>终检判定理由 · {{ decisionReasons(record.final) }}</p>
+              <p v-if="changes.withdrawn.length" class="gaps">撤回表示本次终检不再列出该依据，旧快照仍可回查。</p>
+              <p v-if="!changes.added.length && !changes.withdrawn.length && !changes.kept.length">
+                两个阶段均未列出依据。
+              </p>
+              <template v-for="(title, group) in changeLabels" :key="group">
+                <details v-if="changes[group].length" :open="group !== 'kept'">
+                  <summary>{{ title }} · {{ changes[group].length }} 条</summary>
+                  <article v-for="row in changes[group]" :key="row.entry.evidenceId" class="check-row">
+                    <strong>{{ source(row.entry.anchor.versionId, row.after ? result : changes.previous || result) }}</strong>
+                    <span v-if="row.entry.anchor.page"> · 第 {{ row.entry.anchor.page }} 页</span>
+                    · 解析修订 {{ row.entry.anchor.parseRev }} · {{ directions[row.entry.direction] }}
+                    <blockquote>{{ row.entry.quote }}</blockquote>
+                    <p v-if="row.entry.conditions">{{ conditionText(row.entry.conditions) }}</p>
+                    <p v-if="group !== 'kept'" class="change-reason" data-testid="change-reason">
+                      {{ changeReason(row, title) }}
+                    </p>
+                    <p>{{ changes.previous ? "上次终检" : "初核" }}记录 · {{ row.initialReason ? describe(row.initialReason) : "未记录核查理由" }}</p>
+                    <p>终检记录 · {{ row.finalReason ? describe(row.finalReason) : "未记录核查理由" }}</p>
+                    <div class="tags">
+                      <button v-if="row.before" type="button" @click="inspect(row.before.evidenceId, record.id, changes.previous)">
+                        {{ changes.previous ? "回查上次终检依据" : "回查初核依据" }}
+                      </button>
+                      <button v-if="row.after" type="button" @click="inspect(row.after.evidenceId, record.id)">回查终检依据</button>
+                    </div>
+                  </article>
+                </details>
+              </template>
+            </section>
+          </template>
           <div v-else-if="focus.comparing" class="opposite">
             <section v-for="dir in ['FOR', 'AGAINST']" :key="dir">
               <h3>{{ directions[dir] }}</h3>
@@ -178,7 +228,7 @@
               {{ roles[evidence.role] }}</strong
             >
             <p>
-              {{ source(evidence.anchor.versionId) }} ·
+              {{ source(evidence.anchor.versionId, focus.previous || result) }} ·
               {{
                 evidence.anchor.page
                   ? "第 " + evidence.anchor.page + " 页 · "
@@ -189,9 +239,11 @@
               }}, {{ evidence.anchor.end }})
             </p>
             <blockquote>{{ evidence.quote }}</blockquote>
-            <button @click="$emit('back', evidence)">定位原文</button>
+            <p v-if="focus.previous">上次终检的冻结摘录 · 只读</p>
+            <button v-else @click="$emit('back', evidence)">定位原文</button>
             <p v-if="evidence.anchor.cell">
               表格　{{ cellText(evidence.anchor.cell) }}
+              <button v-if="!focus.previous" type="button" @click="$emit('plot',evidence)">用该表绘图</button>
             </p>
             <p v-if="evidence.conditions">
               {{ conditionText(evidence.conditions) }}
@@ -260,7 +312,7 @@
             初核 · {{ verdicts[record.initial.verdict] }} · 不可采用 · 后续研究
             {{ record.initial.laterWorkCount }} 项
           </p>
-          <p>{{ record.initial.reasonCodes.map(describe).join(" · ") }}</p>
+          <p>{{ decisionReasons(record.initial) }}</p>
           <p v-for="check in record.initial.checks" :key="check.versionId">
             {{ source(check.versionId) }} ·
             {{ check.checked ? "已核" : "未核" }} · {{ describe(check.reason) }}
@@ -289,6 +341,7 @@
       :initial-draft="initialDraft"
       :initial-compose="initialCompose"
       @review="judgments.focus()"
+      @back="$emit('back', $event)"
       :records="records"
       :result="result"
       :project-id="projectId"
@@ -297,12 +350,14 @@
   </section>
 </template>
 <script setup>
-import { computed, ref, onBeforeUnmount } from "vue";
+import { evidenceScope } from "./supplementScope.js";
+import { compareEvidence } from "./evidenceChanges.js";
+import { computed, ref, shallowRef, watch, onBeforeUnmount } from "vue";
 import { request, downloadText } from "./api.js";
 import { verificationReport } from "./verificationReport.js";
 import { eligibility, labels, choices } from "./verificationClaims.js";
 import VerifiedWriting from "./VerifiedWriting.vue";
-defineEmits(["back"]);
+defineEmits(["back","plot"]);
 const judgments = ref(null);
 const writing = ref(null);
 defineExpose({
@@ -365,6 +420,7 @@ const reasons = {
   NO_BASELINE: "缺少对照基线",
   NO_DIRECT: "没有找到直接依据",
   PAGE_FAILED: "有页面解析失败",
+  BATCH_FAILED: "批次加载失败，未核版本已单独列出",
   TARGET_INCOMPLETE: "指定研究尚未全部核实",
   VERSION_DISAGREEMENT: "同一研究的不同版本结论不一",
   IDENTITY_UNCERTAIN: "研究归属待确认",
@@ -383,15 +439,42 @@ const reasons = {
   DIRECT_SUPPORT: "有直接依据",
 };
 const describe = (k) => reasons[k] || k;
-const source = (id) =>
-  props.result.preparation?.find((p) => p.versionId === id)?.title || id;
+const decisionReasons = d => d.reasonCodes?.map(describe).join(" · ") || "未记录判定理由";
+const source = (id, snapshot = props.result) =>
+  snapshot.preparation?.find((p) => p.versionId === id)?.title || id;
+const transitionReasons = {
+  VERSION_ADDED: "本次纳入该文献版本，摘录随版本加入核验范围。",
+  VERSION_REMOVED: "本次未纳入该文献版本，摘录退出核验范围。",
+  DIRECTION_CHANGED: "同一原文位置的证据方向发生变化。",
+  CONDITIONS_CHANGED: "同一原文位置对应的实验条件发生变化。",
+  ROLE_CHANGED: "同一原文位置的证据用途发生变化。",
+  QUOTE_CHANGED: "同一原文位置的摘录发生变化。",
+  SOURCE_METADATA_CHANGED: "同一原文位置的来源信息发生变化。",
+  INCLUDED_ON_RECHECK: "复核时首次列出这条摘录，未记录更具体的成因。",
+  ABSENT_ON_RECHECK: "复核时未再列出这条摘录，未记录更具体的成因。",
+};
+const gates = {
+  PRIOR: "该文献早于研究问题",
+  SAME_WORK: "该文献属于同一研究",
+  NOT_TARGET: "该版本不属于指定对象",
+  BATCH_FAILED: "该批文献未能读取",
+  PAGE_TIMEOUT: "关键页读取超时",
+};
+function changeReason(row, title) {
+  const gate = gates[row.reason];
+  const reason = gate
+    ? (row.after ? "原先未纳入的原因" : "本次未纳入的原因") + " · " + gate
+    : transitionReasons[row.reason];
+  return reason ? title + "原因 · " + reason
+    : "未记录单条依据的" + title + "原因，以下仅列文献核查理由。";
+}
 const conditionText = (c) =>
   Object.entries(c)
     .map(
       ([k, v]) =>
         (labels[k] || k) +
         " " +
-        (Array.isArray(v) ? v.map(source).join("、") : choices[k]?.[v] || v),
+        (Array.isArray(v) ? v.map(id => source(id)).join("、") : choices[k]?.[v] || v),
     )
     .join(" · ");
 const cellText = (c) =>
@@ -452,37 +535,72 @@ const records = computed(() => {
 const evidence = ref(null),
   focus = ref(null),
   error = ref("");
+const changes = shallowRef(null);
+const changeLabels = { added: "新增", withdrawn: "撤回", kept: "未变化" };
 let epoch = 0;
 const sides = ref({ FOR: [], AGAINST: [] }),
   reading = ref(false);
 function close() {
   epoch++;
+  changes.value = null;
   focus.value = null;
   evidence.value = null;
   error.value = "";
 }
-async function inspect(id, claim) {
+watch([() => props.projectId, () => props.result], close);
+
+async function showChanges({ id, initial, final }, linked = false) {
   close();
   const ticket = epoch;
-  focus.value = { id, claim };
+  focus.value = { claim: id, changes: true };
+  const current = () => ticket === epoch;
   try {
-    const data = await loadEvidence(id);
+    const run = props.result;
+    let previous;
+    if (linked) {
+      const priorId = run.parentRunId;
+      previous = await request("/projects/" + props.projectId + "/runs/" +
+        encodeURIComponent(priorId) + "?include=scope");
+      if (!current()) return;
+      if (previous.runId !== priorId || !previous.scopeId)
+        throw new Error("上次核验快照不一致，无法对照。");
+      initial = previous.decisions?.find(d => d.claimId === id &&
+        d.claimRev === final.claimRev && d.stage === "FINAL");
+    }
+    const beforeIds = new Set(initial?.evidenceIds);
+    const load = key => loadEvidence(key, previous && beforeIds.has(key) ? previous : run);
+    const value = await compareEvidence(initial, final, load, current, {
+      previousRunId: previous?.runId,
+      fromScopeId: previous?.scopeId || run.initialScopeId || run.scopeId,
+      toScopeId: run.scopeId,
+    });
+    if (current()) changes.value = { ...value, before: initial, previous };
+  } catch (e) {
+    if (current()) error.value = e.message || "无法核对证据，请重新读取快照。";
+  }
+}
+async function inspect(id, claim, previous) {
+  close();
+  const ticket = epoch;
+  focus.value = { id, claim, previous };
+  try {
+    const data = await loadEvidence(id, previous || props.result);
     if (ticket !== epoch) return;
     evidence.value = data;
   } catch (e) {
     if (ticket === epoch && e.code !== "STALE_CONTEXT") error.value = e.message;
   }
 }
-async function loadEvidence(id) {
+async function loadEvidence(id, run = props.result) {
   const data = await request(
     "/projects/" + props.projectId + "/evidence/" + encodeURIComponent(id),
   );
-  const v = props.result.versions.find(
+  const v = run.versions.find(
     (v) => v.versionId === data.anchor?.versionId,
   );
   if (
     data.evidenceId !== id ||
-    data.scopeId !== props.result.scopeId ||
+    data.scopeId !== evidenceScope(run, id, data.anchor?.versionId) ||
     !v ||
     v.parseRev !== data.anchor.parseRev ||
     v.workId !== data.workId
@@ -500,7 +618,7 @@ async function compare(ids, claim) {
   reading.value = true;
   try {
     for (let i = 0; i < ids.length; i += 4) {
-      const batch = await Promise.all(ids.slice(i, i + 4).map(loadEvidence));
+      const batch = await Promise.all(ids.slice(i, i + 4).map(id => loadEvidence(id)));
       if (ticket !== epoch) return;
       for (const entry of batch) sides.value[entry.direction]?.push(entry);
     }
@@ -532,6 +650,12 @@ async function downloadReport() {
 onBeforeUnmount(() => { mounted = false; close(); });
 </script>
 <style scoped>
+.change-reason {
+  color: #175749;
+  border-left: 3px solid #7bac9c;
+  padding: 6px 10px;
+  background: #eff8f4;
+}
 .decisions,
 .claim-result {
   display: grid;
@@ -645,5 +769,18 @@ details {
 }
 .opposite blockquote {
   margin: 8px 0;
+}
+.history-changes {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.history-changes .check-row {
+  padding: 10px;
+  background: white;
+}
+.history-changes blockquote,
+.history-changes .tags {
+  margin-top: 6px;
 }
 </style>

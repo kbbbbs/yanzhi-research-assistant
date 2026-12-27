@@ -79,7 +79,8 @@ test.beforeEach(async ({ page }) => {
     if (path.endsWith("/models")) return json({});
     if (path.endsWith("/claims")) {
       page.claim = req.postDataJSON();
-      return json({ quotes: ["这句要核验。"], claimId: "saved", claimRev: 1 });
+      const quote = page.claim.origins[0].blockId === "z" ? "另一段。" : "这句要核验。";
+      return json({ quotes: [quote], claimId: "saved", claimRev: 1 });
     }
     if (path.endsWith("/artifacts"))
       return json([
@@ -408,6 +409,16 @@ test("repeated translations must be resolved before verifying the selected quote
   await btn(page, "核验选段").click();
   await expect(page.locator(".scope .bound blockquote")).toHaveText("另一段。");
   await expect(page.locator(".scope .bound")).toContainText("same translation");
+  await expect(page.getByLabel("核验问题", { exact: true })).toHaveValue("另一段。");
+  await page.getByLabel("核验问题", { exact: true }).fill("编辑后的问题");
+  await btn(page, "保存当前命题").click();
+  await expect(page.locator(".scope")).toContainText("已保存命题");
+  await expect.poll(() => page.claim?.origins?.[0]?.translation).toBe("same translation");
+  expect(page.claim.text).toBe("编辑后的问题");
+  expect(page.claim.origins[0].blockId).toBe("z");
+  await page.getByLabel("命题类型", { exact: true }).selectOption("EFFICIENCY");
+  await page.getByLabel("效率类型", { exact: true }).selectOption("THEORY");
+  await expect(page.locator(".scope")).toContainText("人工复核");
 });
 test("unverified edits retain a visible route back to evidence", async ({
   page,
@@ -465,6 +476,7 @@ test("reopen original with a changed block never fabricates a highlight", async 
   );
   await btn(page, "回到选段").click();
   await expect(page.locator(".location-message")).toContainText("定位待核");
+  await expect(page.locator(".translation-warning")).toContainText("译文待核对");
   await expect(page.locator(".source-highlight")).toHaveCount(0);
   await expect(page.locator(".reading-block.active")).toHaveCount(0);
 });
@@ -729,6 +741,18 @@ test("undo after later edits previews changes, keeps hand edits and uses the ded
   expect(page.writes[0].key).toBeTruthy();
   expect(page.writes[0].body).toEqual({ draftRev: 5, confirmed: true });
 });
+test("temporary source validation failure is read-only and can reload the same snapshot", async ({ page }) => {
+  const message = "暂时无法复核所选版本，请重新读取快照。";
+  await bindRevisionRoutes(page, currentDraft, {
+    ...result, readOnly: true, scopeValid: false, scopeValidationMessage: message,
+  });
+  await btn(page, "科研任务").click();
+  await btn(page, "查看核验范围").click();
+  await expect(page.locator(".scope")).toContainText(message);
+  await expect(page.locator(".scope")).not.toContainText("历史规则");
+  await expect(btn(page, "写入与导出")).toHaveCount(0);
+  await expect(btn(page, "重新读取快照")).toBeEnabled();
+});
 test("old rule snapshots stay read-only without an adopt button", async ({
   page,
 }) => {
@@ -761,9 +785,52 @@ const historicalResult = {
   decisions: [{ ...result.decisions[0], gaps: ["NO_BASELINE"] }],
 };
 
+test("missing batch lists exact versions and retries the same run without resubmitting the scope", async ({ page }) => {
+  const versions = Array.from({ length: 100 }, (_, i) => ({ versionId: "B" + String(i + 1).padStart(3, "0") }));
+  const batches = [1, 2, 3, 4].map(batch => ({
+    batch, versionIds: versions.slice(30 * (batch - 1), 30 * batch).map(v => v.versionId),
+  }));
+  const failed = {
+    ...result, versions, batches, missingVersionIds: batches[2].versionIds,
+    preparation: versions.map(({ versionId }) => ({ versionId, title: versionId + ".txt" })),
+    decisions: [{
+      ...result.decisions[0], checkedCount: 70, totalCount: 100, reasonCodes: ["BATCH_FAILED"],
+      checks: versions.map(({ versionId }) => {
+        const checked = !batches[2].versionIds.includes(versionId);
+        return { versionId, checked, reason: checked ? "NO_MATCH" : "BATCH_FAILED" };
+      }),
+    }],
+  };
+  await bindRevisionRoutes(page, currentDraft, failed);
+  let retries = 0;
+  await page.route("**/api/research/**/tasks/r/retry", (route) => {
+    if (route.request().method() === "POST") retries++;
+    Object.assign(failed, { status: "SUCCEEDED", attempt: 2, missingVersionIds: [], decisions: [] });
+    return route.fulfill({ json: { status: "QUEUED" } });
+  });
+  await btn(page, "科研任务").click();
+  await btn(page, "查看核验范围").click();
+  await expect(page.locator(".judgment")).toContainText("已核 70 / 100");
+  await expect(page.locator(".claim-result")).toContainText("批次加载失败");
+  const missing = page.getByRole("group", { name: "未加载的文献版本" });
+  await expect(missing).toContainText("第 3 批");
+  await expect(missing.locator("li")).toHaveCount(30);
+  await expect(missing.locator("li").first()).toContainText("B061.txt");
+  await expect(missing.locator("li").last()).toContainText("B090.txt");
+  await btn(page, "重试未加载的批次").click();
+  await expect(missing).toHaveCount(0);
+  await expect(btn(page, "重试未加载的批次")).toHaveCount(0);
+  expect(retries).toBe(1);
+  expect(page.claim).toBeUndefined();
+});
+
 test("supplement uses only the frozen question, anchors, and versions on a fresh history visit", async ({ page }) => {
   await page.locator(".paper-row").filter({ hasText: "另一份" }).locator(".el-checkbox").click();
-  await bindRevisionRoutes(page, currentDraft, historicalResult);
+  const translation = "Original reference translation";
+  await bindRevisionRoutes(page, currentDraft, {
+    ...historicalResult,
+    origins: [{ ...historicalQuestion, origins: [{ ...historicalQuestion.origins[0], translation }] }],
+  });
   let preview;
   await page.route("**/api/research/**/plans?*", async (route) => {
     preview = route.request().postDataJSON();
@@ -771,18 +838,21 @@ test("supplement uses only the frozen question, anchors, and versions on a fresh
   });
   await btn(page, "科研任务").click();
   await btn(page, "查看核验范围").click();
+  await expect(page.locator(".claim-result")).toContainText(translation);
   await btn(page, "手动补文").click();
   await btn(page, "返回本次核验").click();
   await expect(page.getByPlaceholder("每个问题只核对一个目标", { exact: false })).toHaveValue("历史核验问题");
   await expect(page.getByLabel("量词", { exact: true })).toHaveValue("NAMED");
   await expect(page.locator(".bound blockquote")).toHaveText("这句要核验。");
+  await expect(page.locator(".bound")).toContainText(translation);
   await btn(page, "预览核验范围").click();
   await expect.poll(() => preview?.parentRunId).toBe("r");
   expect(preview.versions).toEqual([historicalPin]);
   expect(page.claim).toEqual({
     text: historicalQuestion.text, claimType: "EXISTS", quantifier: "NAMED",
-    conditions: historicalQuestion.conditions, origins: [historicalAnchor],
+    conditions: historicalQuestion.conditions, origins: [{ ...historicalAnchor, translation }],
   });
+  await expect(page.locator(".scope .receipt").filter({ hasText: "待确认" })).toContainText(translation);
 });
 
 test("history refuses incomplete or stale snapshots instead of using the visible editor", async ({ page }) => {
@@ -932,4 +1002,33 @@ test("earlier quote dates show precision and limited scope signoff only when ret
   await expect(page.locator(".reading-block.active")).toContainText(
     "这句要核验。",
   );
+});
+
+test("P06 local excerpt reopens the original version, revision and paragraph from P13", async ({ page }) => {
+  await btn(page, "论文原文件").click();
+  const paragraph = page.locator(".source-paragraph").first();
+  await expect(paragraph).toContainText("这句要核验。");
+  await paragraph.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  await btn(page, "存摘录").click();
+  await expect(page.locator(".reader-excerpts")).toContainText("🌍这句要核验。");
+  await btn(page, "成果与历史").click();
+  const history = page.getByTestId("history-library").locator(".local-excerpts");
+  await history.locator("summary").click();
+  await expect(history).toContainText("本机摘录");
+  await expect(history).toContainText("第 1 页 · 解析修订 2");
+  await expect(history.locator("blockquote")).toHaveText("🌍这句要核验。");
+  const requested = page.waitForRequest(req => {
+    const url = new URL(req.url());
+    return url.pathname.endsWith("/papers/q/structure") &&
+      url.searchParams.get("parseRevision") === "2";
+  });
+  await btn(history, "查看原文").click();
+  await requested;
+  await expect(page.locator(".reading-block.active")).toContainText("🌍这句要核验。");
 });

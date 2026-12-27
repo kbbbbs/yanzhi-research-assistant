@@ -28,7 +28,13 @@ async function prepare(page, custom = false) {
           blockId: "section",
           start: 5,
           end: 10,
+          ...(custom === "table" && {
+            cell: { table: "4", row: "9", column: "NLL", configuration: "1D local", unit: "bits/dim" },
+          }),
         },
+        ...(custom === "table" && {
+          conditions: { dataset: "CIFAR-10", split: "test", model: "Image Transformer" },
+        }),
         quote: "反例对应原句",
         direction: "AGAINST",
         role: "COUNTER",
@@ -328,6 +334,27 @@ test("a conflicting final shows both stages and fetches the anchored counterexam
   await expect(panel).toContainText("反例对应原句");
   await expect(panel).toContainText("第 3 页");
   await expect(panel).toContainText("反证");
+  expect(posts).toHaveLength(3);
+});
+
+test("P11 table evidence opens the correct source without approving the transcription", async ({ page }) => {
+  const posts = await prepare(page, "table");
+  await button(page, "预览核验范围").click();
+  await button(page, "确认并冻结范围").click();
+  const panel = page.locator(".decisions");
+  await panel.getByText("逐文核查", { exact: false }).click();
+  await button(panel, "证据 1").first().click();
+  await button(panel, "用该表绘图").click();
+  await expect(page.getByTestId("chart-paper")).toHaveValue("p1");
+  const origin = page.locator(".chart-layout .origin");
+  for (const [field, value] of [
+    ["页码", "3"], ["表号", "4"], ["数据集", "CIFAR-10"], ["数据划分", "test"],
+    ["模型", "Image Transformer"], ["原表行与筛选条件", "1D local"],
+  ]) {
+    await expect(origin.getByLabel(field, { exact: true })).toHaveValue(value);
+  }
+  await expect(page.getByTestId("chart-confirm-points")).not.toBeChecked();
+  await expect(button(page, "生成图表与图注")).toBeDisabled();
   expect(posts).toHaveLength(3);
 });
 

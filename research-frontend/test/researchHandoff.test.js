@@ -11,6 +11,13 @@ import {
 } from "../src/researchHandoff.js";
 import { candidateRows } from "../src/verifiedWriting.js";
 
+test("multipart overhead leaves less than 500 decimal MB for file bytes", () => {
+  const files = size => [200_000_000, 200_000_000, size].map(size => ({ name: "p.pdf", size }));
+  assert.equal(uploadLimit(files(99_999_000)), "");
+  assert.match(uploadLimit(files(100_000_000)), /500 MB/);
+  assert.match(uploadLimit(files(100_000_001)), /500 MB/);
+});
+
 test("one batch and individual sizes have distinct limits", () => {
   const txt = { name: "t.MD", size: 20 * 1024 * 1024 };
   const pdf = { name: "p.pdf", size: 200 * 1024 * 1024 };
@@ -89,6 +96,12 @@ test("ambiguous translations require a choice and exact offsets use code points"
     resolveLocation(paper, blocks, { ...twice[1].anchor, versionId: "b" })
       .error,
   );
+});
+test("a shared translation cannot be adopted as evidence for any one line", () => {
+  const group = blocks.map((b) => ({ ...b, groupIds: ["q", "z"] }));
+  assert.deepEqual(passages(paper, group, "Today", { translated: true }), []);
+  assert.deepEqual(passages(paper, group, "Today", { translated: true, blockId: "q" }), []);
+  assert.equal(passages(paper, group, "明天", { blockId: "z" })[0].anchor.blockId, "z");
 });
 test("invalid rectangles never create a fake highlight", () => {
   assert.equal(boxCorners([0.4, 0.5, 0.3, 0.6]), null);

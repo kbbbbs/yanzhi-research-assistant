@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import browser_suite as bs
+from test_real_demo import demo_draft
 
 class BrowserSuiteTests(unittest.TestCase):
     def test_cli_pattern_matches_whole_filename_instead_of_live_suffix(self):
@@ -54,6 +55,34 @@ class BrowserSuiteTests(unittest.TestCase):
         for bad in ["", tap.replace("32","31"),tap.replace("skipped 0","skipped 1"),
                     tap.replace("pass 32","pass 31"),tap.replace("todo 0","todo 2"),tap+tap]:
             with self.assertRaises(ValueError): bs.check_tap(bad)
+
+    def test_replayable_case_receipts_omit_sensitive_output_and_reject_drift(self):
+        tap = "TAP version 13\n" + "".join(
+            f"# Subtest: case {i}\nok {i} - case {i}\n  ---\n  duration_ms: 3\n  ...\n" for i in range(1,36))
+        tap += "# private diagnostic\n1..35\n# tests 35\n# pass 35\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n"
+        file = "live.spec.js"
+        case = dict(title="A → B → C", line=123, ok=True, tests=[dict(status="expected",
+            expectedStatus="passed", results=[dict(status="passed", retry=0, stdout=["private diagnostic"])])])
+        raw = dict(errors=[], suites=[dict(file="/tmp/e2e/"+file,suites=[dict(specs=[case])])],
+                   stats=dict(expected=1,unexpected=0,flaky=0,skipped=0))
+        clean = bs.tap_receipt(tap)
+        with self.assertRaises(ValueError):
+            bs.tap_receipt(tap.replace("ok 1 - case 1", ""))
+        cases = bs.playwright_receipt(raw,[file],1)
+        self.assertEqual(cases,[dict(file=file,title=case["title"],line=123,status="passed",retry=0)])
+        self.assertNotIn("private diagnostic",clean+json.dumps(cases))
+        self.assertIn("ok 35 - case 35",clean)
+        paths = {"ui_unit":self.base/"ui_unit.tap","ui_mock":self.base/"ui_mock.json",
+                 "ui_live":self.base/"ui_live.json"}
+        paths["ui_unit"].write_text(clean,encoding="utf-8")
+        for key in ("ui_mock","ui_live"):
+            paths[key].write_text(json.dumps(cases),encoding="utf-8")
+        report = dict(ui_unit=35,ui_mock=1,ui_live=1,ui_receipts={k:bs.digest(v) for k,v in paths.items()})
+        bs.verify_cases(report,self.base)
+        paths["ui_mock"].write_text("[]",encoding="utf-8")
+        with self.assertRaises(ValueError): bs.verify_cases(report,self.base)
+        report["ui_receipts"]["ui_mock"]=bs.digest(paths["ui_mock"])
+        with self.assertRaises(ValueError): bs.verify_cases(report,self.base)
 
     def test_check_individual_browser_results_not_just_top_level_counts(self):
         specs = sorted(bs.LIVE)
@@ -193,13 +222,68 @@ class BrowserSuiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bs.reader_receipts(self.base)
 
+    def test_real_ui_evidence_binds_three_independent_runs_to_the_final_download(self):
+        proof = dict(runs=[dict(tag=tag,id="run"+tag,scope="scope"+tag,
+                         versions=["v7","v1"]+(["ft"] if tag=="B" else []),
+                         verdicts=["SUPPORTED" if tag=="B" else "INSUFFICIENT","INSUFFICIENT","INSUFFICIENT"],
+                         calls=0,adoptable=[tag=="B",False,False]) for tag in "ABC"], historicalRun="runB",pages=[5,6])
+        download=self.base/"B-draft.md"
+        proof["followup"]=dict(versionId="ft",parseRev=1,workId="ft")
+        download.write_text(demo_draft("scopeB","ft"),encoding="utf-8")
+        proof["markdown"]=bs.digest(download)
+        for tag in "ABC":
+            (self.base/f"real-{tag}.png").write_bytes(b"\x89PNG\r\n\x1a\n"+tag.encode())
+        index=self.base/"real-ui.json"
+        index.write_text(json.dumps(proof))
+        self.assertEqual(5,len(bs.real_ui_receipts(self.base)))
+        for bad in ("# 图像",demo_draft("scopeC","ft"), demo_draft("scopeB","v7"),
+                    demo_draft("scopeB","ft").replace("第 6 页","第 4 页")):
+            download.write_text(bad,encoding="utf-8")
+            proof["markdown"]=bs.digest(download)
+            index.write_text(json.dumps(proof))
+            with self.subTest(case=bad[:50]),self.assertRaises(ValueError):
+                bs.real_ui_receipts(self.base)
+        download.write_text(demo_draft("scopeB","ft"),encoding="utf-8")
+        proof["markdown"]=bs.digest(download)
+        proof["runs"][0]["adoptable"][0] = True
+        index.write_text(json.dumps(proof))
+        with self.assertRaises(ValueError): bs.real_ui_receipts(self.base)
+        proof["runs"][0]["adoptable"][0] = False
+        proof["historicalRun"]="runC"
+        index.write_text(json.dumps(proof))
+        with self.assertRaises(ValueError): bs.real_ui_receipts(self.base)
+        proof["historicalRun"]="runB"
+        proof["runs"][2]["versions"].append("ft")
+        index.write_text(json.dumps(proof))
+        with self.assertRaises(ValueError): bs.real_ui_receipts(self.base)
+
     def test_summary_requires_live_artifacts_and_test_counts(self):
         self.reader_files()
         for name, txt in (("核验稿.md","2.80 测试组乙 2022 D2.txt"),("工作稿.md","待核 9.99")):
             (self.base/name).write_text(txt,encoding="utf-8")
         (self.base/"live-research-chart.png").write_bytes(b"\x89PNG\r\n\x1a\nother")
-        report=dict(reader=bs.reader_receipts(self.base),ui_unit=33,ui_mock=72,ui_build=True,ui_live=7,downloads=bs.downloads(self.base),
+        report=dict(reader=bs.reader_receipts(self.base),ui_unit=36,ui_mock=74,ui_build=True,ui_live=8,downloads=bs.downloads(self.base),
                     chart=bs.digest(self.base/"live-research-chart.png"))
+        demo = {"runs":[dict(tag=tag,id="run"+tag,scope="s"+tag,versions=list("123" if tag=="B" else "12"),
+                          verdicts=["SUPPORTED" if tag=="B" else "INSUFFICIENT","INSUFFICIENT","INSUFFICIENT"],
+                          calls=0,adoptable=[tag=="B",False,False]) for tag in "ABC"], "historicalRun":"runB","pages":[5,6]}
+        demo["followup"]=dict(versionId="3",parseRev=1,workId="3")
+        (self.base/"B-draft.md").write_text(demo_draft("sB","3"),encoding="utf-8")
+        demo["markdown"] = bs.digest(self.base/"B-draft.md")
+        for tag in "ABC":
+            (self.base/f"real-{tag}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + tag.encode())
+        (self.base/"real-ui.json").write_text(json.dumps(demo))
+        report["real_ui"] = bs.real_ui_receipts(self.base)
+        report["ui_receipts"] = {}
+        tap = self.base/"ui_unit.tap"
+        tap.write_bytes(("TAP version 13\n"+"".join(f"ok {i} - item {i}\n" for i in range(1,37))+
+                         "1..36\n# tests 36\n# pass 36\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n").encode())
+        report["ui_receipts"]["ui_unit"] = bs.digest(tap)
+        for kind in ("ui_mock","ui_live"):
+            path = self.base/(kind+".json")
+            path.write_text(json.dumps([dict(file="check.spec.js",title="test",line=i+1,status="passed",retry=0)
+                                        for i in range(report[kind])]))
+            report["ui_receipts"][kind]=bs.digest(path)
         for name, last, sha in bs.D02:
             observed = {"n": 4, "missing": 0, "min": last, "max": 4.06,
                         "first": 4.06, "last": last, "mean": (4.06 + 3.47 + 3.13 + last) / 4,

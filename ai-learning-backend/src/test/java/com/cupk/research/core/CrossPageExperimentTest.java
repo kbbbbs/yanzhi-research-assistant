@@ -7,7 +7,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Controlled text. It is not an excerpt from a paper or a real PDF acceptance result. */
 class CrossPageExperimentTest {
     @Test void rowGroupingUsesANewRuleVersionWithoutInvalidatingArchivedVerdicts(){
-        assertEquals("V1.1-local-4",VerificationEngine.RULES);
+        assertEquals("V1.1-local-5",VerificationEngine.RULES);
+        assertTrue(VerificationEngine.readableRules("V1.1-local-4"));
         assertTrue(VerificationEngine.readableRules("V1.1-local-3"));
         assertTrue(VerificationEngine.readableRules("V1.1-local-2"));
         assertTrue(VerificationEngine.readableRules("V1.1-local-1"));

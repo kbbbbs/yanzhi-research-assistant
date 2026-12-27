@@ -62,6 +62,10 @@ final class ScientificClaimValidator {
                 reject(check, "OUT_OF_SCOPE_CITATION", "补答引用了本轮范围以外的文献");
                 continue;
             }
+            if (com.cupk.research.core.ResearchModel.isAnswerTemplate(text,submittedQuote)) {
+                reject(check,"INVALID_SCHEMA","模型返回了格式示例，请改用本篇原文作答");
+                continue;
+            }
             if (text.isEmpty() || submittedQuote.length() < 5) continue;
             if (claim.has("paperId") && !paperId.equals(claim.path("paperId").asText())) {
                 reject(check, "PAPER_MISMATCH", "陈述文献与引用所属文献不一致");

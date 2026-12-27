@@ -107,6 +107,73 @@ class LocalEvidenceTest {
         noProof(effect(),SETUP+MEASURE.replace("3.00 bits/dim","3.00 bits/sample"));
     }
 
+    @Test void ablationsDoNotCreditResultsToTheDisabledMethod() {
+        var question=exists("图像建模");
+        for(String action:List.of("禁用","移除","去掉","关闭","剔除","排除"))
+            noProof(question,"图像实验"+action+"局部注意力，实测 NLL 为 3.00 bits/dim。");
+        for(String action:List.of("disabled","removed","excluded"))
+            noProof(question,"In our image experiment we "+action+" local attention. Test NLL was 3.00 bits/dim.");
+        direct("FOR",question,"图像实验禁用全局注意力，使用局部注意力，实测 NLL 为 3.00 bits/dim。");
+    }
+
+    @Test void contrastDoesNotDenyTheExplicitlyUsedAlternative() {
+        var question=exists("图像建模");
+        direct("FOR",question,"图像实验未采用全局注意力而采用局部注意力，实测 NLL 为 3.00 bits/dim。");
+        noProof(question,"图像实验未采用局部注意力而采用全局注意力，实测 NLL 为 3.00 bits/dim。");
+    }
+
+    @Test void deniedMethodCannotBorrowAnObservedResult() {
+        var question=exists("图像建模");
+        for(String denial:List.of("不使用","未使用","并没有使用","不采用","未曾启用"))
+            noProof(question,"图像实验仅使用全局注意力，"+denial+"局部注意力，实测 NLL 为 3.00 bits/dim。");
+        noProof(question,"图像实验中局部注意力未被使用，实测 NLL 为 3.00 bits/dim。");
+        noProof(question,"图像实验不使用局部注意力。","实测 NLL 为 3.00 bits/dim。");
+        noProof(question,"Image experiments without local attention achieved test NLL of 3.00 bits/dim.");
+    }
+
+    @Test void nonLocalAndAbsentMethodsDoNotEstablishLocalAttention() {
+        var question=exists("图像建模");
+        for(String name:List.of("non-local attention","non‑local self-attention","non local attention",
+                "no local attention","not using local attention","no form of local attention"))
+            noProof(question,"We evaluated an image model with "+name+". Test NLL was 3.00 bits/dim.");
+        for(String name:List.of("未用局部注意力","不含局部注意力","无局部注意力","使用非局部注意力","不带局部自注意力"))
+            noProof(question,"图像实验"+name+"，实测 NLL 为 3.00 bits/dim。");
+        noProof(question,"图像实验的测试 NLL，不含局部注意力的 Local-A 为 3.00 bits/dim。");
+        direct("FOR",question,"We evaluated an image model with local self-attention. Test NLL was 3.00 bits/dim.");
+        direct("FOR",question,"图像实验使用非局部注意力与局部注意力，局部注意力的实测 NLL 为 3.00 bits/dim。");
+        direct("FOR",question,"图像实验使用局部注意力，实测 NLL 为 3.00 bits/dim，无明显改善。");
+    }
+
+    @Test void existenceRequiresTheMeasuredSubjectNotJustAnInScopeMethodMention() {
+        var question=exists("图像建模");
+        noProof(question,"图像实验讨论局部注意力，实际使用全局注意力，实测 NLL 为 3.00 bits/dim。");
+        noProof(question,"图像实验使用局部注意力，但仅报告基线的测试 NLL 为 3.00 bits/dim。");
+        noProof(question,"图像实验中仅全局注意力的实测 NLL 为 3.00 bits/dim。附录讨论局部注意力。");
+        noProof(question,"图像实验讨论局部注意力。","全局注意力的实测 NLL 为 3.00 bits/dim。");
+        var named=claim("EXISTS","object","segmentation","method","Block-S","workType","experiment");
+        noProof(named,"We evaluated Block-S for segmentation. Only Block-T achieved test accuracy of 85.13%.");
+        noProof(named,"Segmentation experiment: test accuracy for Block-T was 85.13%. We also discuss Block-S.");
+    }
+
+    @Test void noGainStillProvesExecutionAndNegatingAnAlternativeDoesNotNegateTheTarget() {
+        var question=exists("图像建模");
+        direct("FOR",question,"图像实验使用局部注意力，实测 NLL 为 3.00 bits/dim。");
+        direct("FOR",question,"图像实验使用局部注意力，实测 NLL 为 3.00 bits/dim，未取得提升。");
+        direct("FOR",question,"图像实验不使用全局注意力，使用局部注意力，实测 NLL 为 3.00 bits/dim。");
+        direct("FOR",question,"图像实验采用局部注意力。","实测 NLL 为 3.00 bits/dim。");
+        direct("FOR",question,"图像实验中，全局注意力测试 NLL 为 3.00 bits/dim，局部注意力测试 NLL 为 3.40 bits/dim。");
+    }
+
+    @Test void noImprovementAndNonUseOfAnotherMethodAreNotDenialsOfTheExperiment() {
+        var question=exists("图像建模");
+        direct("FOR",question,"图像实验未采用全局注意力，采用局部注意力，实测 NLL 为 3.00 bits/dim。");
+        direct("FOR",question,"We used local attention for image experiments. Test NLL was 3.40 bits/dim and did not improve.");
+        noProof(question,"We tested an image model. We did not use local attention. Test NLL was 3.40 bits/dim.");
+        var named=claim("EXISTS","object","segmentation","method","Block-S","workType","experiment");
+        direct("FOR",named,"Segmentation experiment: test accuracy for Block-T was 88.00%, for Block-S was 85.13%.");
+        noProof(named,"Segmentation experiment: test accuracy for Block-T was 88.00%, for Block-S was not measured.");
+    }
+
     @Test void arbitraryEnglishIdentifiersAreLiteralAndAStandaloneMetricIsNotEnough() {
         var c=claim("EXISTS","object","segmentation","method","Block-S","workType","experiment","dataset","Tiles-2");
         direct("FOR",c,"We evaluated Block-S for segmentation on Tiles-2. The test accuracy was 85.13%.");

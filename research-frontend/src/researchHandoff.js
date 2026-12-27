@@ -1,8 +1,9 @@
 const MiB = 1024 * 1024;
 export function uploadLimit(files) {
   if (!files.length || files.length > 50) return "每批请选择 1–50 份文件。";
-  return files.reduce((sum, f) => sum + f.size, 0) > 500 * MiB
-    ? "每批文件总大小不得超过 500 MiB。"
+  // The browser adds multipart headers and boundaries. The server measures the complete body.
+  return files.reduce((sum, f) => sum + f.size, 0) >= 500_000_000
+    ? "整批请求上限为 500 MB，含文件头和分隔符。请减少文件或分批上传。"
     : "";
 }
 export function uploadEntries(files) {
@@ -75,7 +76,9 @@ export function passages(
     )
       continue;
     const raw = block.text;
-    if (translated && !block.translation?.includes(selected)) continue;
+    // A shared translation cannot substantiate a quote anchored to one line.
+    if (translated && (block.groupIds?.length > 1 || !block.translation?.includes(selected)))
+      continue;
     const quote = translated ? raw : selected;
     for (let i = raw.indexOf(quote); i >= 0; i = raw.indexOf(quote, i + 1)) {
       const start = Array.from(raw.slice(0, i)).length;

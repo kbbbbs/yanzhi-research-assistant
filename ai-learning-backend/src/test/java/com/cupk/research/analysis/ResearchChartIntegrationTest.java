@@ -93,7 +93,14 @@ class ResearchChartIntegrationTest {
         var data = (Map<?,?>) result.get("data");
         assertEquals(3, data.get("rows"));
         assertTrue(data.containsKey("sourceSha256"));
-        assertEquals(7, ((List<?>) result.get("files")).size());
+        var files=(List<?>)result.get("files");
+        assertEquals(9,files.size());
+        for(String name:List.of("figure.tex","compile.txt")){
+            var row=files.stream().map(o->(Map<?,?>)o).filter(m->name.equals(m.get("name"))).findFirst().orElseThrow();
+            String content=Files.readString(store.file(project,row.get("fileRef").toString()));
+            assertFalse(content.isBlank());
+            if(name.endsWith(".tex"))assertTrue(content.contains("pgfplots"));
+        }
         assertTrue(Files.size(store.file(project, result.get("scriptFileRef").toString())) > 1000);
         assertThrows(Exception.class, () -> store.file("wrong-project", result.get("imageFileRef").toString()));
     }

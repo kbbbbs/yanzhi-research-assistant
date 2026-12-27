@@ -200,3 +200,58 @@ test("D02 chart captions and downloaded Markdown retain the review warning, incl
   await expect(page.locator(".artifact-view h2")).toHaveText("结构图");
   await expect(notice).toHaveCount(0);
 });
+
+
+test("P11 changing kind rechecks gaps and prevents invalid radar submission", async ({page}) => {
+  const mock=await open(page);
+  await upload(page,a.filename,"x,y\n1,5\n2,\n3,7\n");
+  await mock.wait(1);await mock.finish(0,a);
+  const preview=page.getByTestId("chart-data-preview");
+  const series=page.getByTestId("chart-series-preview");
+  await expect(preview).toContainText("折线在缺失处断开");
+  await expect(series.locator("circle")).toHaveCount(2);
+  await expect(series.locator("line")).toHaveCount(0);
+  async function kind(label){
+    await page.locator(".plot-fields .el-select").first().click();
+    await page.getByRole("option",{name:label,exact:true}).click();
+  }
+  await kind("柱状图");
+  await expect(preview).toContainText("柱状图跳过缺失值");
+  await expect(series.locator("rect")).toHaveCount(2);
+  await kind("三维雷达图");
+  await expect(submit(page)).toBeDisabled();
+  await expect(preview).toContainText("第 3 行");
+  await kind("表格");
+  await expect(preview).toContainText("表格标出缺失值");
+  await expect(submit(page)).toBeEnabled();
+  expect(mock.submissions).toHaveLength(0);
+});
+
+test("P11 standalone method diagram preserves input across a rejected generation", async ({page})=>{
+  await open(page);
+  let attempts=0;
+  const text="输入数据，编码，再输出预测。";
+  await page.route("**/analysis/architecture",async route=>{
+    expect(route.request().postDataJSON().idea).toBe(text);
+    attempts++;
+    if(attempts===1)return route.fulfill({status:422,json:{message:"方法图未通过格式校验，请重试。"}});
+    return route.fulfill({json:{id:"arch-task",status:"SUCCEEDED",result:{
+      id:"test-diagram",revision:1,type:"architecture",title:"架构图草稿",
+      content:"flowchart LR\nA[Input] --> B[Encoder] --> C[Result]",data:{language:"mermaid"}
+    }}});
+  });
+  const input=page.getByPlaceholder("描述模块、数据流和模块之间的关系。");
+  const generate=page.getByRole("button",{name:"生成架构图"});
+  await input.fill("🌐".repeat(6001));
+  await expect(generate).toBeDisabled();
+  await input.fill(text);await generate.click();
+  await expect(page.getByText("方法图未通过格式校验，请重试。")).toBeVisible();
+  await expect(input).toHaveValue(text);
+  await generate.click();
+  await expect(page.locator(".architecture-preview svg")).toBeVisible({timeout:16000});
+  const diagram=page.locator(".architecture-preview svg");
+  for (const label of ["Input","Encoder","Result"]) {
+    await expect(diagram.getByText(label,{exact:true})).toBeVisible({timeout:3000});
+  }
+  expect(attempts).toBe(2);
+});

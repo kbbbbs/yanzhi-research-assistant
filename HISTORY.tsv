@@ -1,0 +1,135 @@
+original_commit	projected_commit	original_author_time	changed_paths	subject
+d5aefe6896d5ed5eeffdbd450bb2befeab3db25d	188217a5f04fad8abe2ddfa9878a0e09071a851a	2026-11-17T15:00:25+08:00	66	chore: establish independent research baseline and development evidence
+e365dbfa8c3933ecd5d15c0922050b9770140465	bd311a1d850dbdc61505434943c7a840162c0139	2026-11-17T15:08:30+08:00	6	feat(research): add evidence-based citation graph and reproducible CSV charts
+2b6a823c0d56a3da00ff9df9e33f46e192746d2f	7f3de12cf20ae53962e4e32c7a5ca855c1093d3d	2026-11-17T15:18:13+08:00	10	feat: add research document parsing version matching grounded QA and translation
+110fd71133bc58ed5339959a915903516bf402b5	ad0579a3291a9f9ab13c3ae78683def4a30c4040	2026-11-17T15:18:36+08:00	19	feat(research): add isolated projects authentication persistent tasks and APIs
+065202b6f31a61fb511b561ac74f25dadb95730f	a287591092b098ed7318472b2fdc7967941a4932	2026-11-17T15:35:04+08:00	44	feat(research): integrate six-module workspace and recoverable research workflows
+735b6331eb9d940218dc0fb144540aae8c4aa44e	3d0099f56527dbb2c974bad854ae39bf04bf2313	2026-11-17T16:07:59+08:00	27	fix(research): verify real paper versions evidence anchors and task recovery
+cda855fe44b10f553dc206cae0ec5337f625b16c	8121fc87d19176ea53c569d303995b5f456c0600	2026-11-17T17:28:51+08:00	25	fix(research): stabilize long books evidence versions and recoverable indexing
+7a9b19fbca7bca4a28d8bcfad7ef5a60c8feab20	4b5a0b50fc64400e1d93c475b4a2a1fc2884da67	2026-11-17T17:38:34+08:00	3	fix(research): bound stalled source downloads through response body completion
+f33c8a6d3aac5261a30ca73745fe256e9eebf3e7	303df3393adbf81dbc64bc594432ed8939004fb9	2026-11-17T18:01:16+08:00	2	fix(research): specify exact claim and evidence protocol for grounded drafts
+f84c28673c45f02b1a0ea6f5617cb480f6e816f1	505d061d4ae3f06a8944f03654cdaa336d2e5cbf	2026-11-17T18:19:39+08:00	4	fix(research): enforce model response deadlines and configure DeepSeek interactive mode
+f8c4f085b1adbeff0d1ed217fd44deedeba87264	df22850bb4f9ce3bf8c48df278c543ec61a06d3d	2026-11-17T18:21:39+08:00	6	fix(research-ui): make real citation networks readable and inspectable
+192bd8f24c57efdf2251ff67b4e97777ef04ee42	3ab9d3e18084edf293b952287d35aa301bf129d2	2026-11-17T18:27:21+08:00	6	fix(research-deploy): verify isolated containers persistence and CJK chart rendering
+882aa0f352ae5b9a2c64adf0fbb921b43eae20aa	f6b26352f9d86fa7390f3e362e79293e478d96a6	2026-11-17T18:30:45+08:00	0	docs(research): archive real development snapshots and submission drafts
+70520deadc52aede9fd95132ab05a46aa61f11e7	d33306ce577792c66aeddb67f9bed2e69d869899	2026-11-17T18:31:48+08:00	0	docs(research): refresh final verification and bounded session snapshots
+8ef03e2b79cd7250998e2ab9ea61781839ee2632	cd15a7fdd4a975d6127db5e61f24cf75a5f9cb77	2026-11-17T18:45:58+08:00	1	feat(research): load authorized EduLoop OCR and embedding roles independently
+b3265536db5ad5ffcaf3f52ba9bb8b18c84bb273	d22a48e70f6fbc60447f2b9f4d89cfa5f88d93cc	2026-11-17T19:13:54+08:00	4	fix(research): preserve semantic identity upgrades and include final PDF pages
+9bcf083758fc0db75984745fd3add25128b2548b	7daae00e9bbd2efeb83419a04d66f2e92990ec19	2026-11-17T20:16:19+08:00	7	fix(research): preserve OCR structure and report verified answer coverage
+b19205d379d99ae2406a531d3edd6b5f84449174	a13f7299bdcf6b9e365f8beb490226781534011b	2026-11-17T20:25:15+08:00	0	docs(research): archive real EduLoop and supplied-PDF validation
+354925e3642cb055ac3b74ac32e0e3ed641cb8b3	6e1633a05922acc2df872011167c58aaf0d3a7df	2026-11-17T20:25:36+08:00	0	docs(research): refresh final redacted verification snapshot
+28594dc15e819453860cf8fd23b8430b2fc5ac44	3716357c7f6b6e984baea3aa6443ce0af6f8c56f	2026-11-17T20:42:23+08:00	0	docs(research): plan next iteration from verified quality failures
+8632e21b4b1a8996a6840a99e06749781bf8293a	6b8b4b69cc2db3fc803e5ec53fb7e2afb672ffeb	2026-11-17T21:00:55+08:00	3	fix(research): bound generation retries and cancel stalled model calls
+8848a48f7d99a64a6ed95d19371a7b283a27cf83	01e64b1952deb5c11c0eef444c1ab530134b84bc	2026-11-17T21:05:33+08:00	3	feat(research): expose owner-scoped OCR page review
+398b90cd6ef17c5d1cef9f5d0206db41f8ed2564	b32d94893e23258c246b8214eb7bf7d35b5e726d	2026-11-17T20:54:30+08:00	1	test(research): reproduce P0 answer coverage and claim failures
+27cef666a8038b495327efeebe4a67714d44e69f	f85fda99b0d5bb7948e045793841eecde462a272	2026-11-17T20:59:30+08:00	5	feat(research): explain claim decisions and supplement missing papers once
+995fdafbbcac1634a5411e01270de6830df030b0	49cf55df873991fc0f47503ad5bcf86b98f4b3eb	2026-11-17T21:01:52+08:00	2	test(research): expose number-role and bounded generation regressions
+1f5b96fdffcce49aa8fac3f5189ce70e5c8eed6a	6942a7136eab910f891ba95e182f64499bec75b5	2026-11-17T21:09:48+08:00	8	fix(research): preserve numeric roles and bound cancellable answer attempts
+67693e86ede7ed1a262cef664ba05d4dfe9de0c0	87ef956a76079d88e627f8bd80b46ac39194d86c	2026-11-17T21:11:06+08:00	0	docs(research): record P0 QA red-green results and source provenance
+09d95aba04cfbb9a171d688e4087339edc427455	3a0ee602c05dfd45923974a129215e36ec18c1ea	2026-11-17T21:12:41+08:00	4	fix(research): version page cache and replay retained OCR sources
+598429f1834e1dc8f3a0607026401f8af19363fd	81619be4f63c8acfce8663363652442149d94c46	2026-11-17T21:13:57+08:00	5	fix(research): assemble source-grounded bibliography before non-reference boundaries
+2cd78664da3255ec27f739cc970494a0f64b563a	c7af1995a32e8641c3a165315bb9e6129e10dc7e	2026-11-17T21:22:11+08:00	6	feat(research): repair source-bound OCR regions through durable tasks
+ac2eb8fca2541d08168f9716683e3626764522cd	64a63308618ae9d9f9c2fdafb9f7f878813facff	2026-11-17T21:24:47+08:00	8	fix(research): separate GROBID biographies and trace title candidates to source spans
+4569b3fd92279c2f8f5f87d08d7d944812a2e635	e83b01021bd6925f6756886ed2ca68c9af0b6e60	2026-11-17T21:42:31+08:00	2	test(research): reproduce Chinese ordinal version rejection from live QA
+6ff27a8881e6cec72bf3bc483ba4529ba5989b98	31ffe014a7141b3a6539f24ff06098056106d2e0	2026-11-17T21:44:53+08:00	3	fix(research): verify Chinese ordinal versions and focus bounded supplements
+f781a0e4c7815b7b67e344b14857b3cf23edd2c8	86e8aa353fff0f59ddd4648843fd199b622a56cf	2026-11-17T21:46:02+08:00	0	docs(research): refresh ordinal version correction development snapshot
+b16d02410a6c88387a8b1f8567fd63ffb7554c7b	9dd357f7cab66d265d694327e9f1dc4366f3d1af	2026-11-17T22:01:06+08:00	1	test(research): reproduce author-only answer scope from verified live claim
+afeb8a1a95c9d626babec46ca1794e681e6818f5	17c7bd28863139072a7066e7ade0d6a6bb837c71	2026-11-17T22:02:56+08:00	1	test(research): protect explicit Chinese one-to-one numeric normalization
+a2aad90ff76bb229c25cc6d780634765478e1ac8	2384b66c3c356a2d6e5287ca241928b9e8cda80e	2026-11-17T22:05:11+08:00	3	fix(research): project validated author-only claims to literal source names
+d3f8b9f5f511cd7cc4797066eb869d48e61c8351	91964537bf6058d9256d38bd842e497e072c75ee	2026-11-17T22:15:34+08:00	4	refactor(research): share literal author rules and preserve title-page answers
+d6b3d674aece26cec361e915d57a52ed7b79595f	73a9a6d2cf7f9795a64c87c1ee889a1657c27e7e	2026-11-17T22:06:11+08:00	0	docs(research): refresh source-author projection development records
+443a9867af1be7d32fccdf806a85e1697d1ba12e	afcaf3dda1e1aed187f624ee78e35db6f29a6c58	2026-11-17T22:27:07+08:00	0	docs(research): archive completed P0 source-grounded regression evidence
+04fda5c2537c65d7be90bcab0da0c4d4514a5cef	f92912b95f65547340c5b87535104e265a4b19a9	2026-11-17T22:28:23+08:00	0	docs(research): refresh final P0 verification snapshot
+5ff017cfc1c5d95012b088e318fa247e22d47176	ddca85de9049bca98d26492be7a97dc25ff5ca12	2026-11-18T07:14:12+08:00	4	fix(research): restore bilingual reader translation and source navigation
+f7f41e94cac816c744e48819846a8a5e30710162	3fa52fceaa632afbcac9fadb1f72a2ea58dc53d7	2026-11-18T07:15:58+08:00	0	docs(research): archive reader translation verification and recording guide
+60d3ddb7e0b39e84310a9a47daa82cd08f673892	bb1f34d99588a5e955c6e5634f86934612dfceb1	2026-11-18T07:32:34+08:00	0	docs: align contest demo with six research tasks and judging evidence
+c2b1ead872b0c7a3f6cdaf3215738f4de078fc43	57e2edfd731be756554e33b125d764381d979648	2026-11-18T07:32:47+08:00	0	docs: record outline verification and normalize manuscript formatting
+58771c34de68d9043dd8c3c410f63791c65fda04	ef6da4c2d22f5752a14132382609ccacbc0ea887	2026-11-18T08:30:25+08:00	0	docs: record translation incident recovery and attach narrated demo clip
+0fe8d77c31c67953993f24f94399f2c4582b751e	0da4f78bc6223c6399344ae76eb7d1f801e8d8f4	2026-11-18T10:09:57+08:00	0	docs: record grounded writing retry and verify editable draft
+8eaef2456d76f65f36e2f88c64a9375fe62a7570	20ee880d67fa8740001f8af6f1dc0d33577bf5c3	2026-11-18T11:02:29+08:00	0	docs: prepare contest project introduction and review its four-page layout
+b3825348015eb34228b8370c410089323cba7e0c	6a88f3d21e0f61f511a44b6807393a918b7952d7	2026-11-18T17:15:47+08:00	0	docs: confirm prior publication and award statement
+379920eadbedc3db807537bdae847dc4574813d1	89fecd746a35c31aa1dc2da3a4f42630cbc57912	2026-12-25T23:18:23+08:00	2	test(research): reproduce selection drift, legacy search and missing S0 permission gates
+2e8df42830f53cc08e9d7360933d5f5d2dd71bf4	7ba6b167f9832003bfdcd29e85cfb3c77a630d03	2026-12-25T23:25:44+08:00	4	test(research): specify project isolation, scope pinning and explicit confirmation in the browser
+504d5fc6589fea23ad0de61eb98ab5f609880b78	e4c64dd38a6cf40dc32ba50ce91d92c011918444	2026-12-25T23:28:14+08:00	2	test(research): reproduce stale paper writes, ambiguous versions and mixed verification payloads
+e17124881f56b8d4217dbb11783a8a91b35d4965	87d41fe1a025eff5ff41025321ab181301d16324	2026-12-25T23:36:07+08:00	5	test(research): cover explicit version choice and run Chrome against the local research service
+e67785eff383b207c362521df9769b07de028038	bf46577312867283a609b31a24643d7fe9a41932	2026-12-25T23:36:11+08:00	11	feat(research): bind claims, scoped confirmations and version identity to authorized projects
+1598d629f5f352e85230187f911d3c1b22eb6e4e	112c402a1859421accd85a76f4a8af5675cbe427	2026-12-25T23:36:15+08:00	7	feat(research): isolate projects and drafts, select versions and confirm local verification scope
+e8ac8d0dd00922221b2b04485dbde8545370a8cf	880ca1a2a862f9fb3db66c1d32cffd17ff39462e	2026-12-25T23:37:53+08:00	2	test(research): pin page availability and open waiting snapshots without resubmitting
+2c4a241ce7a8a80e448b5e6c0e0f1b68095528e9	7c8a02cfb8be79b4462bed6ade5b24223bc2fba3	2026-12-25T23:40:47+08:00	5	feat(research): preserve page readiness and link blocked tasks to their saved scope
+cc8782bac43747f94c39bcfddee42398c8caf211	fe51c453e5298792e8e69ac57087c3479a9cfd0b	2026-12-25T23:42:16+08:00	1	test(research): enforce closed V1.1 responses and traceable permission errors
+f9d3aea5b58f5e6c40dda728f04b780c3e84c80b	3d2c3dfbb7daac45f984cd0f0ee531635913bee3	2026-12-25T23:44:59+08:00	2	fix(research): keep default API fields compatible and opt in to scope details
+0c81b4a6c9f864075fcb3c275f622334e4352002	d9e449b8c022363925a5f894ec51a616923966fa	2026-12-25T23:49:32+08:00	3	fix(research): keep graph controls in view and wait for the actual version options
+a50a3c3166019a316aa98d2998dfabefd0055dc2	0f3cdd5a6c5becf179db7c28ef154bde202952fc	2026-12-26T00:25:32+08:00	0	docs(research): archive red and green tests, review notes and trace limitations
+36c2aceb3ecf2aba2a7445fe92946b16fa830145	ffa66984c008cef86e3f37fe3408a0bbf097bff8	2026-12-26T01:03:29+08:00	14	test(research): specify D04 and D06, scope replay, text anchors and claim editing before implementation
+3fd72dced91b2d5047ba293831af99de6c50e4e9	2e593a10e7daa77b90cf2c304016fc5a3dcf2f85	2026-12-26T01:10:55+08:00	5	test(research): cover evidence precision, quantifiers, chronology and UI counterexamples
+701e992723810f6f9785522dfbf97aa6afee7da7	f658c168a44f34a13328e0c08d1c785ea8439c47	2026-12-26T01:10:58+08:00	9	feat(research): run frozen local checks, persist per-version findings and publish linked final decisions
+4a78f4ad5ae460d866eb363dfd7c1d0fff883579	dd9fc90bca16ecfe5b61ae2caafb38f98b36368f	2026-12-26T01:11:02+08:00	3	feat(research): edit multiple claims and inspect evidence, coverage and competing decisions
+88b9abf671fe29a64968bd9d191330685cb1b11c	6cdb7f720e8d19a4425581bfc6b763c1b8d975c6	2026-12-26T01:12:52+08:00	3	test(research): reproduce order-dependent identity, split drift and lost retry history
+e235a5af1421cbc493e45d57c56f23075e5bff62	d3be1c9dbb72ecb8efc874e2e51a1e2af6fe2203	2026-12-26T01:18:16+08:00	4	fix(research): reconcile identity bridges and compare observed conditions across versions
+7361e8740f211c40156c84444db79e98d5b49604	b4aa8fb6429ff369b7c4fa5972d11dd6d3e78615	2026-12-26T01:18:43+08:00	2	test(research): verify both late hits in 100 frozen versions and reject version 101
+ca448cde73c14d0b1e61266ffb18a7e9bb29cc8e	4380ddc85b64c3c43c9f62590b4d29fa9c49adec	2026-12-26T01:20:52+08:00	1	test(research): reproduce a stale plan after a preference-only change
+6716e2fa41148bfa54a1338810b9a8b02ffeb3e0	8cdc6a5bee51b92050c9277e5458db259eab148a	2026-12-26T01:22:58+08:00	1	fix(research): keep reading preferences independent of frozen evidence
+866139e09731d5faef8b51bdc2166af400decbc2	b97e7546d97e4a40981e8044cac9a796fe51b15a	2026-12-26T01:25:50+08:00	1	test(research): verify both evidence directions through a real Chrome and Spring D06 flow
+7b5c844468443c8d6e4d3358cdb24e95441c59c4	17982fee81990f9068e77f6e4168b6e053459f76	2026-12-26T02:07:42+08:00	0	docs(research): archive test runs, independent reviews and trace limitations for the local engine
+3dcbfca69e00bf17b309edf935160bfed8910446	4e1f0c5bd3de3ea84b40134561bcb032964cdb97	2026-12-26T02:51:51+08:00	5	test(research): specify atomic adoption, revision and download protections before implementation
+d7bd02716d78acd66c7e582865813f3764a0074e	5619d8a4d591cc6d54cf026e297d2cac85898657	2026-12-26T02:56:57+08:00	8	feat(research): publish verified draft revisions with atomic adoption and checked Markdown downloads
+f7bb784e9aa546b2fd90382379824f062c4cf352	22d0be3c4d122d954851a58c1a5b22a0befc15cb	2026-12-26T02:57:00+08:00	2	test(research): exercise delayed saves, conflicts, adoption and preflight from the editor
+7ee660ca718379d1ed59edb1a2f0dab225be92c7	b9802e4e6aa3922cde663d5a555b8b510f213240	2026-12-26T02:57:23+08:00	6	feat(research): add a revision-aware writing and preflight panel to verified results
+188207703a4789ce091af0eb9e6506b30acfd5d5	0b7e317c3191ad87933ce89a8bb1cdd95c641c73	2026-12-26T02:58:43+08:00	1	test(research): expose expired time proofs, stale claim sets and duplicate sources across versions
+ebe8904766e2714f95859c4176a0916d28ee2b65	97fda18ed41126a29952aa20c172c153b9224465	2026-12-26T03:00:07+08:00	3	fix(research): check origin dates, reconcile cited works and reject obsolete claim sets
+6c97cac881ee1159000ae24f0b1ab0069a136096	389714ba85a5ec09302b948d5971965fe8a1ae7e	2026-12-26T03:01:09+08:00	1	test(research): inspect author and title in downloaded files and save controlled preflight samples
+27129f326ed9079317f2bf0c14d3dd18b55435bb	61583aaa01b6f703f61b759df56acc525b414993	2026-12-26T03:02:20+08:00	1	fix(research): include explicit bylines and clean title labels in verified citations
+331999d97a679fe0e3bc1dc225cf456736989293	3ad13d02640cbb28df3b8ef8aea8290f8f77fdf9	2026-12-26T03:31:19+08:00	0	docs(research): retain adoption and export traces, regression reports and controlled files
+c718e73507450e93260032ed7c425f69d79ab714	ecce371ec8a36fc797b8c8ec04928b051a90b0ab	2026-12-26T04:12:38+08:00	3	test(research): cover intake receipts, dispatch limits, true PDF chronology and partial page recovery
+8294463c86fcc3d84c6e64c34f32806dce31901f	29e4a27674622218fec1e750b035d452e4890392	2026-12-26T04:19:33+08:00	3	test(research): check identifier conflicts, typography, byte and page limits in isolated fixtures
+2586cbb59d397b028e800c3a0feb34a1c693dcde	a11879efa620767f54868740091de1a78c87b334	2026-12-26T04:19:50+08:00	2	fix(research): reject unreadable originals, track upload receipts and check dispatch limits
+7ace71905f7d4d96f2dc116ccfb69f1e34a7c5ad	75d99900486e169ee8687f061f918ed0e52dddbe	2026-12-26T04:20:03+08:00	1	test(research): specify local outline and opt-in translation preview contracts
+54817285f1e7d4f6739378ca05bab66862e72b52	357f3ebe2c542e0610aaa2cf4b3cc358c3e22a0a	2026-12-26T04:20:09+08:00	2	feat(research): preview evidence-backed outlines and consented English drafts
+2c3113af7338a8b162d767d9ad6930c7f3a5d35d	e12077bdebc939bb710647e31a81ce44c9a61e7a	2026-12-26T04:20:22+08:00	5	fix(research): isolate partial verification checks and retain independent draft proofs
+dadba2327aa3420c90dc3f1bc351df0df8cb59a2	05cac90960d5df8bcf32a4b733ad4afbaad4420c	2026-12-26T04:21:07+08:00	0	docs(research): archive initial P0 review matrix and draft preview checks
+ea029d36910fd90e38482e630d7dacbee46b0570	c37d17cf6fe55d00ab4665be2aef0326849250f3	2026-12-26T04:21:31+08:00	2	fix(research): reconcile identifier evidence and preserve original offsets across typesetting variants
+2c046e201bf801301264c0d8b5e6d6acffece1f7	03f76d29e76f9df6938f6eea6b3574a5c2c520d2	2026-12-26T04:22:30+08:00	2	test(research): require matching table, version, configuration and peak measurements
+9de12cc29becbaf0b42b2d6030395d403e5214b1	d042cd561190ae95339a982119e3e2d971fc90aa	2026-12-26T04:23:32+08:00	1	test(research): bind the measured row to table caption, column units and complete configuration
+f217fcecda502a80c12e70ab379a4fa5ffe20b39	4a397b4b253928a3120ea51621dcb10d4fa15e02	2026-12-26T04:24:22+08:00	1	test(research): separate original observations from prior work and citations
+e701ace3b456e795f3d8c3122b40a3e11fbd0de6	3638edf23627b2d973f535b397788c3f01c383cb	2026-12-26T04:24:25+08:00	1	fix(research): exclude related-work sections and attributed measurements from direct evidence
+6ae30d6df08e46d3883cece23c93cc194b0a31bc	8d4292cce35f9c6727583c157e348c94ba6d35ee	2026-12-26T04:25:01+08:00	0	docs(research): retain D03 attribution compilation and validation limits
+0aba21a09ef85ccd42ec2c8572e87a684e19fae4	e93a5ba2076c00d95bd463a1aa93ee0f12dcd569	2026-12-26T04:25:10+08:00	1	test(research): cover duplicate project races and uniform private links
+1c7e85798dffa8bc8e4653cbba4aa346a1978568	c3ac93aea0d3b660b9f97f1720e5e77f5d5e0d1f	2026-12-26T04:25:13+08:00	2	fix(research): confirm duplicate titles per account and standardize missing project errors
+22b419973b19a4db56d4aaacf2453496e2da4832	310ffd2ba2ec2a5d4001bf30620a73d815ba882c	2026-12-26T04:26:10+08:00	3	fix(research): require table-specific original spans, measured peaks and exact row configurations
+e167ea5442787a29a9a1421a8061cd22d8c9980c	629b03ffb20125a211f69a1434e66407ea94f5ba	2026-12-26T04:26:19+08:00	0	docs(research): record project creation checks and review evidence
+55aa12c02657d72fc66a08c597ddcffada639480	46d3a84891be05b1080722578301046dcb184d37	2026-12-26T04:26:47+08:00	1	test(research): preserve the original verdicts and evidence across rule upgrades
+73f0a6834bb09cc9f886cc161065ff422bfbb130	617f8d7cda145aace2674a107a74273e68f85105	2026-12-26T04:27:45+08:00	2	fix(research): keep previous review rules readable and require fresh checks before adoption
+f0e839a5bddab1a5d75d7a6a9d5a35354d1f8738	29c44c0ec16bcb73ddefff99068950fef850fbe1	2026-12-26T04:29:26+08:00	1	test(research): require ranked citations without altering scope, coverage or actual verdicts
+1dface9d69e68d84ef29d343af46b036f2d228ee	9a5f380e4fa7bd8eb81a38efe44ed82aec364dba	2026-12-26T04:31:02+08:00	4	feat(research): prioritize citations within the frozen corpus while retaining complete counterchecks
+bda010ea262e1f2f861b40bfca367136ce22fecf	d33bd5cdc7cf3a759dd306d78984bc83a66a0262	2026-12-26T04:31:47+08:00	1	test(research): cover partial retry, exact recheck and selective draft undo
+2237f6dd59138cc0ad2bce0ed100ddf0b0b8fd53	f6e62c57b097dd672eef4481a06ca1896c619829	2026-12-26T04:31:50+08:00	3	fix(research): preserve independent proofs and undo only untouched draft changes
+964a4795295776d2704214b07daadd7d6702962c	f5ddbda9d27b63c46c4f35389662d450824dcd9e	2026-12-26T04:32:21+08:00	3	test(research): exercise servlet limits, mixed control settings and per-version origin locations
+b33227e0ea1d7a671ea1c1ad24954d7698098a7f	23dd56ef39993de5606de050a6b79443cfb164b5	2026-12-26T04:32:45+08:00	0	docs(research): capture second review and draft revision checks
+6ea2acb82cda2f5881b49f9a19d9165466c0d05c	742b002f2a6e1e301cb63a0a491a74ba54471930	2026-12-26T04:33:10+08:00	2	fix(research): reject mismatched experimental controls and apply per-file limits at intake
+0c4ce3152aea458b4fde94b665a93417b64e9f38	144ca7716415d0a9bcd8522877bcfbefe0fc1e80	2026-12-26T04:34:26+08:00	1	test(research): require the dated edition, source span and scope confirmer for D04
+ef8cd0a9da497f08e5031e7dcb2cc0ac38e9d3e5	7dce21c2f7699225d231cae16d3091e81957ba4f	2026-12-26T04:37:54+08:00	4	fix(research): bind arXiv identity and proposal chronology to original page evidence
+e0b92b815a30ae4c3503b6e79c1540c9fb3b7086	743bf5c73a41d9fd6719167cf999b95483010af1	2026-12-26T04:38:19+08:00	2	feat(research): expose per-edition anchors and distinguish scope confirmation from date precision
+a3b49f29f2644ca943c1d383d7c027607bf98f28	135bbac6f808c9350432bf357ffd25ac6d6cff1c	2026-12-26T04:39:11+08:00	2	test(research): verify cross-page experimental proof and opt-in real A B C scope transitions
+d9e4695d11504c924e7285be7ce021c02069ac3e	311f5c8169d789465882f2048429cf9e96551109	2026-12-26T04:40:19+08:00	12	完善 P0 文献选段、核验回查、会话恢复与手改保护，归档前端验收
+afd73e083882a496232b298bb883294cd6765605	844584d7d5fb0ea4099486651348924fd0e6ff45	2026-12-26T04:40:45+08:00	2	fix(research): retain source spans for experiment reports across methods and result pages
+e631ac4cf630282793b87f6672c5e7ac1b277a2c	068dbf54d45025508fa02d6e349c82dc1fdf0273	2026-12-26T04:41:14+08:00	2	fix(research): verify first-page proceedings and copyright before dating conference reports
+407bae5eadaed7dd951e2fd538bb3d30acd09464	34e37455aef4481e03acdb309aa5af7b9e5a528c	2026-12-26T04:44:09+08:00	0	docs(research): archive two review rounds, acceptance matrix, partial results and integration blockers
+e08eec8ef684cb42cc81842c0433b3937d902bf1	d5b9fc6619b5029efe8c5d851f7e2801e21efea0	2026-12-26T05:52:42+08:00	3	test(research): cover split experiment cells and proceedings superscripts before T06 repair
+ea7eecdf37101df89594183074e56a948763923b	732de19593ff628dd0f702c0f9b7a0a318fd2359	2026-12-26T06:04:41+08:00	4	test(verification): assert scope membership, source offsets, dates, D01 and read-only history
+37e10199a662879109030aa3ca32992fa5a5aa3b	8915685c593786550dcaf8ade0abaf1eca5141be	2026-12-26T06:05:30+08:00	3	fix(verification): align fragmented experiment rows and preserve publication ordinals
+096f4bd9699e43050e5a96decd2ef79b60a4eadf	b3b4ef314a3bbeed27fb7131b7928f1c86556588	2026-12-26T06:07:23+08:00	11	feat(acceptance): verify local offline container, suite completeness, paper scopes and D02 reference
+ce2bf1803731c1f4bdea58cd48a7e796a68fdf00	61b9f670889cb7477b5f8d7bcf44485244a5046a	2026-12-26T06:10:47+08:00	0	docs(acceptance): record official PDF verification, D02 oracle and unresolved isolated execution
+a364232e01ea3674ed081a60b3dbc3d95f07e830	ae6c2ed7b8dc8d4a84c20f7783875f08d22412d8	2026-12-26T06:57:40+08:00	5	test(research): exercise frozen scope handoff, chart review and D02 downloads
+e01ce6c333431ab0b96125911421c5ae28f25002	6bce04961a62067ea052aac57ed5ba974b27accb	2026-12-26T07:04:07+08:00	6	fix(research): restore pinned questions and protect chart uploads and review labels
+7705dae201b3fe97fc7175a3daa3a8db6f88e13d	d6943dd6983b0c554c45ff059e8b668b5b071db3	2026-12-26T07:04:14+08:00	5	test(acceptance): require atomic writing, real replay, stale ticket rejection and proof files
+23366f8e781ffa9592e1aee9f0bb08b1aa1d25d6	24aae34e878e683c60a4fc1ab9a1874c774509f6	2026-12-26T07:05:22+08:00	7	feat(acceptance): preflight Docker and verify browser, manuscript and chart receipts offline
+b0b5f8ffff0a022503a048347a033beb7dcc4aa8	dacfcb95ac0526ade8d875bd9ecae94f236276bf	2026-12-26T07:08:33+08:00	4	test(research): require real B adoption and unchanged C draft for D13
+549bc4a4db12974cae306158168af0285a5fed4a	e7768a19a13adca6e8c58bb5bba2bbf13e5c51b4	2026-12-26T07:10:57+08:00	0	docs(acceptance): record P0 fixes, test evidence and Docker access gap
+41dd6189436977098aebb232f5379868b4cbfbae	d1b9b3da905a1da4accad08c5323b840f8cbb043	2026-12-26T07:17:23+08:00	4	test(acceptance): audit T06 reads and reject stale selections relabelled as scope C
+ca94513524b2bd157accdb0f271536dbafcf9efd	ffc5b10c17086f8105981759084225709e7a465a	2026-12-26T07:19:08+08:00	0	docs(acceptance): archive T06 and D13 review and isolated runner regression evidence
+acf9fce90402f342889d4cda7c3dace4ee2f90d6	4d8c0cce348292b7fa32910575ea1ed612aab963	2026-12-26T07:28:38+08:00	5	test(acceptance): exercise isolated HTTP paper intake, scope changes and exports
+1471c8533d30d542e45c14fe4b52f5a7a5349ca9	a8c3f0e04d58167d1e439cf64364ba431172dd85	2026-12-26T07:48:59+08:00	18	fix(research): restore standalone startup and preserve source and draft evidence across revisions
+aff7db03f7675adaf9531f2c8f1b46dac1bc3c28	76c3e466dcf4b7c519cb03ed9740b84515207a91	2026-12-26T08:04:02+08:00	9	test(acceptance): verify exact upload boundaries and linked chart drafts offline
+fa5e4c0fb83cd015f904d848737ae3599a928ad2	33685d10b055003325af83b84f4d28f0289d86dd	2026-12-26T08:13:36+08:00	6	test(acceptance): pin browser dependencies and verify revision, session and download evidence
+94f07ecbfa09daa9b039f08532da4b0ffa411880	ab1d6f88928d689a1b740f55edcedf9067303de1	2026-12-26T08:19:33+08:00	0	docs(acceptance): map P0 tasks to verified isolated suite and real-paper receipts
+2901939e7444c4f13141fd6e1621ce128ee9c48b	0a19f9a029ce414d64cb9d02f4b88c10a2d66599	2026-12-26T08:20:41+08:00	0	docs(acceptance): record checks on both extracted P0 deliverables

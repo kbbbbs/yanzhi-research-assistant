@@ -61,6 +61,8 @@ export function insertPayload(run, draft, selected, afterLineId) {
 // decision. Retain the server's line revision and omit the client's text.
 export function recheckPayload(run, draft, decision, lineId) {
   const line = draft.lines.find((item) => item.lineId === lineId);
+  if (line?.figure)
+    throw new Error("图注须连同插图和原表一起核对，不能替换为普通核验句。");
   if (
     !line ||
     !Number.isInteger(line.lineRev) ||
@@ -88,11 +90,22 @@ export function actualStatus(line, draft) {
   return original.status === "UNVERIFIED" ? "UNVERIFIED" : "INVALIDATED";
 }
 export function editPayload(draft, lines) {
+  const captions = new Set(
+    draft.lines?.filter((line) => line.figure).map((line) => line.lineId),
+  );
   return {
     draftRev: draft.draftRev,
-    lines: lines.map(({ lineId, lineRev, text }) => {
+    lines: lines.map(({ lineId, lineRev, text, kind }) => {
       if (!text.trim()) throw new Error("请补充空白句子或删除该行。");
-      return lineId ? { lineId, lineRev, text } : { text };
+      if (kind != null && !["BODY", "CAPTION"].includes(kind))
+        throw new Error("请选择正文或图注。");
+      if (captions.has(lineId) && kind === "BODY")
+        throw new Error("带图的图注不可改为正文。");
+      return {
+        ...(lineId ? { lineId, lineRev } : {}),
+        text,
+        ...(kind ? { kind } : {}),
+      };
     }),
   };
 }
@@ -104,6 +117,164 @@ export function reconcile(sent, current, ack) {
   const received = new Map(sent.map((l, i) => [l.localId, ack.lines[i]]));
   return current.map((line) => {
     const saved = received.get(line.localId);
-    return saved ? { ...saved, localId: line.localId, text: line.text } : line;
+    return saved
+      ? {
+          ...saved,
+          localId: line.localId,
+          text: line.text,
+          ...(!saved.figure && line.kind ? { kind: line.kind } : {}),
+        }
+      : line;
   });
+}
+
+// Restore only local edits. Figure identity and evidence come from the
+// matching server revision, including for older caches that contain images.
+export function restoreWritingRows(draft, rows) {
+  const saved = new Map(draft.lines.map((line) => [line.lineId, line]));
+  return rows.map(({ figure, ...edit }) => {
+    const original = saved.get(edit.lineId);
+    if (!original?.figure) return edit;
+    return { ...original, localId: edit.localId, text: edit.text };
+  });
+}
+
+// Each watcher owns its URL. Cleanup invalidates even an unresolved fetch.
+export function mountDraftImage(projectId, fileRef, load, show) {
+  let active = true;
+  let url = "";
+  async function fetchImage() {
+    try {
+      if (!projectId || !fileRef) return show("");
+      const blob = await load(
+        "/projects/" +
+          encodeURIComponent(projectId) +
+          "/files/" +
+          encodeURIComponent(fileRef),
+      );
+      if (!active) return;
+      if (!blob.size || blob.type !== "image/png") return show("");
+      url = URL.createObjectURL(blob);
+      show(url);
+    } catch {
+      if (active) show("");
+    }
+  }
+  fetchImage();
+  return () => {
+    active = false;
+    if (url) URL.revokeObjectURL(url);
+  };
+}
+
+export function canEditHistory(run, historical) {
+  return !historical && !run?.readOnly && run?.scopeValid === true;
+}
+
+// Never use the server's latest revision to interpret edits made against an older snapshot.
+export function copyRequest(draft, name, local, targetScopeId) {
+  const title = name?.trim();
+  if (!title || Array.from(title).length > 200)
+    throw new Error("请输入 1–200 字的副本标题。");
+  const draftRev = local ? local.draftRev : draft.draftRev;
+  if (
+    !draft.draftId ||
+    !Number.isSafeInteger(draftRev) ||
+    draftRev < 1 ||
+    draftRev > draft.draftRev ||
+    (local && !Array.isArray(local.rows))
+  )
+    throw new Error("无法确认本地稿的原始修订。");
+  return {
+    title,
+    draftRev,
+    ...(local
+      ? editPayload(
+          draftRev === draft.draftRev ? draft : { draftRev },
+          local.rows,
+        )
+      : {}),
+    ...(targetScopeId && targetScopeId !== draft.scopeId
+      ? { scopeId: targetScopeId }
+      : {}),
+  };
+}
+
+// The original saved line carries the authoritative evidence list. A local edit
+// can hide a citation but can never add new evidence or grant verified status.
+export function localReferences(draft, rows) {
+  if (!draft?.references?.length) return [];
+  const byLine = new Map(draft.lines.map((l) => [l.lineId, l]));
+  const byEvidence = new Map();
+  for (const ref of draft.references) {
+    for (const location of ref.locations || []) {
+      if (!location.evidenceId) continue;
+      const list = byEvidence.get(location.evidenceId) || [];
+      list.push({ ref, location });
+      byEvidence.set(location.evidenceId, list);
+    }
+  }
+  const used = new Map();
+  for (const line of rows) {
+    const original = byLine.get(line.lineId);
+    if (
+      !original ||
+      original.text !== line.text ||
+      original.status !== "VERIFIED"
+    )
+      continue;
+    for (const id of original.evidenceIds || []) {
+      for (const { ref, location } of byEvidence.get(id) || []) {
+        if (!used.has(ref.workId))
+          used.set(ref.workId, { ...ref, locations: [] });
+        const locations = used.get(ref.workId).locations;
+        if (!locations.includes(location)) locations.push(location);
+      }
+    }
+  }
+  return [...used.values()];
+}
+
+export function reviewRequest(run, fields, outline) {
+  if (!run?.scopeId || !canEditHistory(run, false))
+    throw new Error("核验范围已变化，请刷新后再起草。");
+  if (
+    outline &&
+    (outline.mode !== "REVIEW_PLAN" ||
+      !outline.outlineId ||
+      outline.scopeId !== run.scopeId)
+  )
+    throw new Error("请确认当前范围的综述提纲。");
+  const { idea, abstract } = newDraft(
+    { ...fields, title: "综述" },
+    run.scopeId,
+  );
+  return {
+    mode: outline ? "REVIEW" : "REVIEW_PLAN",
+    scopeId: run.scopeId,
+    confirmed: true,
+    ...(idea ? { idea } : {}),
+    ...(abstract ? { abstract } : {}),
+    ...(outline ? { outlineId: outline.outlineId } : {}),
+  };
+}
+
+export function reviewProposal(reply, input) {
+  const plan = input.mode === "REVIEW_PLAN";
+  if (
+    !reply ||
+    reply.mode !== input.mode ||
+    reply.scopeId !== input.scopeId ||
+    reply.status !== "UNVERIFIED" ||
+    reply.externalCalls !== 0 ||
+    !reply.outlineId?.trim() ||
+    (plan
+      ? !!reply.body
+      : reply.outlineId !== input.outlineId || !reply.body?.trim()) ||
+    !Array.isArray(reply.components) ||
+    !reply.components.length ||
+    reply.components.some((c) => !Array.isArray(c?.papers) || !c.papers.length)
+  )
+    throw new Error("综述与当前确认的提纲或范围不符，已保留原稿。");
+  return reply;
 }

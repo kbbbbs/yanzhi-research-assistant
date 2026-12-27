@@ -66,6 +66,112 @@ class VerificationDraftHttpTest extends VerificationHttpFixture {
         return res.getContentAsString(StandardCharsets.UTF_8);
     }
 
+    @Test void historyCopyRestoresReadOnlySnapshotAndChecksCurrentAuthority() throws Exception {
+        create();
+        var old=send(owner,path+"/insert",key(),insert(1,0,2),200);
+        var latest=edit(2,List.of(Map.of("text","当前稿独有内容")),200);
+        d1.put("archived",true);
+        store.put(project,"paper",d1.get("id").toString(),d1);
+        var input=Map.of("draftRev",2,"title","核对旧稿");
+        send(other,path+"/copy","restore",input,404);
+        send(owner,path+"/copy","bad",Map.of("draftRev",19),404);
+        var restored=send(owner,path+"/copy","restore",input,201);
+        assertEquals(restored,send(owner,path+"/copy","restore",input,201));
+        send(owner,path+"/copy","restore",Map.of("draftRev",1),409);
+        assertEquals(2,read("/drafts").size());
+        assertEquals(run.get("runId"),read("/drafts").at("/0/runId"));
+        assertEquals(latest,read(path));
+        assertEquals(old,read(path+"?rev=2"));
+        assertNotEquals(old.path("draftId"),restored.path("draftId"));
+        assertNotEquals(old.at("/lines/1/lineId"),restored.at("/lines/1/lineId"));
+        path="/drafts/"+restored.path("draftId").asText();
+        var details=read(path+"?include=details");
+        assertEquals(old.path("draftId"),details.at("/copyOf/draftId"));
+        assertEquals(2,details.at("/copyOf/draftRev").asInt());
+        assertEquals(scope,details.at("/copyOf/scopeId").asText());
+        assertEquals(1,details.get("draftRev").asInt());
+        assertEquals("SOURCE_INVALID",details.at("/reviewIssues/0/reasonCodes/0").asText());
+        assertEquals("INVALIDATED",restored.at("/lines/0/status").asText());
+        assertEquals("VERIFIED",restored.at("/lines/1/status").asText());
+        assertEquals(1,details.path("references").size());
+        assertFalse(download(owner,preview(1,"VERIFIED"),200).contains("3.00"));
+        assertTrue(download(owner,preview(1,"WORK"),200).contains("待核"));
+    }
+
+    @Test void saveAsOnConflictOnlyRetainsUnchangedValidatedLinesAndNeverTrustsClientEvidence() throws Exception {
+        create();
+        var doc=send(owner,path+"/insert",key(),insert(1,0,2),200);
+        var a=doc.at("/lines/0");var b=doc.at("/lines/1");
+        var good=line(b,b.path("text").asText());
+        var changed=line(a,"三种模态均已解决。");
+        var desired=List.of(changed,good,Map.of("text","本地实验笔记"));
+        var latest=edit(2,List.of(Map.of("text","窗口一")),200);
+        edit(2,desired,409);
+        var forged=new LinkedHashMap<>(changed);
+        forged.put("evidenceIds",List.of("not-in-project"));
+        send(owner,path+"/copy",key(),Map.of("draftRev",2,"lines",List.of(good,forged)),422);
+        send(owner,path+"/copy",key(),Map.of("draftRev",2,"lines",List.of(good,good)),422);
+        send(owner,path+"/copy",key(),Map.of("draftRev",2,"lines",List.of(Map.of("lineId",b.get("lineId"),"lineRev",30,"text","改动"))),409);
+        assertEquals(1,read("/drafts").size());
+        var copy=send(owner,path+"/copy","window-2",Map.of("draftRev",2,"lines",desired),201);
+        assertEquals(latest,read(path));
+        assertEquals(doc,read(path+"?rev=2"));
+        assertEquals("INVALIDATED",copy.at("/lines/0/status").asText());
+        assertEquals("VERIFIED",copy.at("/lines/1/status").asText());
+        assertEquals("UNVERIFIED",copy.at("/lines/2/status").asText());
+        assertEquals("本地实验笔记",copy.at("/lines/2/text").asText());
+        assertEquals(1,copy.path("referenceIds").size());
+        path="/drafts/"+copy.path("draftId").asText();
+        assertTrue(read(path+"?include=details").at("/reviewIssues/0/message").asText().contains("音频"));
+        assertFalse(download(owner,preview(1,"VERIFIED"),200).contains("三种模态"));
+    }
+
+    @Test void copyingToAnotherScopeCannotLaunderReferencesOrCreateAnEmptyVerifiedExport() throws Exception {
+        create();
+        var original=send(owner,path+"/insert",key(),insert(1,0),200);
+        var next=runUntilDone(enginePreview(threeClaims(d0),List.of(d0,d1)));
+        send(owner,path+"/copy",key(),Map.of("draftRev",2,"scopeId",key()),404);
+        var copy=send(owner,path+"/copy",key(),Map.of("draftRev",2,"scopeId",next.get("scopeId")),201);
+        assertEquals(original,read(path));
+        assertEquals(next.get("scopeId"),copy.get("scopeId"));
+        path="/drafts/"+copy.get("draftId").asText();
+        assertTrue(copy.path("referenceIds").isEmpty());
+        assertTrue(copy.at("/lines/0/evidenceIds").isEmpty());
+        assertEquals("INVALIDATED",copy.at("/lines/0/status").asText());
+        assertEquals("SCOPE_CHANGED",read(path+"?include=details").at("/reviewIssues/0/reasonCodes/0").asText());
+        assertFalse(preview(1,"VERIFIED").get("downloadable").asBoolean());
+        assertTrue(download(owner,preview(1,"WORK"),200).contains("待核"));
+    }
+
+    @Test void citationLocationsFollowActualCaptionOrderAndRequireBodyForExport() throws Exception {
+        create();
+        var doc=send(owner,path+"/insert",key(),insert(1,0,2),200);
+        var a=doc.at("/lines/0");var b=doc.at("/lines/1");
+        var body=line(a,a.path("text").asText());
+        var caption=new LinkedHashMap<>(line(b,b.path("text").asText()));
+        caption.put("kind","unused");
+        edit(2,List.of(body,caption),422);
+        caption.put("kind","CAPTION");
+        var changed=edit(2,List.of(caption,body),200);
+        assertEquals("CAPTION",changed.at("/lines/0/kind").asText());
+        assertEquals(2,changed.at("/lines/0/lineRev").asInt());
+        assertEquals(List.of(d2.get("id"),d1.get("id")),json.convertValue(changed.get("referenceIds"),List.class));
+        var details=read(path+"?include=details");
+        var loc=details.at("/references/0/locations/0");
+        assertEquals(d2.get("id"),loc.path("versionId").asText());
+        assertEquals(b.at("/evidenceIds/0"),loc.path("evidenceId"));
+        assertTrue(loc.path("quote").asText().contains("2.80"));
+        assertTrue(loc.path("parseRev").asInt()>0 && !loc.path("blockId").asText().isBlank());
+        var file=download(owner,preview(3,"VERIFIED"),200);
+        assertTrue(file.contains("图注") && file.indexOf("2.80")<file.indexOf("3.00"),file);
+        var capOnly=edit(3,List.of(line(changed.at("/lines/0"),b.get("text").asText())),200);
+        assertEquals("CAPTION",capOnly.at("/lines/0/kind").asText());
+        assertFalse(preview(4,"VERIFIED").get("downloadable").asBoolean());
+        assertFalse(preview(4,"WORK").get("downloadable").asBoolean());
+        var noRefs=edit(4,List.of(Map.of("text","手写记录")),200);
+        assertTrue(noRefs.path("referenceIds").isEmpty());
+    }
+
     @Test void onlyPublishedResultsExposeAnArtifactRevision() throws Exception {
         verify();
         assertEquals(1,run.path("artifactRev").asInt());
@@ -319,6 +425,38 @@ class VerificationDraftHttpTest extends VerificationHttpFixture {
         assertEquals("VERIFIED",read(path+"?rev=2").at("/lines/0/status").asText());
     }
 
+    @Test void nonexistentEvidenceInFinalServiceResultRejectsWholeSelectionAndDoesNotExtendScope() throws Exception {
+        var draft=create();
+        var snapshot=store.list(project,"verification_review").stream()
+                .filter(r->"FINAL".equals(r.get("stage")) && scope.equals(r.get("scopeId")))
+                .findFirst().orElseThrow();
+        // D11 fault injection occurs only in the isolated service fixture. The HTTP caller
+        // knows the correct decision IDs, but one service result now names missing evidence.
+        var target=decisions.get(2).path("claimId").asText();
+        @SuppressWarnings("unchecked")
+        var rows=(List<Map<String,Object>>)snapshot.get("decisions");
+        var decision=rows.stream().filter(row->target.equals(row.get("claimId"))).findFirst().orElseThrow();
+        var tampered=new ArrayList<Object>((List<?>)decision.get("evidenceIds"));
+        tampered.add("NONEXISTENT-D11");
+        decision.put("evidenceIds",tampered);
+        store.put(project,"verification_review",snapshot.get("id").toString(),snapshot);
+        var before=store.list(project,"draft_references");
+        var papers=store.list(project,"paper");
+        var tasks=store.list(project,"task");
+        var denied=send(owner,path+"/insert",key(),insert(1,0,2),422);
+        assertEquals("NOT_ADOPTABLE",denied.path("code").asText());
+        assertEquals(1,denied.path("invalidItems").size());
+        assertEquals(decisions.get(2).get("sentenceId"),denied.at("/invalidItems/0/id"));
+        assertEquals(draft,read(path));
+        assertEquals(before,store.list(project,"draft_references"));
+        assertEquals(papers,store.list(project,"paper"));
+        assertEquals(tasks,store.list(project,"task"));
+        var valid=send(owner,path+"/insert",key(),insert(1,0),200);
+        assertEquals(2,valid.path("draftRev").asInt());
+        assertEquals(1,valid.path("lines").size());
+        assertEquals(List.of(d1.get("id")),json.convertValue(valid.path("referenceIds"),List.class));
+    }
+
     @Test void sharedDoiUsesOneReferenceButPreservesBothVersionAnchors() throws Exception {
         var source=fixture("D06/D0");
         var image=fixture("D06/D1");
@@ -333,6 +471,10 @@ class VerificationDraftHttpTest extends VerificationHttpFixture {
         assertEquals(1,decisions.getFirst().path("laterWorkCount").asInt());
         var saved=send(owner,path+"/insert",key(),insert(1,0,1),200);
         assertEquals(1,saved.path("referenceIds").size());
+        var locations=read(path+"?include=details").at("/references/0/locations");
+        var versions=new LinkedHashSet<String>();
+        locations.forEach(loc->versions.add(loc.path("versionId").asText()));
+        assertEquals(List.of(image.get("id"),audio.get("id")),new ArrayList<>(versions));
         var report=preview(2,"VERIFIED");
         assertEquals(1,report.path("referenceIds").size());
         var md=download(owner,report,200);

@@ -304,10 +304,104 @@ def reader_receipts(folder):
     return {name: digest(path) for name, path in paths.items()}
 
 
+def tap_receipt(text):
+    count = check_tap(text)
+    # Do not archive child-process diagnostics, stack traces or environment values.
+    lines = re.findall(r"^ok (\d+) - ([^\r\n]+)$", text.replace("\r\n", "\n"), re.M)
+    require([int(n) for n, _ in lines] == list(range(1,count+1)), "missing or repeated TAP case")
+    return ("TAP version 13\n" + "".join(f"ok {n} - {name}\n" for n,name in lines)
+            + f"1..{count}\n# tests {count}\n# pass {count}\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n")
+
+
+def playwright_receipt(raw, specs, minimum):
+    expected = check_playwright(raw,specs,minimum)
+    rows = []
+    def walk(suite, file=""):
+        file = Path(suite.get("file") or file).name
+        for spec in suite.get("specs",[]):
+            for test in spec["tests"]:
+                result = test["results"][0]
+                rows.append(dict(file=file, title=spec["title"], line=spec["line"],
+                                 status=result["status"], retry=result["retry"]))
+        for child in suite.get("suites",[]):
+            walk(child,file)
+    for suite in raw["suites"]:
+        walk(suite)
+    require(len(rows)==expected,"missing browser case")
+    return rows
+
+
+def verify_cases(report, results):
+    for key in ("ui_unit","ui_live","ui_mock"):
+        path = results/(key+(".tap" if key=="ui_unit" else ".json"))
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size < 2**20
+                and digest(path)==report["ui_receipts"].get(key), "missing or changed case receipt")
+        text=path.read_text("utf-8")
+        if key=="ui_unit":
+            require(tap_receipt(text)==text and check_tap(text)==report[key],"TAP count or content changed")
+            continue
+        rows=json.loads(text)
+        require(isinstance(rows,list) and len(rows)==report[key] and all(
+            set(row)=={"file","title","line","status","retry"} and row["status"]=="passed" and row["retry"]==0
+            and type(row["line"]) is int and row["line"]>0 and row["title"]
+            and Path(row["file"]).name==row["file"] and row["file"].endswith(".spec.js") for row in rows)
+            and len({(r["file"],r["line"],r["title"]) for r in rows})==len(rows),
+            "case count, identity or status changed")
+
+
+def verify_real_draft(path, scope, followup):
+    """Verify the downloaded B draft itself, even if a bad file has a matching receipt."""
+    sections = path.read_text("utf-8").strip().split("\n\n")
+    sentence = "在本次选定的资料中，图像的局部注意力实验已有报告。 [1]"
+    require(len(sections) >= 9 and sections[0].startswith("# ") and "\n" not in sections[0]
+            and sections[1:4] == ["核验稿 · 范围 " + scope, sentence, "## 来源"]
+            and sections[4].startswith("[1] ") and sections[4].endswith("研究 " + followup["workId"])
+            and "\n" not in sections[4] and len(sections[5:]) % 2 == 0, "wrong scope, sentence or bibliography")
+    version, rev = followup["versionId"], followup["parseRev"]
+    require(version and type(rev) is int and rev > 0, "invalid FT revision")
+    prefix = re.escape(f"版本 {version}，解析修订 {rev}，第 ")
+    pages = set()
+    for line, quote in zip(sections[5::2], sections[6::2]):
+        match = re.fullmatch(r"(?:parmar18a\.pdf，)?" + prefix + r"(\d+) 页，块 [^，\n]+，码点 \[\d+,\d+\).*", line)
+        require(match and quote.startswith("> ") and quote[2:].strip() and "\n" not in quote, "foreign FT source")
+        pages.add(int(match[1]))
+    require({5,6} <= pages, "missing FT method or experiment")
+
+
+def real_ui_receipts(folder):
+    files = {}
+    for name in ("real-ui.json","B-draft.md","real-A.png","real-B.png","real-C.png"):
+        paths = list(folder.rglob(name))
+        require(len(paths)==1 and not paths[0].is_symlink() and 0<paths[0].stat().st_size<16*1024**2,
+                "missing real-paper browser evidence")
+        files[name]=paths[0]
+        if name.endswith(".png"):
+            require(files[name].read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),"invalid browser screenshot")
+    proof=json.loads(files["real-ui.json"].read_text("utf-8"))
+    runs=proof["runs"]
+    require([r["tag"] for r in runs]==list("ABC") and proof["historicalRun"]==runs[1]["id"]
+            and all(len({r[k] for r in runs})==3 and all(r[k] for r in runs) for k in ("id","scope"))
+            and {5,6}.issubset(proof["pages"]), "missing real-paper history or anchors")
+    a,b,c = [set(r["versions"]) for r in runs]
+    require(len(a)==2 and a==c and len(b)==3 and a<b,"unrelated browser paper sets")
+    for r in runs:
+        require(len(r["versions"])==len(set(r["versions"])) and r["calls"]==0
+                and r["adoptable"]==[r["tag"]=="B", False, False]
+                and all(type(flag) is bool for flag in r["adoptable"])
+                and r["verdicts"]==["SUPPORTED" if r["tag"]=="B" else "INSUFFICIENT",
+                                    "INSUFFICIENT","INSUFFICIENT"], "unexpected browser verdicts")
+    require(digest(files["B-draft.md"])==proof["markdown"] and b-a=={proof["followup"]["versionId"]},
+            "real-paper draft missing or changed")
+    verify_real_draft(files["B-draft.md"],runs[1]["scope"],proof["followup"])
+    return {name:digest(file) for name,file in files.items()}
+
+
 def verify_receipt(report, results):
+    verify_cases(report,results)
+    require(report.get("real_ui")==real_ui_receipts(results),"real-paper browser evidence changed")
     require(report.get("reader") == reader_receipts(results), "reader or report evidence changed")
-    require(report.get("ui_build") is True and report.get("ui_mock",0) >= 72
-            and report.get("ui_unit",0) >= 33 and report.get("ui_live",0) >= 7,
+    require(report.get("ui_build") is True and report.get("ui_mock",0) >= 74
+            and report.get("ui_unit",0) >= 36 and report.get("ui_live",0) >= 8,
             "missing or incomplete browser results")
     require(chart_receipts(results)==report.get("d02"), "missing or changed D02 proof")
     require(writing_receipt(results)==report.get("writing"), "missing or changed D11 or T08 proof")
@@ -335,7 +429,7 @@ def execute(inputs, scratch, results, cp, env, report, verify_isolation):
     def run(args, *, live=None, timeout=240):
         command_env = dict(environment)
         if live:
-            command_env.update(RESEARCH_LIVE_TEST="1", RESEARCH_TEST_USER="teacher", RESEARCH_TEST_PASSWORD=live)
+            command_env.update(RESEARCH_LIVE_TEST="1", RESEARCH_PAPER_DIR="/papers", RESEARCH_TEST_USER="teacher", RESEARCH_TEST_PASSWORD=live)
         task = subprocess.run(args,cwd=front,env=command_env,stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
         if task.returncode and "--reporter=json" in args:
@@ -366,7 +460,10 @@ def execute(inputs, scratch, results, cp, env, report, verify_isolation):
 
     report["stage"] = "frontend-unit"
     tests = sorted(str(p) for p in (front/"test").glob("*.test.js"))
-    report["ui_unit"] = check_tap(run(["node", "--test", "--test-reporter=tap", *tests]))
+    unit = tap_receipt(run(["node", "--test", "--test-reporter=tap", *tests]))
+    report["ui_unit"] = check_tap(unit)
+    (results/"ui_unit.tap").write_bytes(unit.encode("utf-8"))
+    report["ui_receipts"] = {"ui_unit":digest(results/"ui_unit.tap")}
     report["stage"] = "frontend-build"
     run(["node","node_modules/vite/bin/vite.js","build","--configLoader","runner"])
     require((front/"dist/index.html").is_file(), "missing production build")
@@ -379,12 +476,16 @@ def execute(inputs, scratch, results, cp, env, report, verify_isolation):
         args = ["node", "node_modules/@playwright/test/cli.js", "test", *spec_filters(specs),
                 "--retries=0","--workers=1","--reporter=json","--output="+str(folder)]
         raw = run(args,live=password, timeout=1200)
-        report[name] = check_playwright(json.loads(raw),specs,minimum)
+        rows = playwright_receipt(json.loads(raw),specs,minimum)
+        report[name] = len(rows)
+        path = results/(name+".json")
+        path.write_bytes(json.dumps(rows,ensure_ascii=False,indent=2).encode("utf-8"))
+        report["ui_receipts"][name] = digest(path)
         return folder
 
     mock = {p.name for p in (front/"e2e").glob("*.spec.js")} - LIVE
     require(not any(name.startswith("live-") for name in mock), "unclassified live file")
-    browser(mock,"ui_mock",72)
+    browser(mock,"ui_mock",74)
     report["stage"] = "backend-start"
     password=secrets.token_urlsafe(24)
     service_env=dict(env, RESEARCH_BOOTSTRAP_PASSWORD=password, RESEARCH_JWT_SECRET=secrets.token_hex(32),
@@ -424,7 +525,7 @@ class ExpiredSession {
                 time.sleep(.5)
         else:
             raise ValueError("backend did not start")
-        folder = browser(LIVE,"ui_live",7,password)
+        folder = browser(LIVE,"ui_live",8,password)
         require(proc.poll() is None, "backend did not remain available")
         report["stage"]="downloads"
         report["downloads"]=downloads(folder)
@@ -432,7 +533,8 @@ class ExpiredSession {
         report["writing"] = writing_receipt(folder)
         report["session_recovery"] = session_receipt(folder)
         report["reader"] = reader_receipts(folder)
-        for name in (*report["reader"], *report["downloads"], *report["d02"], "writing-safety.json", "session-recovery.json"):
+        report["real_ui"] = real_ui_receipts(folder)
+        for name in (*report["real_ui"], *report["reader"], *report["downloads"], *report["d02"], "writing-safety.json", "session-recovery.json"):
             shutil.copyfile(next(folder.rglob(name)), results/name)
         chart = front/"test-results/live-research-chart.png"
         require(chart.is_file() and chart.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "missing live chart")

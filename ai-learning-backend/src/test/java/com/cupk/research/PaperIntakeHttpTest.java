@@ -69,6 +69,17 @@ class PaperIntakeHttpTest extends VerificationHttpFixture {
         assertTrue(store.list(project,"task").isEmpty());
     }
 
+    @Test void unknownRequestLengthStillChecksDecimalBatchLimitBeforeOpeningFiles() throws Exception {
+        var before=store.list(project,"paper").size();
+        var part=new MockMultipartFile("files","large.pdf","application/pdf",new byte[0]){
+            @Override public long getSize(){return 166_666_667L;}
+            @Override public InputStream getInputStream(){throw new AssertionError("opened before batch limit");}
+        };
+        intake(400,part,part,part);
+        assertEquals(before,store.list(project,"paper").size());
+        assertTrue(store.list(project,"task").isEmpty());
+    }
+
     @Test void rejectOverLimitRequestBeforeAnyStreamAndRejectThousandAndFirstPage() throws Exception {
         var large=new MockMultipartFile("files","big.pdf","application/pdf",new byte[0]){
             @Override public long getSize(){return 175L*1024*1024;}
@@ -84,6 +95,21 @@ class PaperIntakeHttpTest extends VerificationHttpFixture {
         }
         assertEquals(1,store.list(project,"paper").size());
         assertTrue(store.list(project,"task").isEmpty());
+    }
+
+    @Test void scopedQuestionsAndComparisonsRespectBoundariesBeforeScheduling() throws Exception {
+        var ids=IntStream.range(0,31).mapToObj(i->(i==0?original:paper(project,i)).get("id").toString()).toList();
+        for (String question : List.of("  \n", "🌍".repeat(4001)))
+            send(owner,"/ask",null,Map.of("paperIds",ids.subList(0,1),"question",question),422);
+        for (var list : List.of(ids.subList(0,1),ids,List.of(ids.getFirst(),ids.getFirst())))
+            send(owner,"/compare",null,Map.of("paperIds",list),422);
+        send(owner,"/ask",null,Map.of("paperIds",List.of(ids.getFirst(),ids.getFirst()),"question","x"),422);
+        assertTrue(store.list(project,"task").isEmpty());
+        for (int count:List.of(1,30))
+            send(owner,"/ask",null,Map.of("paperIds",ids.subList(0,count),"question",count==1?"x":"🌍".repeat(4000)),200);
+        for (int count:List.of(2,30))
+            send(owner,"/compare",null,Map.of("paperIds",ids.subList(0,count),"topic","比较训练条件"),200);
+        assertEquals(4,store.list(project,"task").size());
     }
 
     @Test void countsAndVisibilityCheckedBeforeDispatch() throws Exception {

@@ -5,6 +5,7 @@ import com.cupk.research.core.ResearchModel;
 import com.cupk.research.core.ResearchStore;
 import com.cupk.research.core.ResearchTasks;
 import com.cupk.aiacademy.model.RuntimeModelProperties;
+import com.cupk.aiacademy.model.RuntimeModelPolicy;
 import com.cupk.aiacademy.rag.ocr.*;
 import com.cupk.aiacademy.rag.formula.FormulaText;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,6 +16,7 @@ import org.apache.pdfbox.text.TextPosition;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Import;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +28,7 @@ import java.util.concurrent.CancellationException;
 
 /** Scientific documents use project-private originals and immutable source anchors. */
 @Service
+@Import(PdfPageRenderer.class)
 public class ResearchDocuments {
     public static final String PARSER_VERSION="source-layout-v6-origin";
     public static final long MAX_BYTES=200L*1024*1024;
@@ -42,17 +45,35 @@ public class ResearchDocuments {
     @Value("${research.ocr.policy:auto}") private String ocrPolicy="auto";
     private final OcrModelClient ocr;
     private final OcrResultNormalizer normalizer=new OcrResultNormalizer();
-    private final PdfPageRenderer renderer=new PdfPageRenderer();
+    private final PdfPageRenderer renderer;
     private final ScholarlyStructureParser structures=new ScholarlyStructureParser();
 
     public ResearchDocuments(ResearchStore store,ResearchModel model,RuntimeModelProperties properties,ObjectMapper json,GrobidAdapter grobid) {
         this(store,model,properties,json,grobid,new PdfTableExtractor("python","../research-worker/pdf_tables.py",json));
     }
-    @Autowired
     public ResearchDocuments(ResearchStore store,ResearchModel model,RuntimeModelProperties properties,ObjectMapper json,GrobidAdapter grobid,PdfTableExtractor tableExtractor) {
+        this(store,model,properties,json,grobid,tableExtractor,new PdfPageRenderer());
+    }
+    // ResearchApplication scans only the research package. Use the shared
+    // renderer so a page preview and its OCR crop honor the same pixel limits.
+    @Autowired
+    public ResearchDocuments(ResearchStore store,ResearchModel model,RuntimeModelProperties properties,ObjectMapper json,GrobidAdapter grobid,PdfTableExtractor tableExtractor,PdfPageRenderer renderer) {
         this.store=store;this.model=model;this.properties=properties;this.json=json;this.grobid=grobid;
+        this.renderer=renderer;
         this.tableExtractor=tableExtractor;
         this.ocr=new OcrModelClient(properties,json);
+    }
+
+    /** Full-page and regional OCR share a single, content-free availability observation. */
+    public OcrModelClient.Recognition recognizeDocument(byte[] png) {
+        try {
+            var response = ocr.recognizeDocument(png, "image/png");
+            model.observedOcr(response.errorCode() == null);
+            return response;
+        } catch (com.cupk.aiacademy.model.ModelInvocationException failure) {
+            if (!Thread.currentThread().isInterrupted()) model.observedOcr(false);
+            throw failure;
+        }
     }
 
     public static long maxUploadBytes(String filename) {
@@ -123,6 +144,15 @@ public class ResearchDocuments {
 
     public Map<String,Object> parse(String projectId,String paperId) { return parse(projectId,paperId,null); }
 
+    /** Per-call clients: a local-only task must never inherit the application's OCR or embedding grants. */
+    public Map<String,Object> parseLocal(String projectId,String paperId) {
+        var local=new RuntimeModelProperties();
+        local.getOcr().setEnabled(false);
+        local.getEmbedding().setEnabled(false);
+        return new ResearchDocuments(store,new ResearchModel(local,json),local,json,new GrobidAdapter(""),tableExtractor,renderer)
+                .parse(projectId,paperId);
+    }
+
     public Map<String,Object> parse(String projectId,String paperId,ResearchTasks.TaskContext task) {
         return parse(projectId,paperId,task,false);
     }
@@ -131,7 +161,7 @@ public class ResearchDocuments {
         return parse(projectId,paperId,task,true);
     }
 
-    private static final String EXTRACTION_VERSION="pdfbox-positioned-v2";
+    private static final String EXTRACTION_VERSION="pdfbox-positioned-v3";
     private static String pagePipelineVersion() {
         return EXTRACTION_VERSION+":"+PageLineNormalizer.VERSION+":"+ResearchOcrPageReplay.VERSION;
     }
@@ -153,18 +183,18 @@ public class ResearchDocuments {
             }
             return repairCachedVersion(projectId,paper);
         }
+        String snapshotId=null;
         if(!list(paper.get("blocks")).isEmpty()) {
             int previousRevision=integer(paper.get("parseRevision"),1);
-            var previous=new LinkedHashMap<>(paper);previous.put("paperId",paperId);
-            previous.putIfAbsent("parserVersion","legacy-word-fragments-v1");
-            store.put(projectId,"paper_revision",uuid(paperId+":parse:"+previousRevision),previous);
+            snapshotId=uuid(paperId+":parse:"+previousRevision);
             paper.put("parseRevision",previousRevision+1);
             paper.remove("indexVersion");
         }
         paper.put("parserVersion",PARSER_VERSION);
         paper.put("pagePipelineVersion",pagePipelineVersion());
         Path source=store.file(projectId,Objects.toString(paper.get("fileRef"),""));
-        paper.put("status","PARSING");store.put(projectId,"paper",paperId,paper);
+        // Progress belongs to the task. Until commit readers keep the upload or the last good revision.
+        var replacementPages=new LinkedHashMap<String,Map<String,Object>>();
         var pages=new ArrayList<Map<String,Object>>();var warnings=new ArrayList<String>();
         try {
             if(Objects.toString(paper.get("filename"),"").toLowerCase(Locale.ROOT).endsWith(".pdf")) {
@@ -173,24 +203,27 @@ public class ResearchDocuments {
                     var metadata=new LinkedHashMap<>(map(paper.get("metadata")));
                     if(pdf.getDocumentInformation().getTitle()!=null)metadata.put("pdfTitle",pdf.getDocumentInformation().getTitle());
                     if(pdf.getDocumentInformation().getAuthor()!=null)metadata.put("pdfAuthor",pdf.getDocumentInformation().getAuthor());
-                    paper.put("metadata",metadata);paper.put("pageCount",count);store.put(projectId,"paper",paperId,paper);
+                    paper.put("metadata",metadata);paper.put("pageCount",count);
                     for(int pageNo=1;pageNo<=count;pageNo++) {
                         checkpoint(task,"解析第 "+pageNo+" / "+count+" 页",5+(int)(65.0*pageNo/count));
                         String pageId=pageId(paperId,pageNo);
                         Map<String,Object> previous=findPage(projectId,pageId);
                         Map<String,Object> page;
-                        if(previous!=null && !"FAILED".equals(previous.get("status")) && previous.get("error")==null
+                        if(previous!=null && previous.containsKey("reviewLines"))page=new LinkedHashMap<>(previous);
+                        else if(previous!=null && !"FAILED".equals(previous.get("status")) && previous.get("error")==null
                                 && EXTRACTION_VERSION.equals(previous.get("extractionVersion")))page=new LinkedHashMap<>(previous);
                         else {
                             boolean nativeFirst="native-first".equals(ocrPolicy) || (count>80 && "auto".equals(ocrPolicy));
                             page=extractPage(pdf,pageNo,nativeFirst,previous);
                         }
-                        if("DEEPSEEK_OCR".equals(page.get("method")) && !Objects.toString(page.get("ocrRaw"),"").isBlank()) {
+                        if(!page.containsKey("reviewLines") && "DEEPSEEK_OCR".equals(page.get("method")) && !Objects.toString(page.get("ocrRaw"),"").isBlank()) {
                             page=ResearchOcrPageReplay.replay(page);page.remove("lines");
                         }
                         page.put("extractionVersion",EXTRACTION_VERSION);page.put("readingOrderVersion",PageLineNormalizer.VERSION);
                         page.put("paperId",paperId);page.put("documentVersion",paper.get("documentVersion"));page.put("parseRevision",paper.get("parseRevision"));
-                        page=store.put(projectId,"page",pageId,page);
+                        // Only an initial parse can checkpoint pages without displacing a published page.
+                        if(snapshotId==null)page=store.put(projectId,"page",pageId,page);
+                        else replacementPages.put(pageId,page);
                         pages.add(page);
                     }
                     if(grobid.configured() && count<=80) {
@@ -210,14 +243,8 @@ public class ResearchDocuments {
                 }
                 paper.put("pageCount",pages.size());
             }
-            Map<String,Object> structure=structures.fromPages(paperId,integer(paper.get("parseRevision"),1),pages);
-            if(paper.get("grobidResult") instanceof Map<?,?>)structure=GrobidStructureMerger.merge(paperId,integer(paper.get("parseRevision"),1),structure,pages,map(paper.remove("grobidResult")));
-            if(!Objects.toString(structure.get("title"),"").isBlank() && map(paper.get("metadata")).get("title")==null)paper.put("title",structure.get("title"));
-            for(String key:List.of("blocks","sections","references","citationMarkers","structureMethod","structureWarnings")) {
-                paper.put(key,structure.get(key));
-            }
+            rebuildStructure(paper,pages);
             var blocks=list(paper.get("blocks"));
-            enrichGrobidAnchors(paper,blocks);
             var tables=new ArrayList<Map<String,Object>>();
             for(var page:pages)tables.addAll(PdfTableExtractor.ocrTables(Objects.toString(page.get("ocrRaw"),""),integer(page.get("page"),1)));
             if(Objects.toString(paper.get("filename"),"").toLowerCase(Locale.ROOT).endsWith(".pdf") && pages.size()<=80) {
@@ -227,7 +254,6 @@ public class ResearchDocuments {
                 if(!list(extractedTables.get("errors")).isEmpty())paper.put("tableErrors",extractedTables.get("errors"));
             }
             paper.put("tables",tables);
-            paper.put("textFingerprint",ScholarlyStructureParser.digest(ScholarlyStructureParser.normalized(text(blocks))));
             // Recompute only on a new parser revision. Keep the previous revision intact.
             paper.put("sourceVersion","");
             paper.remove("sourceVersionEvidence");
@@ -238,6 +264,14 @@ public class ResearchDocuments {
                 var first=pages.getFirst();
                 boolean plain="TEXT".equals(first.get("method"));
                 collectFirstPageVersion(paper,Objects.toString(first.get(plain?"text":"nativeText"),""),plain);
+            }
+            var reviewPages=pages.stream().filter(p->p.get("enhancementStatus")!=null
+                    && Boolean.TRUE.equals(p.get("needsReview")) && "TEXT_READY".equals(p.get("status")))
+                    .map(p->String.valueOf(p.get("page"))).toList();
+            if(!reviewPages.isEmpty()){
+                String numbers=String.join("、",reviewPages.stream().limit(12).toList());
+                warnings.add("第 "+numbers+(reviewPages.size()>12?" 等 "+reviewPages.size():"")
+                        +" 页采用 PDF 原生文字，公式需对照原页复核。");
             }
             var pageStatus=new ArrayList<Map<String,Object>>();int failed=0;
             for(var page:pages) {
@@ -251,13 +285,62 @@ public class ResearchDocuments {
             updateSemanticIdentity(paper,warnings);
             paper.put("duplicateCandidates",duplicates(projectId,paper));
             paper.put("status",failed>0?"PARTIAL":"READY");
-            return store.put(projectId,"paper",paperId,paper);
+            return store.publishParse(projectId,paperId,paper,snapshotId,replacementPages);
         } catch(CancellationException cancelled){throw cancelled;}
         catch(Exception failure) {
-            paper.put("status","FAILED");paper.put("error",Objects.toString(failure.getMessage(),failure.getClass().getSimpleName()));store.put(projectId,"paper",paperId,paper);
+            if(snapshotId==null) {
+                paper.put("status","FAILED");
+                paper.put("error",Objects.toString(failure.getMessage(),failure.getClass().getSimpleName()));
+                store.publishParse(projectId,paperId,paper,null,Map.of());
+            }
             if(failure instanceof RuntimeException runtime)throw runtime;
             throw new IllegalStateException("解析失败，可根据错误重试",failure);
         }
+    }
+
+    private void rebuildStructure(Map<String,Object> paper,List<Map<String,Object>> pages) {
+        String paperId=paper.get("id").toString();
+        int revision=integer(paper.get("parseRevision"),1);
+        var structure=structures.fromPages(paperId,revision,pages);
+        if(paper.get("grobidResult") instanceof Map<?,?>)
+            structure=GrobidStructureMerger.merge(paperId,revision,structure,pages,map(paper.remove("grobidResult")));
+        if(!Objects.toString(structure.get("title"),"").isBlank() && map(paper.get("metadata")).get("title")==null)
+            paper.put("title",structure.get("title"));
+        for(String key:List.of("blocks","sections","references","citationMarkers","structureMethod","structureWarnings"))
+            paper.put(key,structure.get(key));
+        var blocks=list(paper.get("blocks"));
+        enrichGrobidAnchors(paper,blocks);
+        paper.put("textFingerprint",ScholarlyStructureParser.digest(ScholarlyStructureParser.normalized(text(blocks))));
+    }
+
+    /** Called within the review transaction with the paper row locked. No OCR or model calls. */
+    public Map<String,Object> applyReviewedPage(String project,Map<String,Object> paper,Map<String,Object> changed) {
+        String id=paper.get("id").toString();
+        int previous=integer(paper.get("parseRevision"),1);
+        int selected=integer(changed.get("page"),0);
+        var snapshot=new LinkedHashMap<>(paper);
+        snapshot.put("paperId",id);
+        store.put(project,"paper_revision",uuid(id+":parse:"+previous),snapshot);
+        var pages=new ArrayList<Map<String,Object>>();
+        for(int n=1;n<=integer(paper.get("pageCount"),0);n++) {
+            var page=n==selected?changed:store.get(project,"page",pageId(id,n));
+            page.put("parseRevision",previous+1);
+            pages.add(store.put(project,"page",pageId(id,n),page));
+        }
+        paper.put("parseRevision",previous+1);
+        rebuildStructure(paper,pages);
+        // A missing page-12 reference can be the only readable text on a scan.
+        if(selected!=1 || "reference".equals(list(paper.get("blocks")).stream().findFirst()
+                .map(block->block.get("type")).orElse("")))paper.put("title",snapshot.get("title"));
+        if(list(paper.get("blocks")).isEmpty())throw new IllegalStateException("核对结果为空");
+        var warnings=storedWarnings(paper);
+        warnings.removeIf(s->s.startsWith("原页补正后"));
+        warnings.add("原页补正后使用本地关键词索引，作者机构、版面和表格仍需对照原图核验。");
+        index(project,paper,pages,null,warnings,false);
+        clearSemanticIdentity(paper);
+        paper.put("warnings",warnings);
+        paper.put("duplicateCandidates",duplicates(project,paper));
+        return store.put(project,"paper",id,paper);
     }
 
     private Map<String,Object> extractPage(PDDocument pdf,int pageNo,boolean nativeFirst,Map<String,Object> previous) {
@@ -278,6 +361,15 @@ public class ResearchDocuments {
                 return ResearchOcrPageReplay.replay(result);
             }
             boolean image=pdf.getPage(pageNo-1).getResources()!=null && pdf.getPage(pageNo-1).getResources().getXObjectNames().iterator().hasNext();
+            // Unconfigured OCR cannot augment a rich text layer. Keep its page coordinates
+            // and flag the formula for human review. Sparse pages and failed OCR still
+            // follow the existing missing-page rules, including when OCR was configured.
+            if(!nativeFirst && "auto".equals(ocrPolicy) && stripper.mathFont && nativeText.length()>=250) {
+                var endpoint=properties.getOcr();
+                if(endpoint==null || Set.of("MODEL_DISABLED","MODEL_NOT_CONFIGURED").contains(RuntimeModelPolicy.status(endpoint)))
+                    nativeFirst=true;
+            }
+            if(nativeFirst && stripper.mathFont)result.put("needsReview",true);
             boolean needsOcr=nativeText.length()<80 || (!nativeFirst && ((image && nativeText.length()<250) || stripper.mathFont));
             if(nativeFirst && (stripper.mathFont || image))result.put("enhancementStatus","NATIVE_FIRST_FORMULA_OR_IMAGE_REVIEW_AVAILABLE");
             if(needsOcr) {
@@ -285,7 +377,7 @@ public class ResearchDocuments {
                 if(nativeText.isBlank() && (renderer.isVisuallyBlank(rendered)
                         || ResearchBlankPageDetector.isCropMarkOnlyBlank(pdf.getPage(pageNo-1),rendered)))result.put("status","BLANK");
                 else {
-                    var response=ocr.recognizeDocument(rendered,"image/png");
+                    var response=recognizeDocument(rendered);
                     result.put("ocrRaw",response.rawText());
                     if(response.errorCode()!=null)throw new IllegalStateException(response.errorCode());
                     var recognized=normalizer.normalize(response.rawText());
@@ -390,9 +482,11 @@ public class ResearchDocuments {
     }
 
     private void index(String project,Map<String,Object> paper,List<Map<String,Object>> pages,ResearchTasks.TaskContext task,List<String> warnings) {
+        index(project,paper,pages,task,warnings,model.embeddingConfigured());
+    }
+    private void index(String project,Map<String,Object> paper,List<Map<String,Object>> pages,ResearchTasks.TaskContext task,List<String> warnings,boolean requested) {
         String paperId=paper.get("id").toString();
         int indexRevision=integer(paper.get("indexRevision"),0)+1;
-        boolean requested=model.embeddingConfigured();
         String fingerprint=requested?embeddingFingerprint():"keyword";
         // Stable pending identity lets a retry reuse successful batches, while a source or model
         // change creates a distinct index. indexRevision is diagnostic metadata, not cache identity.
@@ -569,57 +663,147 @@ public class ResearchDocuments {
         return true;
     }
 
+    // Read only the active version. An interrupted index write may leave some or all
+    // passages missing, while older snapshots still exist for historical citations.
+    private List<Map<String,Object>> questionChunks(String project,List<String> ids,
+            Map<String,Map<String,Object>> papers,Set<String> warnings,ResearchTasks.TaskContext task) {
+        var all=store.list(project,"chunk");
+        var selected=new ArrayList<Map<String,Object>>();
+        for(String id:ids) {
+            var paper=store.get(project,"paper",id);
+            papers.put(id,paper);
+            String version=Objects.toString(paper.get("indexVersion"),"");
+            if(!Set.of("READY","PARTIAL").contains(Objects.toString(paper.get("status"),""))
+                    || Boolean.TRUE.equals(paper.get("archived")))continue;
+            var current=activeChunks(all,id,version);
+            if(integer(paper.get("chunkCount"),0)>0) {
+                String fingerprint=Objects.toString(paper.get("embeddingFingerprint"),"keyword");
+                if(!version.equals(indexIdentity(paper,fingerprint)))
+                    throw new IllegalStateException("索引与当前文献版本不符，请重新解析后重试。");
+                var expected=pageChunks(list(paper.get("blocks")));
+                if(expected.size()!=integer(paper.get("chunkCount"),0))
+                    throw new IllegalStateException("索引与已保存原文不一致，请重新解析后重试。");
+                for(var row:expected) {
+                    row.put("paperId",id);row.put("indexVersion",version);
+                    row.put("documentVersion",paper.get("documentVersion"));row.put("parseRevision",paper.get("parseRevision"));
+                    row.put("id",uuid(id+":"+row.get("blockId")+":"+version));
+                }
+                var missing=damagedChunks(current,expected);
+                if(!missing.isEmpty() || current.size()!=expected.size()) {
+                    checkpoint(task,"从同版本原文修复检索索引（限一次）",11);
+                    var source=questionSourceVersion(paper);
+                    if(!source.equals(questionSourceVersion(store.get(project,"paper",id))))
+                        throw new IllegalStateException("修复索引前文献版本已变化，请重新选择。");
+                    // Recreate text locally. Never send the paper to an embedding provider for repair.
+                    for(var row:missing) {
+                        if(Thread.currentThread().isInterrupted() || (task!=null && task.cancelled()))throw new CancellationException();
+                        store.put(project,"chunk",row.get("id").toString(),row);
+                    }
+                    current=activeChunks(store.list(project,"chunk"),id,version);
+                    if(current.size()!=expected.size() || !damagedChunks(current,expected).isEmpty()
+                            || !source.equals(questionSourceVersion(store.get(project,"paper",id))))
+                        throw new IllegalStateException("同版本索引修复后仍无法核对，请重新解析后重试。");
+                    warnings.add("已从同版本原文修复检索索引，修复段使用关键词检索。");
+                }
+            }
+            selected.addAll(current);
+        }
+        return selected;
+    }
+
+    private static List<Map<String,Object>> activeChunks(List<Map<String,Object>> rows,String id,String version) {
+        return rows.stream().filter(c->id.equals(c.get("paperId")) && version.equals(c.get("indexVersion"))).toList();
+    }
+
+    private static List<Map<String,Object>> damagedChunks(List<Map<String,Object>> current,List<Map<String,Object>> expected) {
+        var indexed=new HashMap<Object,Map<String,Object>>();
+        for(var chunk:current)indexed.put(chunk.get("id"),chunk);
+        var fields=List.of("text","page","blockId","sourceBlockIds","documentVersion","parseRevision","type");
+        return expected.stream().filter(row->{
+            var stored=indexed.get(row.get("id"));
+            return stored==null || fields.stream().anyMatch(k->!Objects.equals(row.get(k),stored.get(k)));
+        }).toList();
+    }
+
     public Map<String,Object> ask(String project,List<String> paperIds,String question) {
         return ask(project,paperIds,question,null);
     }
 
     public Map<String,Object> ask(String project,List<String> paperIds,String question,ResearchTasks.TaskContext task) {
-        if(question==null || question.isBlank() || question.length()>4000)throw new IllegalArgumentException("请输入4000字以内的问题");
+        if(question==null || question.isBlank() || question.codePointCount(0,question.length())>4000)throw new IllegalArgumentException("请输入4000字以内的问题");
         if(Thread.currentThread().isInterrupted() || (task!=null && task.cancelled()))throw new CancellationException();
         if(task!=null)task.checkpoint("检索固定版本原文证据",10);
         List<String> selected=selected(project,paperIds);
+        if(selected.size()!=paperIds.size())throw new IllegalArgumentException("问答范围不能包含重复文献");
+        var failed=new ArrayList<String>();
+        var warnings=new LinkedHashSet<String>();
         var versions=new LinkedHashMap<String,Map<String,Object>>();
         var candidates=new ArrayList<Map<String,Object>>();var comparison=new ArrayList<Map<String,Object>>();
-        var all=store.list(project,"chunk");boolean semantic=model.embeddingConfigured();double[] queryVector=null;
-        var scope=all.stream().filter(chunk->selected.contains(chunk.get("paperId"))).toList();
+        var papers=new LinkedHashMap<String,Map<String,Object>>();
+        var scope=questionChunks(project,selected,papers,warnings,task);
+        boolean semantic=model.embeddingConfigured();double[] queryVector=null;
         double[] scores=ScientificBm25.scores(question,scope.stream().map(chunk->Objects.toString(chunk.get("text"),"")).toList());
         var lexicalScores=new HashMap<String,Double>();for(int i=0;i<scope.size();i++)lexicalScores.put(scope.get(i).get("id").toString(),scores[i]);
         boolean bibliographic=question.toLowerCase(Locale.ROOT).matches(".*(?:reference|citation|doi|author|参考文献|引用信息|作者).*" );
-        if(semantic)try{queryVector=model.embed(List.of(question)).getFirst();}catch(RuntimeException ignored){semantic=false;}
+        if(semantic)try{
+            queryVector=model.embed(List.of(question)).getFirst();
+            if(queryVector==null || queryVector.length==0)throw new IllegalArgumentException();
+        }catch(CancellationException cancelled){throw cancelled;}
+        catch(RuntimeException unavailable){
+            semantic=false;queryVector=null;
+            warnings.add("向量检索不可用，已退回关键词检索。");
+        }
         for(String paperId:selected) {
-            var paper=store.get(project,"paper",paperId);versions.put(paperId,questionSourceVersion(paper));String current=Objects.toString(paper.get("indexVersion"),"");
+            var paper=papers.get(paperId);versions.put(paperId,questionSourceVersion(paper));String current=Objects.toString(paper.get("indexVersion"),"");
+            boolean unreadable=current.isBlank() || Set.of("FAILED","PARSING","QUEUED","ARCHIVED").contains(Objects.toString(paper.get("status"),""));
+            if(unreadable)failed.add(paperId);
             var hits=new ArrayList<Map<String,Object>>();
-            for(var chunk:all) {
+            for(var chunk:scope) {
+                if(unreadable)break;
                 if(!paperId.equals(chunk.get("paperId")) || !current.equals(chunk.get("indexVersion")))continue;
-                double lexical=lexicalScores.getOrDefault(chunk.get("id").toString(),0.0);double vector=queryVector==null?0:cosine(queryVector,chunk.get("vector"));
+                boolean useVector=queryVector!=null && chunk.get("vector") instanceof List<?> vec && vec.size()==queryVector.length;
+                if(semantic && !useVector)warnings.add("部分原文缺少匹配的向量，已对这些原文使用关键词检索。");
+                double lexical=lexicalScores.getOrDefault(chunk.get("id").toString(),0.0);
+                double vector=useVector?cosine(queryVector,chunk.get("vector")):0;
                 if(!bibliographic && "reference".equals(chunk.get("type"))) {lexical*=.1;vector*=.1;}
                 if(lexical<=0 && vector<.45)continue;
                 var hit=new LinkedHashMap<>(chunk);hit.put("score",lexical+Math.max(0,vector));hit.put("title",paper.get("title"));hit.put("sourceVersion",paper.get("sourceVersion"));hits.add(hit);
             }
             hits.sort(Comparator.comparingDouble(h->-((Number)h.get("score")).doubleValue()));
-            var top=ScientificEvidenceSelector.select(question,hits,4);candidates.addAll(top);
+            var top=new ArrayList<>(ScientificEvidenceSelector.select(question,hits,4));
+            // Number direct configuration evidence before the less relevant material. Never
+            // change a returned citation or try it against a different source after generation.
+            if (ScientificAnswering.hardwareQuestion(question))
+                top.sort(Comparator.comparing(hit -> ScientificAnswering.trainingExcerpt(hit).isEmpty()));
+            for(var hit:top){var row=new LinkedHashMap<>(hit);QuestionSources.attach(row,paper);candidates.add(row);}
             var publicEvidence = new ArrayList<Map<String,Object>>();
             for (var hit : top) {
                 var excerpt = new LinkedHashMap<String,Object>();
                 for (String key : List.of("paperId", "blockId", "id", "page", "bbox", "text")) if (hit.containsKey(key)) excerpt.put(key, hit.get(key));
                 publicEvidence.add(excerpt);
             }
-            comparison.add(new LinkedHashMap<>(Map.of("paperId",paperId,"title",paper.get("title"),"sourceVersion",Objects.toString(paper.get("sourceVersion"),"未标注"),"status",top.isEmpty()?"NO_EVIDENCE":"EVIDENCE_FOUND","evidence",publicEvidence)));
+            comparison.add(new LinkedHashMap<>(Map.of("paperId",paperId,"title",paper.get("title"),"sourceVersion",Objects.toString(paper.get("sourceVersion"),"未标注"),"status",unreadable?"PROCESSING_FAILED":top.isEmpty()?"NO_EVIDENCE":"EVIDENCE_FOUND","evidence",publicEvidence)));
         }
         var numbered=new ArrayList<Map<String,Object>>();
         for(var hit:candidates) {
             var anchor=new LinkedHashMap<String,Object>();
-            for(String key:List.of("paperId","title","sourceVersion","documentVersion","parseRevision","indexVersion","page","id","blockId","sourceBlockIds","bbox","text"))if(hit.get(key)!=null)anchor.put(key,hit.get(key));
+            for(String key:List.of("paperId","title","sourceVersion","documentVersion","parseRevision","indexVersion","page","id","blockId","sourceBlockIds","bbox","text","workId","sha256","anchor","anchors","quote"))if(hit.get(key)!=null)anchor.put(key,hit.get(key));
             anchor.put("label",numbered.size()+1);numbered.add(anchor);
         }
-        return new ScientificAnswering(model,json,java.time.Duration.ofSeconds(90))
+        var answer=new ScientificAnswering(model,json,java.time.Duration.ofSeconds(90))
                 .answer(question,selected,numbered,comparison,semantic?"HYBRID":"KEYWORD",task,
                         ()->selected.stream().allMatch(id->versions.get(id).equals(questionSourceVersion(store.get(project,"paper",id)))));
+        if (answer.get("failedPaperIds") instanceof List<?> generationFailures) {
+            answer.put("failedPaperIds",selected.stream()
+                    .filter(id -> failed.contains(id) || generationFailures.contains(id)).toList());
+        }
+        answer.put("retrievalWarnings",new ArrayList<>(warnings));
+        return answer;
     }
 
     private static Map<String,Object> questionSourceVersion(Map<String,Object> paper) {
         var version=new LinkedHashMap<String,Object>();
-        for(String key:List.of("sha256","documentVersion","parseRevision","sourceVersion"))if(paper.containsKey(key))version.put(key,paper.get(key));
+        for(String key:List.of("sha256","documentVersion","parseRevision","sourceVersion","indexVersion","archived"))if(paper.containsKey(key))version.put(key,paper.get(key));
         return version;
     }
 
@@ -631,42 +815,139 @@ public class ResearchDocuments {
         if(!Set.of("zh","en").contains(language))throw new IllegalArgumentException("翻译目标支持zh或en");
         var paper=store.get(project,"paper",paperId);var blocks=list(paper.get("blocks"));if(blocks.isEmpty())throw new IllegalArgumentException("请先解析论文");
         var translations=new ArrayList<Map<String,Object>>();StringBuilder markdown=new StringBuilder();
+        int failedPages=integer(paper.get("failedPages"),0);
+        boolean partial=failedPages>0 || "PARTIAL".equals(paper.get("status"));
+        if(partial) {
+            markdown.append("> 部分译文 · ");
+            if(failedPages>0)markdown.append("原文有 ").append(failedPages).append(" 页未能解析，");
+            markdown.append("仅包含已解析的段落。\n\n");
+        }
         String key=paperId+":"+paper.get("parseRevision")+":"+language;
         String artifactId=uuid("translation:"+key);
         try {
             var existing=store.get(project,"artifact",artifactId);
             checkpoint(task,"译文草稿已保存",95);
+            // Keep edited drafts intact. A pre-existing draft may predate the coverage field.
+            if(partial || (existing.get("data") instanceof Map<?,?> data && Boolean.TRUE.equals(data.get("reviewRequired"))))
+                existing.put("status","PARTIAL");
             return existing;
         } catch(org.springframework.web.server.ResponseStatusException missing) {
             if(missing.getStatusCode().value()!=404)throw missing;
         }
-        var previous=store.list(project,"translation_segment");
-        int index=0;
-        for(var block:blocks) {
-            checkpoint(task,"翻译第 "+(++index)+" / "+blocks.size()+" 段",5+(int)(90.0*index/blocks.size()));
-            String text=Objects.toString(block.get("text"),"");if(text.isBlank())continue;
-            String segmentId=uuid(key+":"+block.get("id"));Map<String,Object> cached=previous.stream().filter(s->segmentId.equals(s.get("id"))).findFirst().orElse(null);
+        // Segments written before literal/quantity checks cannot be trusted on a resumed run.
+        var previous=new HashMap<String,String>();
+        for(var segment:store.list(project,"translation_segment")) {
+            if(Boolean.TRUE.equals(segment.get("literalsChecked")) && segment.get("translated") instanceof String value
+                    && !value.isBlank())previous.put(segment.get("id").toString(),value);
+        }
+        var plan=DocumentTranslationPlan.build(blocks);
+        boolean retry=task!=null && integer(task.current().get("attempts"),0)>1;
+        var blocked=new ArrayList<Map<String,Object>>();
+        int index=0,checked=0,review=0;
+        for(var group:plan) {
+            checkpoint(task,"翻译第 "+(++index)+" / "+plan.size()+" 段",5+(int)(90.0*index/plan.size()));
+            var row=group.coordinates();
             String translated;
-            if(cached!=null)translated=Objects.toString(cached.get("translated"),"");
-            else {
-                var protectedText=ProtectedTranslation.protect(text);
-                String generated=model.generate("将以下学术原文精准翻译为"+("zh".equals(language)?"简体中文":"学术英文")+"。仅输出译文。RSLITERAL_保护标记必须逐字完整保留一次。保留数字、单位、否定、比较与因果关系，不补充说明。",protectedText.text());
-                translated=protectedText.restore(generated);
-                cached=store.put(project,"translation_segment",segmentId,Map.of("paperId",paperId,"blockId",block.get("id"),"translated",translated,"language",language,"parseRevision",paper.get("parseRevision")));
+            if(group.preservedReason()!=null){
+                translated=group.source();
+                row.put("preservedReason",group.preservedReason());
+            }else{
+                // Include the exact text and ordered membership in addition to revision and language.
+                // Old single-line receipts must not authorize reflowed prose.
+                String segmentId=uuid(key+":alignment"+DocumentTranslationPlan.ALIGNMENT_VERSION+":review1:"
+                        +group.ids().stream().map(id->id.length()+":"+id).collect(java.util.stream.Collectors.joining())
+                        +"|"+group.source());
+                translated=previous.get(segmentId);
+                if(translated==null) {
+                    try {
+                        translated=retry?ProtectedTranslation.retryBlock(group.input(),language,model::generate)
+                                :ProtectedTranslation.translateBlock(group.input(),language,model::generate);
+                    } catch(ProtectedTranslation.Rejected invalid) {
+                        if(!retry || !invalid.quantityMismatch()) {
+                            row.put("reason",invalid.getMessage());
+                            blocked.add(row);
+                            continue;
+                        }
+                        // A second attempt may yield a review draft, never a numeric correction.
+                        // Use only the immutable original, with no cache entry for the rejected output.
+                        translated=group.source();
+                        row.put("preservedReason","REVIEW_QUANTITY");
+                    }
+                }
+                if(!row.containsKey("preservedReason") &&
+                        ScientificTranslationTerms.needsScopeReview(group.input(),translated,language)){
+                    // Do not persist a mistranslation or authorize it as a cache hit.
+                    translated=group.source();
+                    row.put("preservedReason","REVIEW_SCOPE");
+                }else if(!row.containsKey("preservedReason") && !previous.containsKey(segmentId)){
+                    var receipt=group.coordinates();
+                    receipt.put("paperId",paperId);
+                    receipt.put("language",language);
+                    receipt.put("translated",translated);
+                    receipt.put("parseRevision",paper.get("parseRevision"));
+                    receipt.put("literalsChecked",true);
+                    store.put(project,"translation_segment",segmentId,receipt);
+                }
             }
-            translations.add(Map.of("blockId",block.get("id"),"page",block.get("page"),"source",text,"translated",translated));
-            markdown.append(translated).append("\n\n");
+            if(!row.containsKey("preservedReason"))checked++;
+            else if(row.get("preservedReason").toString().startsWith("REVIEW_"))review++;
+            row.put("source",group.source());
+            row.put("translated",translated);
+            translations.add(row);
+            markdown.append(translated).append(group.withinLiteral()?"\n":"\n\n");
+        }
+        var current=store.get(project,"paper",paperId);
+        if(Boolean.TRUE.equals(current.get("archived"))
+                || integer(current.get("parseRevision"),1)!=integer(paper.get("parseRevision"),1))
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT,"原文已归档或修订，请重新打开当前版本再翻译");
+        if(!blocked.isEmpty()){
+            // Nothing unverified or incomplete is written to the artifact library.
+            if(checked==0)throw new IllegalArgumentException(blocked.getFirst().get("reason").toString());
+            return Map.of("type","translation","status","PARTIAL","paperId",paperId,
+                    "data",Map.of("alignmentVersion",DocumentTranslationPlan.ALIGNMENT_VERSION,
+                            "completedSegments",translations.size(),"totalSegments",plan.size(),
+                            "translatedSegments",checked,"preservedSegments",translations.size()-checked,
+                            "reviewSegments",review,"reviewRequired",review>0,
+                            "failedPages",failedPages,"blockedSegments",blocked,"language",language));
+        }
+        if(checked==0 && translations.stream().anyMatch(row->"REVIEW_QUANTITY".equals(row.get("preservedReason"))))
+            throw new IllegalArgumentException("译文数字或单位无法核实，未生成译稿，请保留原文");
+        if(review>0){
+            markdown.insert(0,"> 译稿待复核 · "+review+" 段保留原文，请对照原件。\n\n");
+            partial=true;
         }
         String fileRef=store.saveFile(project,new ByteArrayInputStream(markdown.toString().getBytes(StandardCharsets.UTF_8)),50*1024*1024);
         var artifact=new LinkedHashMap<String,Object>();artifact.put("type","translation");artifact.put("title",paper.get("title")+" · "+language);artifact.put("content",markdown.toString());
-        artifact.put("paperId",paperId);artifact.put("data",Map.of("segments",translations,"language",language));artifact.put("fileRef",fileRef);artifact.put("evidence",List.of(Map.of("paperId",paperId,"documentVersion",paper.get("documentVersion"),"parseRevision",paper.get("parseRevision"))));
+        if(partial)artifact.put("status","PARTIAL");
+        artifact.put("paperId",paperId);
+        artifact.put("data",Map.of("segments",translations,"language",language,"failedPages",failedPages,
+                "reviewRequired",review>0,"reviewSegments",review,
+                "translatedSegments",checked,"preservedSegments",translations.size()-checked,
+                "alignmentVersion",DocumentTranslationPlan.ALIGNMENT_VERSION));
+        artifact.put("fileRef",fileRef);
+        artifact.put("evidence",List.of(Map.of("paperId",paperId,"documentVersion",paper.get("documentVersion"),"parseRevision",paper.get("parseRevision"))));
         return store.put(project,"artifact",artifactId,artifact);
     }
 
     public Map<String,Object> page(String project,String paperId,int pageNo) {
         var paper=store.get(project,"paper",paperId);
         if(pageNo<1 || pageNo>integer(paper.get("pageCount"),0))throw new IllegalArgumentException("页码超出文档范围");
-        return store.get(project,"page",pageId(paperId,pageNo));
+        var page=store.get(project,"page",pageId(paperId,pageNo));
+        // PDFBox's plain text can join the two columns on every baseline. Project
+        // the same reading order as the review and index, leaving source anchors,
+        // cached records and any manually corrected or OCR text untouched.
+        if("PDF_TEXT".equals(page.get("method")) && "TEXT_READY".equals(page.get("status"))
+                && page.containsKey("lines") && !page.containsKey("reviewLines")) {
+            String published=Objects.toString(page.get("text"),"");
+            String reading=PageLineNormalizer.readingText(published,ScholarlyStructureParser.lines(page));
+            if(!reading.equals(published)) {
+                var view=new LinkedHashMap<>(page);
+                view.put("text",reading);
+                return view;
+            }
+        }
+        return page;
     }
 
     public byte[] pageImage(String project,String paperId,int pageNo) {

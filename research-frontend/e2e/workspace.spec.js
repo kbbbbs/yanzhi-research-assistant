@@ -56,7 +56,7 @@ function pdfBuffer() {
 
 async function setup(
   page,
-  { artifacts = [], authenticated = true, initialTasks = [], onTranslate } = {},
+  { artifacts = [], authenticated = true, initialTasks = [], onTranslate, referenceCount = 4, onReferences } = {},
 ) {
   let tasks = initialTasks;
   if (authenticated)
@@ -97,6 +97,9 @@ async function setup(
     else if (path === "/projects") body = [project];
     else if (path === "/projects/p1/papers") body = [paper];
     else if (path === "/projects/p1/tasks") body = tasks;
+    else if (path === "/projects/p1/tasks/task-a") body = tasks.find(t => t.id === "task-a");
+    else if (path.startsWith("/projects/p1/tasks/task-a/"))
+      return route.fulfill({ status: 503, body: "stream unavailable" });
     else if (path === "/projects/p1/artifacts") body = artifacts;
     else if (
       path === "/projects/p1/subscriptions" ||
@@ -169,13 +172,26 @@ async function setup(
       expect(input.input.paperIds).toEqual(["paper-a"]);
       body = { ...tasks[0], status: "QUEUED" };
       tasks = [body];
+    } else if (path === "/projects/p1/papers/paper-a/references") {
+      expect(method).toBe("GET");
+      body = Array.from({ length: referenceCount }, (_, i) => ({
+        paperId: paper.id, documentVersion: 1, parseRevision: 2, paperRevision: 7,
+        id: "r" + i, title: "Citation " + i, selectable: true,
+        category: ["METHOD_DEPENDENCY", "EXPERIMENTAL_COMPARISON", "BACKGROUND", "UNKNOWN"][i] || "METHOD_DEPENDENCY",
+        reason: ["沿用方法", "对比实验", "背景介绍", "仅有书目"][i] || "沿用方法",
+        contextEvidence: i === 3 ? [] : [{ page: 4, text: "Evidence " + i }],
+      }));
     } else if (path === "/projects/p1/import-references") {
+      expect(method).toBe("POST");
       const input = request.postDataJSON();
       expect(input).toEqual({
         paperId: "paper-a",
-        maxPapers: 5,
+        documentVersion: 1, parseRevision: 2, paperRevision: 7,
+        referenceIds: referenceCount === 4 ? ["r1", "r2"] : Array.from({ length: 20 }, (_, i) => "r" + i),
+        maxPapers: referenceCount === 4 ? 5 : 20,
         confirmed: true,
       });
+      onReferences(input);
       body = {
         id: "reference-a",
         type: "reference_import",
@@ -352,6 +368,85 @@ test("login, library and a scoped answer link back to authenticated PDF", async 
   });
 });
 
+test("cross-block QA opens each highlighted PDF passage without allowing adoption", async ({ page }) => {
+  await setup(page);
+  // Use the two lines drawn in pdfBuffer(), with corner coordinates in PDF points.
+  const rows = [
+    { ...blocks[0], bbox: [38, 38, 275, 54] },
+    { ...blocks[1], text: "References", bbox: [38, 88, 113, 104] },
+  ];
+  const source = {
+    paperId: paper.id, sourceVersion: paper.sourceVersion, parseRevision: paper.parseRevision,
+    documentVersion: paper.documentVersion, page: 1,
+  };
+  const anchors = rows.map(row => ({
+    ...source, versionId: paper.id, parseRev: paper.parseRevision, blockId: row.id,
+    start: 0, end: Array.from(row.text).length, quote: row.text,
+  }));
+  const text = rows.map(row => row.text).join("\n");
+  const start = text.indexOf("queries");
+  const quote = text.slice(start);
+  const question = "请引用首段中列出的输入和紧接其后的标题。";
+  const visits = [];
+  await page.route("**/projects/p1/papers/paper-a/structure*", route => {
+    visits.push(new URL(route.request().url()).searchParams.get("parseRevision"));
+    return route.fulfill({ json: { ...paper, blocks: rows, sections: [], references: [] } });
+  });
+  await page.route("**/projects/p1/ask", route => {
+    const input = route.request().postDataJSON();
+    expect(input).toEqual({ paperIds: [paper.id], question });
+    return route.fulfill({ json: {
+      id: "spanning-qa", type: "ask", status: "SUCCEEDED", revision: 3, input,
+      result: {
+        status: "ANSWERED", answer: "原文列出了输入，随后进入参考文献。",
+        citations: [{
+          ...source, title: paper.title, label: 1, text, blockId: rows[0].id,
+          sourceBlockIds: rows.map(row => row.id), anchors, anchor: anchors[0],
+        }],
+        claimChecks: [{
+          ...source, attempt: 1, claimIndex: 1, citation: 1, accepted: true,
+          code: "ACCEPTED", adoptable: false, text: "原文列出了输入，随后进入参考文献。",
+          quote, quoteStart: start, quoteEnd: text.length,
+          readingAnchors: [{ ...anchors[0], start, quote: rows[0].text.slice(start) }, anchors[1]],
+        }],
+      },
+    } });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "问答与对比", exact: true }).click();
+  await page.locator(".question-card .el-select").click();
+  await page.getByRole("option", { name: paper.title }).click();
+  await page.keyboard.press("Escape");
+  await page.locator("#qa-question").fill(question);
+  await page.getByTestId("qa-ask").click();
+
+  const claim = page.getByTestId("qa-final").locator(".qa-claim");
+  await expect(claim.locator("blockquote")).toHaveText(quote);
+  await expect(claim.getByTestId("qa-check")).toBeDisabled();
+  await expect(claim.getByTestId("qa-verify")).toHaveCount(0);
+  await expect(page.getByTestId("qa-adopt")).toBeDisabled();
+  await claim.getByTestId("qa-source").hover();
+  await expect(page.locator(".qa-popover:visible")).toHaveText(quote);
+
+  for (const [index, id] of ["qa-source", "qa-source-part"].entries()) {
+    const jump = claim.getByTestId(id);
+    await jump.click();
+    await expect(page.locator(".reading-block.active")).toHaveAttribute("data-block-id", rows[index].id);
+    const highlight = page.locator(".source-highlight");
+    await expect(highlight).toBeVisible();
+    const line = page.locator(".textLayer span").filter({ hasText: rows[index].text });
+    await expect(line).toHaveCount(1);
+    const box = await highlight.boundingBox(), glyphs = await line.boundingBox();
+    expect(box.y).toBeLessThan(glyphs.y + glyphs.height);
+    expect(box.y + box.height).toBeGreaterThan(glyphs.y);
+    await page.getByRole("button", { name: "返回问答与对比", exact: true }).click();
+    await expect(jump).toBeFocused();
+    await expect(page.getByTestId("qa-adopt")).toBeDisabled();
+  }
+  expect(visits).toEqual([String(paper.parseRevision), String(paper.parseRevision)]);
+});
+
 test("external search errors remain visible and never become successful empty results", async ({
   page,
 }) => {
@@ -363,6 +458,135 @@ test("external search errors remain visible and never become successful empty re
     .fill("transformer");
   await page.getByRole("button", { name: "检索", exact: true }).click();
   await expect(page.getByText("arXiv暂时不可达")).toBeVisible();
+});
+
+test("P04 tracking keeps successful results, explains feedback and skips rescoring on polls", async ({ page }) => {
+  await setup(page);
+  const button = name => page.getByRole("button",{name,exact:true});
+  let topic, refreshes=0, polls=0, scores=0, preference=0;
+  await page.route("**/projects/p1/subscriptions", route => {
+    if (route.request().method()==="POST") {
+      expect(route.request().postDataJSON()).toEqual({query:"graph learning",enabled:true});
+      topic={id:"t",query:"graph learning",source:"arxiv",enabled:true};
+      return route.fulfill({json:topic});
+    }
+    polls++;
+    return route.fulfill({json:topic?[topic]:[]});
+  });
+  await page.route("**/projects/p1/subscriptions/t/refresh", route => {
+    topic=++refreshes===1 ? {...topic,lastSuccessAt:"2026-01-01T12:00:00Z"}
+      : {...topic,error:"arXiv 更新失败，已保留上次成功结果"};
+    return route.fulfill({json:topic});
+  });
+  await page.route("**/projects/p1/recommendations", route => {
+    scores++;
+    return route.fulfill({json:{
+      actualMode:"KEYWORD",warning:"语义服务暂不可用，本次采用关键词相关性",
+      papers:topic?.lastSuccessAt ? [{source:"arxiv",title:"Example",paperKey:"server-key",id:"other",
+        reasons:["订阅主题匹配「graph learning」",preference===1?"本项目反馈为感兴趣":preference===-1?"本项目反馈为减少推荐":"本项目暂无反馈"],
+        feedback:preference,githubUrl:"https://github.com/sample/model"}] : [],
+    }});
+  });
+  await page.route("**/projects/p1/feedback", route => {
+    const body=route.request().postDataJSON();
+    expect(body.paperKey).toBe("server-key");
+    preference=body.value;
+    return route.fulfill({json:body});
+  });
+  await page.goto("/");
+  await button("检索与追踪").click();
+  await button("新增追踪主题").click();
+  const field=page.getByPlaceholder("例如，retrieval augmented generation");
+  await field.fill("文".repeat(301));
+  await expect(button("开始追踪")).toBeDisabled();
+  await field.fill(" graph learning ");
+  await button("开始追踪").click();
+  await button("立即更新").click();
+  const reasons=page.locator(".recommendation-reason");
+  await expect(reasons).toContainText("订阅主题匹配「graph learning」");
+  await expect(page.getByText(/语义服务暂不可用/)).toBeVisible();
+  await expect(page.getByRole("link",{name:/代码仓库/})).toHaveAttribute("href","https://github.com/sample/model");
+  const updated=page.locator(".subscriptions-panel small");
+  await expect(updated).toContainText("最近成功");
+  const last=await updated.innerText();
+  await button("感兴趣").click();
+  await expect(reasons).toContainText("本项目反馈为感兴趣");
+  await button("减少推荐").click();
+  await expect(reasons).toContainText("本项目反馈为减少推荐");
+  const before=scores, observed=polls;
+  await button("立即更新").click();
+  await expect(page.getByText(/arXiv 更新失败/)).toBeVisible();
+  await expect.poll(()=>polls,{timeout:10000}).toBeGreaterThan(observed+1);
+  expect(scores).toBe(before);
+  await expect(updated).toHaveText(last);
+  await expect(reasons).toContainText("本项目反馈为减少推荐");
+});
+
+test("P03 single-source search, cap, preserved results and metadata without automatic scope changes", async ({ page }) => {
+  await setup(page);
+  const btn = (name,root=page) => root.getByRole("button",{name,exact:true});
+  const observed=[], imports=[];
+  await page.route("**/projects/p1/recommendations", route => route.fulfill({json:{
+    actualMode:"KEYWORD", papers:[{title:"订阅论文",id:"r",source:"arxiv"}],
+  }}));
+  await page.route("**/projects/p1/search?**", route => {
+    const query=new URL(route.request().url()).searchParams;
+    const source=query.get("source");
+    observed.push([source,query.get("q")]);
+    const papers=source==="semantic_scholar" ? Array.from({length:24},(_,i)=>({
+      id:"S"+i,title:"Candidate "+i,source,authors:["Li"],year:2024,doi:"10.1/test"+i,
+      url:"javascript:alert(1)",pdfUrl:i===0?"https://arxiv.org/pdf/1706.03762v7":"",
+      ...(i===2?{libraryPaperId:paper.id,libraryStatus:"ALREADY_IN_LIBRARY"}:{}),
+    })) : [];
+    return route.fulfill({json:{papers,source,errors:source==="openalex"?["服务超时"]:[]}});
+  });
+  await page.route("**/projects/p1/tasks", route => route.fulfill({json:imports}));
+  await page.route("**/projects/p1/import",route=>{
+    const input=route.request().postDataJSON();
+    const job={id:"library-job",type:"import",status:"PARTIAL",input,
+      result:{acquisition:"METADATA_ONLY",message:"未命中，已保留题录",bibliography:input}};
+    imports.push(job);
+    return route.fulfill({json:job});
+  });
+  await page.goto("/");
+  await btn("检索与追踪").click();
+  await expect(page.getByText("关键词排序",{exact:true})).toBeVisible();
+  const field=page.getByPlaceholder("输入论文标题、关键词或研究问题");
+  await field.fill("A+B & C");
+  await btn("检索").click();
+  await expect(page.getByText("未命中论文，请调整关键词")).toBeVisible();
+  const choose = async name => {
+    await page.locator(".discovery-search .el-select").click();
+    await page.getByRole("option",{name,exact:true}).click();
+    await btn("检索").click();
+  };
+  await choose("OpenAlex");
+  await expect(page.getByText("OpenAlex 检索失败")).toBeVisible();
+  await expect(page.getByText("未命中论文，请调整关键词")).toHaveCount(0);
+  await choose("Semantic Scholar");
+  const rows=page.locator(".discovery-paper");
+  await expect(rows).toHaveCount(20);
+  await expect(rows.locator('a[href^="javascript:"]')).toHaveCount(0);
+  await expect(rows.nth(0).getByRole("link",{name:"开放全文 ↗"})).toBeVisible();
+  await expect(rows.nth(2)).toContainText("已入库");
+  await expect(btn("获取全文并入库",rows.nth(2))).toHaveCount(0);
+  await btn("仅有题录，按完整题名查找全文",rows.nth(1)).click();
+  await expect(rows.nth(1)).toContainText("已保留题录");
+  expect(imports).toHaveLength(1);
+  expect(imports[0].input).toMatchObject({title:"Candidate 1",source:"semantic_scholar",authors:["Li"],year:2024,url:""});
+  for(const key of ["grants","budget","parentRunId","versions","paperIds"]) expect(imports[0].input).not.toHaveProperty(key);
+  await rows.nth(14).scrollIntoViewIfNeeded();
+  const scroll=await page.evaluate(()=>window.scrollY);
+  await btn("论文库").click();
+  await btn("返回检索与追踪").click();
+  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBe(scroll);
+  await btn("关闭结果，返回推荐").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("订阅论文");
+  await expect(field).toHaveValue("A+B & C");
+  await btn("查看上次结果").click();
+  await expect(rows).toHaveCount(20);
+  expect(observed).toEqual(["arxiv","openalex","semantic_scholar"].map(source=>[source,"A+B & C"]));
 });
 
 test("draft conflict keeps user text and recovers it after navigation", async ({
@@ -424,17 +648,57 @@ test("continuous research task sends the confirmed automatic planning choice", a
 test("reference import confirms the bounded download scope before submission", async ({
   page,
 }) => {
-  await setup(page);
+  const imports = [];
+  await setup(page, { onReferences: input => imports.push(input) });
+  await page.goto("/");
+  async function open() {
+    await page.getByRole("button", { name: "更多", exact: true }).click();
+    const command = page.getByRole("menuitem", { name: "导入参考文献全文", exact: true });
+    await expect(command).toBeVisible({ timeout: 3000 });
+    await command.click();
+  }
+  await open();
+  const dialog = page.getByRole("dialog", { name: "导入参考文献全文" });
+  await expect(dialog).toContainText("沿用方法");
+  await expect(dialog).toContainText("对比实验");
+  await expect(dialog).toContainText("背景介绍");
+  await expect(dialog).toContainText("仅有书目");
+  await expect(dialog).toContainText("Evidence 0");
+  const checks = dialog.getByRole("checkbox");
+  for (const i of [0, 1]) await expect(checks.nth(i)).toBeChecked();
+  for (const i of [2, 3]) await expect(checks.nth(i)).not.toBeChecked();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(imports).toEqual([]);
+  await open();
+  await checks.nth(0).uncheck();
+  await checks.nth(1).uncheck();
+  const confirm = dialog.getByRole("button", { name: "确认导入", exact: true });
+  await expect(confirm).toBeDisabled();
+  await checks.nth(1).check();
+  await checks.nth(2).check();
+  await confirm.click();
+  await expect(page.locator(".task-card")).toContainText("reference_import");
+  expect(imports).toHaveLength(1);
+});
+
+test("reference import selects five by default and caps manual checks at twenty", async ({ page }) => {
+  const imports = [];
+  await setup(page, { referenceCount: 21, onReferences: input => imports.push(input) });
   await page.goto("/");
   await page.getByRole("button", { name: "更多", exact: true }).click();
-  await expect(
-    page.getByRole("menuitem", { name: "导入参考文献全文", exact: true }),
-  ).toBeVisible({ timeout: 3000 });
-  await page
-    .getByRole("menuitem", { name: "导入参考文献全文", exact: true })
-    .click();
-  await page.getByRole("button", { name: "确认导入", exact: true }).click();
+  await page.getByRole("menuitem", { name: "导入参考文献全文" }).click();
+  const dialog = page.getByRole("dialog", { name: "导入参考文献全文" });
+  await expect(dialog.locator("input:checked")).toHaveCount(5);
+  const checks = dialog.getByRole("checkbox");
+  for (let i = 0; i < 20; i++) await checks.nth(i).check();
+  await expect(checks.nth(20)).toBeDisabled();
+  await checks.nth(0).uncheck();
+  await expect(checks.nth(20)).toBeEnabled();
+  await checks.nth(0).check();
+  await dialog.getByRole("button", { name: "确认导入" }).click();
   await expect(page.locator(".task-card")).toContainText("reference_import");
+  expect(imports).toHaveLength(1);
 });
 
 test("chart download links use authorized file refs and ignore filename-only arrays", async ({

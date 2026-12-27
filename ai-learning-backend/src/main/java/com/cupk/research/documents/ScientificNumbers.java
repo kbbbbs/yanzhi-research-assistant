@@ -17,6 +17,10 @@ final class ScientificNumbers {
     private static final Pattern LEARNING_RATE=Pattern.compile("(?i)(?:learning\\s*rate|学习率)\\s*(?:=|:|为|是|is|of)?\\s*("+NUMERIC+")");
     private ScientificNumbers() { }
 
+    static boolean gpuConfiguration(String text) {
+        return GPU_COUNT.matcher(text).find() && GPU_MODEL.matcher(text).find();
+    }
+
     static boolean covered(String claim,String quote) {return unsupported(claim,quote).isEmpty();}
     static String integerLiteral(String source) {
         String normalized=normalizeNumbers(source.replaceAll("\\s+",""));

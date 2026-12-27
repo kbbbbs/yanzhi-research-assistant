@@ -69,6 +69,36 @@ test.beforeEach(async ({ page }) => {
   await setup(page, page.state);
   await page.goto("/");
 });
+test("same-owner task recovery reads snapshots without even reposting project visits", async ({page}) => {
+  const writes = [];
+  let recovering = false, expired = false;
+  await page.route("**/api/research/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/research", "");
+    if (path === "/projects") return route.fulfill({json:[{...project, paperCount:1}]});
+    if (path === "/auth/login") return route.fallback();
+    if (request.method() !== "GET") {
+      if (recovering) writes.push(path);
+      return route.fulfill({json:project});
+    }
+    if (path.endsWith("/tasks")) {
+      if (expired && !recovering) return route.fulfill({status:401,json:{message:"已失效"}});
+      return route.fulfill({json:[{id:"job",type:"parse",status:"RUNNING",step:"解析中",progress:31}]});
+    }
+    return route.fallback();
+  });
+  await login(page, "a");
+  await page.getByText("科研任务", {exact:true}).first().click();
+  const original = page.locator('[data-run="job"]');
+  await expect(original).toBeVisible();
+  expired = true;
+  await expect(page.getByPlaceholder("请输入密码")).toBeVisible({timeout:10000});
+  recovering = true;
+  await login(page, "a");
+  await expect(original).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test("invalid login preserves the username and clears only the password", async ({
   page,
 }) => {

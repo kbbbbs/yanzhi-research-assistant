@@ -7,7 +7,7 @@
       </div>
       <div class="inline-actions">
         <el-button
-          v-if="artifact.content"
+          v-if="artifact.content && !artifact.incomplete"
           size="small"
           @click="
             downloadText(markdownContent, `${artifact.title || '科研成果'}.md`)
@@ -21,6 +21,18 @@
     <aside v-if="chartReview" class="chart-review" role="note">
       <strong>图注待核</strong>
       <p>{{ chartReview }}</p>
+      <template v-if="reviewSource">
+        <p>{{ reviewSource.model }} · 第 {{reviewSource.page}} 页表 {{reviewSource.tableNumber}}
+          · {{reviewSource.dataset}} {{reviewSource.split}} · {{reviewSource.filters}}</p>
+        <p>{{reviewSource.xColumn}} → {{reviewSource.yColumn}}（{{reviewSource.unit}}）</p>
+        <details v-if="artifact.data.plotPoints?.length">
+          <summary>核对转录值（按上传顺序）</summary>
+          <ol><li v-for="(pair,i) in artifact.data.plotPoints" :key="i">{{pair[0]}} → {{pair[1] || "缺失"}}</li></ol>
+        </details>
+        <el-button link type="primary" @click="$emit('source',{paperId:reviewSource.versionId,
+          page:reviewSource.page,parseRevision:reviewSource.parseRevision})">打开原表复核</el-button>
+        <span>请按原表修正 CSV 或配置后重新生成。</span>
+      </template>
     </aside>
     <template v-if="graphData">
       <div class="graph-toolbar">
@@ -91,7 +103,7 @@
       </div>
     </template>
     <div v-if="figureUrl" class="figure-preview">
-      <img :src="figureUrl" alt="根据上传CSV生成的科研图表" />
+      <img :src="figureUrl" alt="根据上传CSV生成的科研图表" @load="imageLoaded=true" @error="imageLoaded=false" />
     </div>
     <div v-if="tableData.length" class="table-scroll">
       <table class="data-table">
@@ -136,6 +148,8 @@
       class="markdown-content"
       v-html="renderedContent"
     />
+    <ChartInsert v-if="!artifact.readOnly && verifiedChart(artifact)" :key="artifact.id" :chart="artifact" :project-id="projectId"
+      :loaded="!!figureUrl && imageLoaded" :papers="papers" @source="$emit('source',$event)" @draft="$emit('draft',$event)" />
     <div v-if="scriptSource" class="script-output">
       <details>
         <summary>绘图脚本与参数</summary>
@@ -145,7 +159,7 @@
         >下载绘图脚本</el-button
       >
     </div>
-    <div v-if="downloads.length" class="download-row">
+    <div v-if="downloads.length && !artifact.incomplete" class="download-row">
       <el-button
         v-for="item in downloads"
         :key="item.ref"
@@ -182,12 +196,15 @@ import {
   citationStyles,
 } from "./citationGraph.js";
 
+import ChartInsert from "./ChartInsert.vue";
+import { verifiedChart } from "./chartFlow.js";
 const props = defineProps({
+  papers: Array,
   artifact: { type: Object, required: true },
   projectId: String,
   userId: [String, Number],
 });
-const emit = defineEmits(["saved", "source"]);
+const emit = defineEmits(["saved", "source", "draft"]);
 const editing = ref(false),
   draft = ref(""),
   saveStatus = ref(""),
@@ -195,6 +212,7 @@ const editing = ref(false),
   graphElement = ref(null),
   selectedNode = ref(null),
   hoveredNode = ref(null),
+  imageLoaded = ref(false),
   figureUrl = ref(""),
   mermaidSvg = ref(""),
   mermaidError = ref("");
@@ -231,12 +249,13 @@ const evidence = computed(
   () => props.artifact.evidence || props.artifact.data?.evidence || [],
 );
 const editable = computed(
-  () => !["GRAPH", "CHART"].includes(String(props.artifact.type).toUpperCase()),
+  () => !props.artifact.readOnly && !["GRAPH", "CHART"].includes(String(props.artifact.type).toUpperCase()),
 );
 const renderedContent = computed(() => renderMarkdown(props.artifact.content));
+const reviewSource=computed(()=>props.artifact.data?.source?.versionId?props.artifact.data.source:null);
 const chartReview = computed(() => {
   const { type, data, verificationStatus, verificationNote } = props.artifact;
-  if (String(type).toUpperCase() !== "CHART") return "";
+  if (String(type).toUpperCase() !== "CHART" || verifiedChart(props.artifact)) return "";
   const status = verificationStatus ?? data?.verificationStatus;
   const note = verificationNote ?? data?.verificationNote;
   if (status === "REVIEW_REQUIRED" && typeof note === "string" && note.trim())
@@ -446,6 +465,7 @@ async function renderFigure() {
   const sequence = ++loadSequence;
   if (figureUrl.value) URL.revokeObjectURL(figureUrl.value);
   figureUrl.value = "";
+  imageLoaded.value=false;
   const data = props.artifact.data || {},
     ref =
       data.figureFileRef ||
@@ -472,6 +492,9 @@ async function renderMermaid() {
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
+      // Keep node text in SVG, since the SVG-only sanitizer removes foreignObject.
+      htmlLabels: false,
+      flowchart: { htmlLabels: false },
       theme: "neutral",
     });
     const { svg } = await mermaid.render(
@@ -497,7 +520,7 @@ watch(
     try {
       const local = JSON.parse(localStorage.getItem(draftKey()));
       const recovered = restoreDraft(local, props.artifact);
-      if (recovered.recovered) {
+      if (editable.value && recovered.recovered) {
         draft.value = recovered.content;
         revision = recovered.revision;
         pending = true;

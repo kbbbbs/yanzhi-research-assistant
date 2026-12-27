@@ -4,8 +4,10 @@ import java.util.*;
 
 /** Reassembles positioned PDF callbacks using source baselines and real horizontal gaps. */
 final class PageLineNormalizer {
-    static final String VERSION="column-bands-v4";
+    static final String VERSION="column-bands-v5";
     private static final double BASELINE_TOLERANCE=.003;
+    private static final java.util.regex.Pattern INDEX_ENTRY=
+            java.util.regex.Pattern.compile("[,，]\\h*\\d+(?:[–-]\\d+)?$");
     private PageLineNormalizer() { }
 
     static List<Map<String,Object>> normalize(List<Map<String,Object>> fragments) {
@@ -84,17 +86,91 @@ final class PageLineNormalizer {
                 .matches("(?i)Proceedings of the [1-9]\\d{0,2}");
     }
 
+    static String readingText(String published,List<Map<String,Object>> lines) {
+        if(!hasProseColumns(lines))return published;
+        var reading=String.join("\n",lines.stream().map(l->Objects.toString(l.get("text"),"")).toList());
+        // Old page caches can contain incomplete coordinates. Reordering may
+        // change whitespace but must account for every published character.
+        return Arrays.equals(characters(published),characters(reading)) ? reading : published;
+    }
+
+    private static int[] characters(String text) {
+        return text.codePoints().filter(c->!Character.isWhitespace(c)).sorted().toArray();
+    }
+
+    // A few aligned formula or table cells can form a band on a single-column page.
+    // Only project columns into the reader when they dominate the prose on the page.
+    private static boolean hasProseColumns(List<Map<String,Object>> lines) {
+        if(lines.stream().noneMatch(line->line.containsKey("column")))return false;
+        int left=0,right=0,spanning=0;
+        boolean index=false,hasLeft=false,hasRight=false;
+        for(var line:lines) {
+            String text=Objects.toString(line.get("text"),"");
+            if(line.containsKey("sourceRole")) {
+                if("header".equals(line.get("sourceRole")) && indexHeading(text))index=true;
+                continue;
+            }
+            int column=(int)line.getOrDefault("column",-1);
+            hasLeft|=column==0;
+            hasRight|=column==1;
+            if(!(line.get("bbox") instanceof List<?>) || box(line,2)-box(line,0)<.15
+                    || text.codePoints().filter(Character::isLetter).limit(6).count()<6)continue;
+            if(column==0)left++;
+            else if(column==1)right++;
+            else spanning++;
+        }
+        return (index && hasLeft && hasRight) || (left>=2 && right>=2 && left+right>2*spanning);
+    }
+
+    private static boolean indexHeading(String text) {
+        return text.equalsIgnoreCase("Index") || text.equals("索引");
+    }
+
+    private static boolean indexEntry(Map<String,Object> line) {
+        return INDEX_ENTRY.matcher(Objects.toString(line.get("text"),"").strip()).find();
+    }
+
+    // A short last index column may have just one item. Require a running index
+    // heading, a shared first baseline, a clear gap and repeated locators below.
+    private static boolean lastIndexColumn(List<Map<String,Object>> body) {
+        if(body.size()<5)return false;
+        var left=body.getFirst();
+        var right=body.get(1);
+        double start=box(right,0);
+        if(Math.abs(box(left,3)-box(right,3))>BASELINE_TOLERANCE || start<.4
+                || start-box(left,2)<.06 || !indexEntry(left) || !indexEntry(right))return false;
+        int entries=0;
+        for(int i=2;i<body.size();i++) {
+            var line=body.get(i);
+            if(box(line,1)>.88)break;
+            if(box(line,2)>start-.012)return false;
+            if(indexEntry(line))entries++;
+        }
+        return entries>=3;
+    }
+
     private static List<Map<String,Object>> readingOrder(List<Map<String,Object>> source) {
         var headers=new ArrayList<Map<String,Object>>();var footers=new ArrayList<Map<String,Object>>();
         var body=new ArrayList<Map<String,Object>>();
+        boolean indexPage=source.stream().anyMatch(l->box(l,1)<.16 && indexHeading(Objects.toString(l.get("text"),"")))
+                && source.stream().filter(PageLineNormalizer::indexEntry).limit(5).count()==5;
         for(var original:source) {
             var line=new LinkedHashMap<>(original);String text=Objects.toString(line.get("text"),"");
-            boolean runningName=text.matches("(?i)references|bibliography|参考文献");
+            boolean runningName=text.matches("(?i)references|bibliography|参考文献") || (indexPage && indexHeading(text));
             if(box(line,1)<.16 && (runningName || text.matches("\\d+"))) {
                 line.put("sourceRole","header");headers.add(line);
             } else if(box(line,1)>.88 && (text.matches("\\d+") || text.contains("Creative Commons") || text.contains("MIT Press"))) {
                 line.put("sourceRole","footer");footers.add(line);
             } else body.add(line);
+        }
+        if(indexPage && lastIndexColumn(body)) {
+            var last=body.remove(1);
+            last.put("column",1);
+            int end=0;
+            while(end<body.size() && box(body.get(end),1)<=.88)body.get(end++).put("column",0);
+            body.add(end,last);
+            headers.addAll(body);headers.addAll(footers);
+            return headers;
         }
         var gaps=new ArrayList<List<Double>>();
         for(int index=1;index<body.size();index++) {

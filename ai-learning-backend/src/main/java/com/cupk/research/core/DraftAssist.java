@@ -1,5 +1,7 @@
 package com.cupk.research.core;
 
+import com.cupk.research.documents.ProtectedTranslation;
+
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -26,9 +28,14 @@ public class DraftAssist {
 
     public Map<String,Object> preview(int owner,String project,Map<String,Object> input) {
         store.requireProject(project,owner);
-        only(input,"scopeId","mode","idea","abstract","body","confirmed","allowRemote");
-        if(!Boolean.TRUE.equals(input.get("confirmed")))throw invalid("请先确认生成草稿预览");
         var mode=required(input,"mode");
+        if("REVIEW".equals(mode) || "REVIEW_PLAN".equals(mode)) {
+            if("REVIEW".equals(mode))only(input,"scopeId","mode","idea","abstract","confirmed","allowRemote","outlineId");
+            else only(input,"scopeId","mode","idea","abstract","confirmed","allowRemote");
+            if(input.containsKey("allowRemote") && !Boolean.FALSE.equals(input.get("allowRemote")))
+                throw invalid("综述仅使用冻结范围内的本地材料");
+        } else only(input,"scopeId","mode","idea","abstract","body","confirmed","allowRemote");
+        if(!Boolean.TRUE.equals(input.get("confirmed")))throw invalid("请先确认生成草稿预览");
         var scope=required(input,"scopeId");
         var idea=optional(input,"idea",6000);
         var summary=optional(input,"abstract",3000);
@@ -36,10 +43,26 @@ public class DraftAssist {
                 .filter(p->scope.equals(p.get("scopeId")) && map(p,"receipt").containsKey("runId"))
                 .findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
         return switch(mode) {
+            case "REVIEW_PLAN","REVIEW" -> {
+                var confirmation="REVIEW".equals(mode)?required(input,"outlineId"):"";
+                var snapshot=writingSnapshot(project,plan);
+                yield new DraftReview(store,sources,project,plan,snapshot).propose(mode,idea,summary,confirmation);
+            }
             case "OUTLINE" -> outline(project,plan,idea,summary);
             case "ENGLISH" -> translate(input);
-            default -> throw invalid("请选择生成框架或学术英译");
+            default -> throw invalid("请选择综述、论文框架或学术英译");
         };
+    }
+
+    private Map<String,Object> writingSnapshot(String project,Map<String,Object> plan) {
+        String run=required(map(plan,"receipt"),"runId");
+        var snapshot=scopes.snapshot(project,run);
+        if(!required(plan,"scopeId").equals(snapshot.get("scopeId")))throw stale();
+        // A supplemented execution keeps the original public planId for replay.
+        // DraftProof needs the record that owns the published scope, just as a saved draft does.
+        var binding=new LinkedHashMap<>(snapshot);
+        binding.put("planId",required(plan,"id"));
+        return binding;
     }
 
     private static String optional(Map<String,Object> input,String key,int limit) {
@@ -62,20 +85,20 @@ public class DraftAssist {
         // No project metadata, abstract, verification extracts or other documents enter this call.
         String translation;
         try {
-            translation=model.generate("仅将用户提交的文本译为学术英语。完整保留数字、公式、代码、引文编号、"
-                    +"术语和结论的限定条件。只返回译文，不添加数据、文献或核验结论。",body);
+            var source=ProtectedTranslation.protect(body);
+            String generated=model.generate("仅将用户提交的文本译为学术英语。逐字保留数字、单位符号和型号。"
+                    +"每个 RSLITERAL_ 开头到 _END 结尾的标记须原样保留一次。保留术语和结论的限定条件。"
+                    +"只返回译文，不添加数据、文献或核验结论。",source.text());
+            translation=source.restore(generated,"en");
         } catch(RuntimeException unavailable) {
             throw new VerificationProblem(502,"TRANSLATION_FAILED","英译服务未能完成请求，原稿未修改，请稍后重试。");
         }
-        if(translation==null || translation.isBlank())
-            throw new VerificationProblem(502,"TRANSLATION_FAILED","英译服务未返回译文，原稿未修改。");
         return result("ENGLISH",translation,List.of(),1);
     }
 
     private Map<String,Object> outline(String project,Map<String,Object> plan,String idea,String summary) {
         if(idea.isBlank() && summary.isBlank())throw invalid("请先填写研究想法或摘要");
-        String run=required(map(plan,"receipt"),"runId");
-        var snapshot=scopes.snapshot(project,run);
+        var snapshot=writingSnapshot(project,plan);
         var refs=new ArrayList<Map<String,Object>>();
         var related=new StringBuilder();
         if(Boolean.TRUE.equals(snapshot.get("scopeValid")) && snapshot.containsKey("artifactRev")) {

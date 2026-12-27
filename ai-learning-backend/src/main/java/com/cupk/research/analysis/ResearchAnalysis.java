@@ -1,5 +1,6 @@
 package com.cupk.research.analysis;
 
+import com.cupk.research.core.ChartBinding;
 import com.cupk.research.core.ResearchModel;
 import com.cupk.research.core.ResearchStore;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -44,12 +45,21 @@ public class ResearchAnalysis {
         var papers = selected(projectId, paperIds);
         var data = CitationGraph.build(papers);
         var nodes = maps(data.get("nodes"));
-        StringBuilder content = new StringBuilder("# 论文引用网络\n\n|论文|PageRank|被选定论文引用数|中介中心性|\n|---|---:|---:|---:|\n");
-        for (var node : nodes) content.append('|').append(escape(text(node,"label"))).append('|')
-                .append(String.format(Locale.ROOT,"%.6f", number(node.get("rank")))).append('|').append(node.get("inDegree")).append('|')
-                .append(String.format(Locale.ROOT,"%.6f", number(node.get("betweenness")))).append("|\n");
+        StringBuilder content = new StringBuilder("# 论文引用网络\n\n")
+                .append(data.get("workCount")).append(" 项研究，").append(data.get("fileCount")).append(" 份文件，")
+                .append(data.get("edgeCount")).append(" 条有向引用。仅统计已选研究间的实边。\n\n")
+                .append("|分量|论文|阅读角色|PageRank|施引研究数|中介中心性|\n|---:|---|---|---:|---:|---:|\n");
+        var roles=Map.of("FOUNDATION","基石","BRIDGE","连接","DERIVED","衍生候选","ISOLATED","孤立");
+        for (var node : nodes) {
+            String role=text(node,"role");
+            String rank="ISOLATED".equals(role)?"—":Boolean.TRUE.equals(node.get("converged"))
+                    ?String.format(Locale.ROOT,"%.6f",number(node.get("rank"))):"未收敛，改按入度排序";
+            content.append('|').append(node.get("component")).append('|').append(escape(text(node,"label"))).append('|')
+                    .append(roles.get(role)).append('|').append(rank).append('|').append(node.get("inDegree")).append('|')
+                    .append(String.format(Locale.ROOT,"%.6f",number(node.get("betweenness")))).append("|\n");
+        }
         var artifact = new LinkedHashMap<>(save(projectId, "graph", "论文引用网络", content.toString(), data,
-                maps(data.get("edges")).stream().map(edge -> edge.get("evidence")).toList()));
+                maps(data.get("edges")).stream().flatMap(edge -> maps(edge.get("citations")).stream()).toList()));
         artifact.put("graphStorage", "PROJECT_ARTIFACT");
         if (projection != null && projection.configured()) {
             try {
@@ -136,9 +146,15 @@ public class ResearchAnalysis {
                 items.stream().map(item -> item.get("source")).toList());
     }
 
+    public static void validateIdea(String idea) {
+        if(idea==null || idea.isBlank() || idea.codePointCount(0,idea.length())>6000)
+            throw new IllegalArgumentException("方法描述须为 1 至 6000 个字符，请缩短后重试");
+    }
+
     public Map<String,Object> architecture(String projectId, String idea) {
+        validateIdea(idea);
         String answer = model.generate("根据用户描述输出Mermaid flowchart LR架构图源码。只允许flowchart、节点和有向边语句，使用安全的文字标签。"
-                + "不添加click、链接、HTML、init、样式或脚本，不用Markdown代码围栏。", bounded(idea, 6000));
+                + "不添加click、链接、HTML、init、样式或脚本，不用Markdown代码围栏。", idea);
         String script = answer.strip().replaceFirst("^```(?:mermaid)?\\s*", "").replaceFirst("\\s*```$", "");
         validateMermaid(script);
         String fileRef = saveText(projectId, script);
@@ -156,11 +172,15 @@ public class ResearchAnalysis {
             "adoptable",false);
 
     public static void validateChartRequest(Map<String,Object> input) {
-        if(!Set.of("csvFileRef","spec").containsAll(input.keySet())
+        if(!Set.of("csvFileRef","spec","source").containsAll(input.keySet())
                 || !(input.get("csvFileRef") instanceof String ref) || ref.isBlank()
                 || !(input.getOrDefault("spec",Map.of()) instanceof Map<?,?> spec))
             throw new IllegalArgumentException("绘图只接受 CSV 文件引用和绘图参数");
         validateChartSpec(spec);
+        if(input.containsKey("source")){
+            if(!(input.get("source") instanceof Map<?,?>))throw new IllegalArgumentException("请核对原表来源");
+            ChartBinding.validate(map(input.get("source")),map(input.get("spec")));
+        }
     }
 
     private static void validateChartSpec(Map<?,?> spec) {
@@ -174,7 +194,25 @@ public class ResearchAnalysis {
     }
 
     public Map<String,Object> chart(String projectId, String csvFileRef, Map<String,Object> spec) {
-        validateChartSpec(spec);
+        return chart(projectId,csvFileRef,spec,Map.of());
+    }
+
+    public Map<String,Object> chart(String projectId,String csvFileRef,Map<String,Object> specification,Map<String,Object> origin) {
+        validateChartSpec(specification);
+        var spec=new LinkedHashMap<>(specification);
+        if(!origin.isEmpty()){
+            ChartBinding.validate(origin,spec);
+            ChartBinding.paper(store,projectId,origin);
+            // Never accept a free-text title or a substituted axis as a verified conclusion.
+            spec.put("title",origin.get("model")+" / Table "+origin.get("tableNumber")+" (redrawn)");
+            spec.put("xLabel",origin.get("xColumn"));
+            spec.put("yLabel",origin.get("yColumn"));
+            if("bsize".equals(origin.get("xColumn")) && "NLL_bits_per_dim".equals(origin.get("yColumn"))) {
+                spec.put("xLabel","Memory block size (bsize)");
+                spec.put("xUnit","tokens");
+                spec.put("yLabel","CIFAR-10 test NLL");
+            }
+        }
         if (!Files.isRegularFile(worker)) throw new IllegalStateException("科研绘图worker未安装，请配置research.chart-worker");
         Path source = store.file(projectId, csvFileRef);
         Path directory = null;
@@ -183,20 +221,43 @@ public class ResearchAnalysis {
             Path request = directory.resolve("request.json");
             Files.writeString(request, json.writeValueAsString(spec));
             Path output = directory.resolve("output");
-            Process process = new ProcessBuilder(python, worker.toString(), source.toString(), request.toString(), output.toString())
-                    .redirectOutput(directory.resolve("stdout.txt").toFile()).redirectError(directory.resolve("stderr.txt").toFile()).start();
-            if (!process.waitFor(90, TimeUnit.SECONDS)) { process.destroyForcibly(); throw new IllegalStateException("绘图超时，请减少数据或图型复杂度"); }
+            Process process;
+            try {
+                process = new ProcessBuilder(python, worker.toString(), source.toString(), request.toString(), output.toString())
+                        .redirectOutput(directory.resolve("stdout.txt").toFile()).redirectError(directory.resolve("stderr.txt").toFile()).start();
+            } catch (IOException failure) {
+                model.observedChart(false);
+                throw failure;
+            }
+            if (!process.waitFor(90, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                model.observedChart(false);
+                throw new IllegalStateException("绘图超时，请减少数据或图型复杂度");
+            }
             if (process.exitValue() != 0) {
                 String error = bounded(Files.readString(directory.resolve("stderr.txt")), 1500);
+                // Rejected CSV data is not a service outage. Import failures are.
+                if (error.contains("ModuleNotFoundError") || error.contains("ImportError")
+                        || error.contains("No module named")) model.observedChart(false);
                 throw new IllegalArgumentException("绘图失败 " + error);
             }
             var summary = json.readValue(Files.readString(output.resolve("summary.json")), new TypeReference<Map<String,Object>>(){});
+            model.observedChart(true);
             // File integrity only proves which CSV was plotted, not whether its rows match a paper.
+            if(!ChartBinding.hash(source).equals(summary.get("sourceSha256")))
+                throw new IllegalStateException("所绘 CSV 的内容有变化，请重新导入");
             summary.putAll(CSV_REVIEW);
+            if(!origin.isEmpty()){
+                var paper=ChartBinding.paper(store,projectId,origin);
+                summary.putAll(ChartBinding.evaluate(paper,origin,summary));
+            }
+            summary.put("figureSha256",ChartBinding.hash(output.resolve("figure.png")));
             Files.writeString(output.resolve("summary.json"),json.writeValueAsString(summary));
             List<Map<String,Object>> files = new ArrayList<>();
             var refs = new LinkedHashMap<String,Object>();
-            for (String name : List.of("figure.png","figure.svg","figure.pdf","data.csv","spec.json","summary.json","reproduce.py")) {
+            var outputs=new ArrayList<>(List.of("figure.png","figure.svg","figure.pdf","data.csv","spec.json","summary.json","reproduce.py"));
+            if("line".equals(spec.getOrDefault("kind","line")))outputs.addAll(List.of("figure.tex","compile.txt"));
+            for (String name : outputs) {
                 Path file = output.resolve(name);
                 String fileRef;
                 try (var stream = Files.newInputStream(file)) { fileRef = store.saveFile(projectId,stream,25L*1024*1024); }
@@ -208,7 +269,8 @@ public class ResearchAnalysis {
             String content = text(summary,"caption");
             summary.put("spec", spec); summary.put("script", script); summary.put("inputFileRef", csvFileRef);
             var artifact = newArtifact("chart",Objects.toString(spec.get("title"),"科研数据图"),content,summary,List.of());
-            artifact.putAll(CSV_REVIEW);
+            for(String key:CSV_REVIEW.keySet())artifact.put(key,summary.get(key));
+            if(Boolean.TRUE.equals(summary.get("adoptable")))artifact.put("sourceStatus","VERIFIED_TABLE");
             artifact.putAll(refs); artifact.put("files",files);
             return store.put(projectId,"artifact",null,artifact);
         } catch (InterruptedException interrupted) {
@@ -222,13 +284,15 @@ public class ResearchAnalysis {
 
     public Map<String,Object> recommend(String projectId, List<Map<String,Object>> candidates) {
         Map<String,Map<String,Object>> unique = new LinkedHashMap<>();
+        Map<String,Set<String>> topics = new LinkedHashMap<>();
         for (var candidate : candidates) {
             String key = paperKey(candidate);
-            if (!key.isBlank()) unique.putIfAbsent(key, candidate);
-            if (unique.size() >= 200) break;
+            if (key.isBlank() || unique.size() >= 200 && !unique.containsKey(key)) continue;
+            unique.putIfAbsent(key, candidate);
+            topics.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).addAll(strings(candidate.get("topics")));
         }
         if (unique.isEmpty()) return Map.of("papers", List.of(), "actualMode", "KEYWORD", "warning", "暂无订阅候选");
-        var local = store.listPaperSummaries(projectId);
+        var local = store.listPaperSummaries(projectId).stream().filter(p -> !Boolean.TRUE.equals(p.get("archived"))).toList();
         String interests = String.join(" ", local.stream().map(this::description).toList());
         var feedback = store.list(projectId,"feedback");
         Map<String,Integer> preferences = new HashMap<>();
@@ -237,12 +301,20 @@ public class ResearchAnalysis {
         List<double[]> vectors = List.of();
         String mode = "KEYWORD";
         String warning = "";
-        if (model.embeddingConfigured() && !interests.isBlank() && !values.isEmpty()) {
+        if (interests.isBlank()) warning = "项目暂无可比较的文献，按订阅结果、年份和本项目反馈排序";
+        else if (!model.embeddingConfigured()) warning = "未配置向量服务，使用关键词相关性";
+        else {
             try {
                 var texts = new ArrayList<String>(); texts.add(bounded(interests,8000));
                 values.forEach(candidate -> texts.add(bounded(description(candidate),3000)));
                 vectors = model.embed(texts);
                 if (vectors.size() != texts.size()) throw new IllegalStateException("Incomplete vectors");
+                int dimension = vectors.getFirst().length;
+                for (var vector : vectors) {
+                    double normSquared = Arrays.stream(vector).map(x -> x*x).sum();
+                    if (vector.length != dimension || !Double.isFinite(normSquared) || normSquared == 0)
+                        throw new IllegalStateException("Invalid vector");
+                }
                 mode = "HYBRID";
             } catch (Exception failure) { warning = "语义服务暂不可用，本次采用关键词相关性"; vectors = List.of(); }
         }
@@ -254,13 +326,26 @@ public class ResearchAnalysis {
             double semantic = vectors.isEmpty()?lexical:cosine(vectors.getFirst(),vectors.get(i+1));
             String codeUrl = github(candidate);
             int candidateYear = year(candidate);
+            // arXiv submission dates are useful for discovery, not verified publication dates.
+            String submitted = text(candidate,"published");
+            if (candidateYear == 0 && "arxiv".equals(text(candidate,"source")) && submitted.length() >= 4)
+                candidateYear = year(Map.of("year",submitted.substring(0,4)));
             double recency = candidateYear == 0?0:Math.max(0,1-Math.max(0,Year.now().getValue()-candidateYear)/10.0);
             int preference = preferences.getOrDefault(key,0);
-            double score = .6*semantic + .2*lexical + .1*recency + (codeUrl.isBlank()?0:.1) + .4*preference;
+            // Limit the advantage of a repository to near ties in the weighted score.
+            double score = .6*semantic + .2*lexical + .1*recency + (codeUrl.isBlank()?0:.05) + .4*preference;
             var reasons = new ArrayList<String>();
-            reasons.add(String.format(Locale.ROOT,"文献相关性 %.3f",semantic));
-            if (!codeUrl.isBlank()) { reasons.add("论文资料中包含GitHub仓库链接，复现结果尚待核验"); candidate.put("githubUrl",codeUrl); }
-            if (preference != 0) reasons.add(preference > 0?"你已点赞此论文":"你已降低此论文的推荐优先级");
+            var matched = List.copyOf(topics.get(key));
+            if (!matched.isEmpty()) reasons.add("订阅主题匹配「"+String.join("」「",matched)+"」");
+            if (!interests.isBlank()) reasons.add(String.format(Locale.ROOT,"与本项目文献的关键词相关性 %.3f",lexical));
+            if (!vectors.isEmpty()) reasons.add(String.format(Locale.ROOT,"语义相关性 %.3f",semantic));
+            reasons.add(preference == 0 ? "本项目暂无反馈" : preference > 0 ? "本项目反馈为感兴趣，已提高优先级" : "本项目反馈为减少推荐，已降低优先级");
+            candidate.remove("githubUrl");
+            if (!codeUrl.isBlank()) {
+                reasons.add("附 GitHub 仓库链接，代码许可及复现结果待核验");
+                candidate.put("githubUrl",codeUrl);
+            }
+            candidate.put("topics",matched); candidate.put("feedback",preference);
             candidate.put("paperKey",key); candidate.put("score",score); candidate.put("reasons",reasons);
             ranked.add(candidate);
         }
@@ -449,7 +534,8 @@ public class ResearchAnalysis {
         return text(paper,"title").toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]","");
     }
     private static String github(Map<String,Object> paper) {
-        var matcher=Pattern.compile("https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matcher(paper.toString());
+        var matcher=Pattern.compile("https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+                .matcher(String.join(" ",text(paper,"githubUrl"),text(paper,"abstract"),text(paper,"abstractText"),text(paper,"title")));
         return matcher.find()?matcher.group().replaceAll("[.,)]+$",""):"";
     }
     private static double overlap(String a,String b) {

@@ -25,7 +25,8 @@ services:
       AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
       AI_OCR_BASE_URL: ${AI_OCR_BASE_URL:-}
       AI_OCR_API_KEY: ${AI_OCR_API_KEY:-}
-      GROBID_URL: http://grobid:8070
+      RESEARCH_OCR_POLICY: ${RESEARCH_OCR_POLICY:-auto}
+      GROBID_URL: ${GROBID_URL-http://grobid:8070}
       RESEARCH_STORAGE: /app/data/files
       RESEARCH_CHART_WORKER: /app/research-worker/chart_worker.py
       RESEARCH_TABLE_WORKER: /app/research-worker/pdf_tables.py

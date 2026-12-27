@@ -6,6 +6,7 @@ import {
   serialize,
   eligibility,
   versionDelta,
+  mergeSources,
 } from "../src/verificationClaims.js";
 
 const origin = {
@@ -21,6 +22,31 @@ const base = () => ({
   text: "是否有图像实验？",
   conditions: { object: "图像建模", method: "局部注意力", workType: "实验" },
   sources: [{ anchor: origin, quote: "图" }],
+});
+test("translations stay with their source anchors and never replace original quotes or questions", () => {
+  const item = base();
+  item.sources.push({ anchor: { ...origin, start: 2, end: 3 }, quote: "像", translation: "reference" });
+  for (const draft of [true, false]) {
+    const body = serialize(item, ["v1"], draft);
+    assert.equal(body.text, item.text);
+    assert.deepEqual(body.origins, [origin, { ...item.sources[1].anchor, translation: "reference" }]);
+    assert.equal(item.sources[1].anchor.translation, undefined);
+  }
+  item.sources[1].translation = "🌐".repeat(4000);
+  assert.doesNotThrow(() => serialize(item, ["v1"]));
+  item.sources[1].translation += "a";
+  assert.throws(() => serialize(item, ["v1"]), /译文/);
+  item.sources = [{ translation: "a" }];
+  assert.throws(() => serialize(item, ["v1"]), /原句/);
+});
+test("rebinding the same original does not silently discard or replace its translation", () => {
+  const plain = base().sources[0];
+  const translated = { ...plain, translation: "reference" };
+  const reordered = { ...plain, anchor: { blockId: origin.blockId, ...origin } };
+  assert.deepEqual(mergeSources([translated, reordered]), [translated]);
+  assert.deepEqual(mergeSources([reordered, translated]), [translated]);
+  assert.throws(() => mergeSources([translated, { ...translated, translation: "other" }]), /译文/);
+  assert.throws(() => mergeSources([translated, { ...plain, quote: "改" }]), /原文/);
 });
 test("split suggestions preserve original anchors and do not share editable state", () => {
   const q = base();

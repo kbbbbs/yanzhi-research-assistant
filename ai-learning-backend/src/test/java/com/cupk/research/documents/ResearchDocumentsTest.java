@@ -38,6 +38,33 @@ class ResearchDocumentsTest {
         documents=new ResearchDocuments(store,model,properties,new ObjectMapper(),new GrobidAdapter(""));
         project=store.createProject(1,"test").get("id").toString();
     }
+    @Test void autoWithoutOcrRetainsRichNativeMathTextButMarksItForReview() throws Exception {
+        try(var pdf=new PDDocument();var out=new ByteArrayOutputStream()) {
+            var page=new PDPage();pdf.addPage(page);
+            var formulaFont=new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            formulaFont.getCOSObject().setName(org.apache.pdfbox.cos.COSName.BASE_FONT,"CMMI10");
+            try(var stream=new PDPageContentStream(pdf,page)) {
+                stream.beginText();stream.setFont(formulaFont,10);stream.newLineAtOffset(40,700);
+                for(int i=0;i<6;i++) {
+                    stream.showText("Experiment "+i+" reports a measured result with the same protocol and baseline.");
+                    stream.newLineAtOffset(0,-14);
+                }
+                stream.endText();
+            }
+            pdf.save(out);
+            var paper=documents.upload(project,"math-layout.pdf",new ByteArrayInputStream(out.toByteArray()));
+            var parsed=documents.parse(project,paper.get("id").toString());
+            assertTrue(parsed.get("warnings").toString().contains("公式需对照原页复核"));
+            var data=store.list(project,"page").getFirst();
+            assertEquals(true,data.get("needsReview"));
+            assertEquals("TEXT_READY",data.get("status"));
+            assertTrue(data.get("text").toString().contains("Experiment 5"));
+            assertEquals("NATIVE_FIRST_FORMULA_OR_IMAGE_REVIEW_AVAILABLE",data.get("enhancementStatus"));
+            assertNull(data.get("error"));
+            assertFalse(data.containsKey("ocrRaw"));
+        }
+    }
+
     @Test void real541PagePdfParsesAndResumeKeepsOneRecordPerPage() throws Exception {
         try(var pdf=new PDDocument();var output=new ByteArrayOutputStream()) {
             for(int i=0;i<541;i++) {
@@ -119,6 +146,40 @@ class ResearchDocumentsTest {
         for(int index=0;index<4;index++)hits.add(Map.of("id","distribution-"+index,"score",10-index,"type","paragraph","text","A beta distribution represents an uncertain probability."));
         hits.add(Map.of("id","optimizer","score",1,"type","paragraph","text","Adam optimizer learning rate settings."));
         assertEquals(hits.subList(0,4),ScientificEvidenceSelector.select("What is the beta distribution in this study?",hits,4));
+    }
+    @Test void repairsCorruptedSameVersionOnceAndNeverMutatesPaperOrHistoricalIndex() {
+        String id=uploadText("repair.txt","We trained our models on one machine with eight P100 GPUs. Training took 3.5 days.").get("id").toString();
+        var before=documents.parse(project,id);
+        var chunk=store.list(project,"chunk").getFirst();
+        String key=chunk.get("id").toString();
+        var stale=new LinkedHashMap<>(chunk);stale.put("indexVersion","old");stale.put("text","Training never involved GPUs.");
+        var archive=store.put(project,"chunk",null,stale);
+        chunk.put("text","Damaged passage, missing all hardware.");
+        store.put(project,"chunk",key,chunk);
+        when(model.generate(anyString(),anyString())).thenReturn("{\"claims\":[{\"text\":\"训练使用8块P100 GPU\",\"citation\":1,\"quote\":\"We trained our models on one machine with eight P100 GPUs.\"}]}");
+        var answer=documents.ask(project,List.of(id),"Which GPUs were used for training?");
+        assertEquals("ANSWERED",answer.get("status"));
+        assertTrue(answer.get("retrievalWarnings").toString().contains("修复"));
+        assertEquals(archive,store.get(project,"chunk",archive.get("id").toString()));
+        assertEquals(before.get("revision"),store.get(project,"paper",id).get("revision"));
+        var restored=store.get(project,"chunk",key);
+        assertTrue(restored.get("text").toString().contains("eight P100"));
+        assertEquals(before.get("indexVersion"),restored.get("indexVersion"));
+        documents.ask(project,List.of(id),"Which GPUs were used for training?");
+        assertEquals(restored.get("revision"),store.get(project,"chunk",key).get("revision"));
+        verify(model,never()).embed(anyList());
+    }
+
+    @Test void brokenRepairReadbackIsNotAFalseNegativeAndIsNeverRetried() {
+        String id=uploadText("repair.txt","We trained on eight P100 GPUs. This is an independently indexed document.").get("id").toString();
+        documents.parse(project,id);
+        var broken=spy(store);
+        doReturn(List.of()).when(broken).list(project,"chunk");
+        var docs=new ResearchDocuments(broken,model,properties,new ObjectMapper(),new GrobidAdapter(""));
+        var failure=assertThrows(IllegalStateException.class,()->docs.ask(project,List.of(id),"Which GPUs were used for training?"));
+        assertTrue(failure.getMessage().contains("索引"));
+        verify(broken,times(1)).put(eq(project),eq("chunk"),anyString(),anyMap());
+        verify(model,never()).generate(anyString(),anyString());
     }
     @Test void spelledGpuCountInSourceSupportsEquivalentArabicCount() {
         var paper=uploadText("gpu.txt","We trained our models on one machine with eight P100 GPUs. Training took 3.5 days.");
@@ -253,13 +314,14 @@ class ResearchDocumentsTest {
     }
     @Test void translationCachesSegmentsAndPreservesFormula() {
         var paper=uploadText("formula.md","The coefficient $\\beta_1=0.9$ is used in [11].");documents.parse(project,paper.get("id").toString());
-        when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.getArgument(1));
+        when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.<String>getArgument(1)
+                .replace("The coefficient","系数").replace("is used in","用于"));
         var first=documents.translate(project,paper.get("id").toString(),"zh");var second=documents.translate(project,paper.get("id").toString(),"zh");
         assertTrue(first.get("content").toString().contains("$\\beta_1=0.9$"));assertEquals(first.get("id"),second.get("id"));verify(model,times(1)).generate(anyString(),anyString());
     }
     @Test void completedTranslationKeepsUserEditedDraft() {
         var paper=uploadText("paper.txt","Attention is used in the model.");documents.parse(project,paper.get("id").toString());
-        when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.getArgument(1));
+        when(model.generate(anyString(),anyString())).thenReturn("模型使用注意力机制。");
         var first=documents.translate(project,paper.get("id").toString(),"zh");
         store.editArtifact(project,first.get("id").toString(),((Number)first.get("revision")).intValue(),"User revised translation");
         var resumed=documents.translate(project,paper.get("id").toString(),"zh");
@@ -268,7 +330,7 @@ class ResearchDocumentsTest {
     @Test void translationCancellationStopsBeforeNextModelCallAndKeepsCompletedSegment() {
         var paper=uploadText("paper.txt","First paragraph with attention.\nSecond paragraph with projections.");
         documents.parse(project,paper.get("id").toString());
-        when(model.generate(anyString(),anyString())).thenAnswer(invocation->invocation.getArgument(1));
+        when(model.generate(anyString(),anyString())).thenReturn("首段介绍注意力。");
         var context=mock(ResearchTasks.TaskContext.class);
         var calls=new AtomicInteger();
         doAnswer(invocation->{if(calls.incrementAndGet()>1)throw new CancellationException();return null;})

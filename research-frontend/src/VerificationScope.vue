@@ -1,18 +1,19 @@
 <template>
   <section class="scope" aria-labelledby="scope-title">
     <header>
-      <h2 id="scope-title">研究进展核验</h2>
-      <span>仅限所选文献 · 外部调用 0 次</span>
+      <h2 id="scope-title">{{ planning ? "确认原文与命题" : "研究进展核验" }}</h2>
+      <span v-if="result?.externalCalls">本次补检 · 外部调用 {{ result.externalCalls }} 次</span>
+      <span v-else-if="!planning">仅限所选文献 · 外部调用 0 次</span>
     </header>
     <p>
-      每条命题独立核对。确认后只检查选中的原文，分别保留初核与终检，不自动写入综述。
+      每条命题独立核对，分别保留初核与终检，不自动写入综述。
     </p>
     <p v-if="!selectedIds.length">
       请在上方选择原文及需要一同检查的文献，最多 100 份。
     </p>
     <p v-else-if="scope.error" role="alert">{{ scope.error }}</p>
     <template v-else>
-      <details>
+      <details v-if="!planning">
         <summary>
           已选 {{ scope.pins.length }} 份版本 ·
           {{ splitBatches(scope.pins.length).join(" + ") }} 份分批准备
@@ -118,6 +119,9 @@
         ></textarea>
       </label>
       <div class="line">
+        <el-button v-if="planning && objective?.trim()" @click="current.text = objective.trim()"
+          >使用研究目标</el-button
+        >
         <el-button @click="split" :disabled="busy || !current.text.trim()"
           >拆分问题</el-button
         >
@@ -179,6 +183,9 @@
       >
         请填写同环境、同工作量下的对照基线和指标方向，并明确指标，例如峰值显存。
       </small>
+      <small v-else-if="current.claimType === 'EFFICIENCY'">
+        理论复杂度需要人工复核推导、变量定义和适用条件。实测耗时、吞吐或显存不能证明复杂度。
+      </small>
       <small v-if="spec.optional.includes('tableNumber')">
         限定表格时，输入正整数表号，并在下方勾选目标版本。请核对表中配置、行列和单位。
       </small>
@@ -211,7 +218,7 @@
         </ol>
       </fieldset>
       <small v-if="validation.message">{{ validation.message }}</small>
-      <div class="line">
+      <div class="line" v-if="!planning">
         <el-button :disabled="busy || !current.text.trim()" @click="saveDraft"
           >保存当前命题</el-button
         ><span role="status">{{ notice }}</span>
@@ -219,12 +226,13 @@
     </template>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="line">
-      <el-button :disabled="!validation.ready || busy" @click="preview"
+      <el-button v-if="!planning" :disabled="!validation.ready || busy" @click="preview"
         >预览核验范围</el-button
       >
       <el-button v-if="loadFailed" @click="loadPaper">重新加载原文</el-button>
     </div>
     <section v-if="plan" class="receipt" aria-live="polite">
+      <p v-if="plan.expiresAt">确认截止时间　{{ new Date(plan.expiresAt).toLocaleString("zh-CN") }} · 过期请重新预览</p>
       <strong
         >待确认 · 第 {{ plan.planRev }} 版计划 · {{ items.length }} 条命题 ·
         {{ plan.versions.length }} 份版本</strong
@@ -234,13 +242,15 @@
           <strong>{{ item.body.text }}</strong> ·
           {{ types[item.body.claimType] }} ·
           {{ quantifiers[item.body.quantifier] }}
-          <blockquote v-for="(s, n) in item.sources" :key="n">
-            {{ s.quote }} · {{ title(s.anchor.versionId) }}
-          </blockquote>
+          <template v-for="(s, n) in item.sources" :key="n">
+            <blockquote>{{ s.quote }} · {{ title(s.anchor.versionId) }}</blockquote>
+            <p v-if="s.translation">参考译文 · {{ s.translation }}</p>
+          </template>
           <p>{{ conditionText(item.body.conditions) }}</p>
         </li>
       </ol>
       <p v-for="line in coverageNotes(plan)" :key="line">{{ line }}</p>
+      <p v-for="line in plan.warnings" :key="line">{{ line }}</p>
       <p>关闭外查、生成、向量和 OCR 服务。确认后依次准备原文、初核与终检。</p>
       <div v-if="result" class="changes">
         <p
@@ -262,7 +272,7 @@
         >确认并冻结范围</el-button
       >
     </section>
-    <label v-if="history.length"
+    <label v-if="!planning && history.length"
       >查看已确认的范围
       <select
         :value="runId"
@@ -304,9 +314,33 @@
         >重试本次核验</el-button
       >
       <p>执行编号 {{ runId }}</p>
+      <HistoryRerun v-if="result && !planning" :key="runId" :run-id="runId"
+        :project-id="projectId" :status="result.status" :guard="guardTransition"
+        :disabled="busy || switching || !!snapshotError" @started="startLinkedRun" />
       <template v-if="result">
         <p v-for="line in coverageNotes(result)" :key="line">{{ line }}</p>
-        <p v-if="result.readOnly" role="alert">
+        <p v-for="line in result.warnings" :key="line">{{ line }}</p>
+        <p v-if="batchStatus.error" role="alert">{{ batchStatus.error }}</p>
+        <div v-else-if="batchStatus.groups.length" class="missing" role="group" aria-label="未加载的文献版本">
+          <div v-for="{ batch, missing } in batchStatus.groups" :key="batch">
+            <strong>第 {{ batch }} 批加载失败，以下 {{ missing.length }} 份未计入已核数量。</strong>
+            <ul tabindex="0" :aria-label="'第 ' + batch + ' 批未加载版本'">
+              <li v-for="{ id, title } in missing" :key="id">
+                {{ title ? title + " · " : "" }}{{ id }}
+              </li>
+            </ul>
+          </div>
+          <el-button
+            v-if="result.status === 'PARTIAL' && result.scopeValid === true && !result.readOnly"
+            :disabled="busy || switching || !!snapshotError"
+            @click="retry"
+          >重试未加载的批次</el-button>
+        </div>
+        <p v-if="result.scopeValidationMessage" role="alert">
+          {{ result.scopeValidationMessage }}
+          <el-button v-if="!snapshotError" :disabled="busy || switching" @click="readRun">重新读取快照</el-button>
+        </p>
+        <p v-else-if="result.readOnly" role="alert">
           历史规则
           {{ result.rules }} 的记录只供回看，需要按当前规则重新核验后才能采用。
         </p>
@@ -335,13 +369,15 @@
         <template v-if="!result.decisions?.length"
           ><div v-for="item in result.origins" :key="item.claimId">
             <p>{{ item.text }}</p>
-            <blockquote v-for="(s, i) in item.origins" :key="i">
-              {{ s.quote }}
-            </blockquote>
+            <template v-for="(s, i) in item.origins" :key="i">
+              <blockquote>{{ s.quote }}</blockquote>
+              <p v-if="s.translation">参考译文 · {{ s.translation }}</p>
+            </template>
           </div></template
         >
         <VerificationDecisions
           ref="decisionView"
+          @plot="$emit('plot',$event)"
           :initial-draft="initialRun === runId ? initialDraft : ''"
           :initial-compose="initialRun === runId && initialCompose"
           @back="$emit('back', $event)"
@@ -393,10 +429,13 @@ import {
 } from "./verificationScope.js";
 
 import { resolveLocation } from "./researchHandoff.js";
+import { missingBatches } from "./verificationReport.js";
+import HistoryRerun from "./HistoryRerun.vue";
 import VerificationDecisions from "./VerificationDecisions.vue";
 import {
   row,
   splitQuestions,
+  mergeSources,
   types,
   quantifiers,
   fields,
@@ -407,6 +446,12 @@ import {
 } from "./verificationClaims.js";
 const decisionView = ref(null);
 defineExpose({
+  edited: () => editKey.value !== initialEditKey || Boolean(props.initialPassage),
+  claimEntries: () => {
+    if (!validation.value.ready)
+      throw new Error(validation.value.message || "请等原文加载完成后再确认。");
+    return validation.value.built;
+  },
   pendingComposition: () => decisionView.value?.pendingComposition(),
   persistComposition: () => decisionView.value?.persistComposition(),
   resume: () => ({
@@ -418,6 +463,8 @@ defineExpose({
   downloadDraft: () => decisionView.value?.downloadDraft(),
 });
 const props = defineProps({
+  planning: Boolean,
+  objective: String,
   userId: [String, Number],
   projectId: String,
   papers: Array,
@@ -428,10 +475,11 @@ const props = defineProps({
   initialCompose: Boolean,
   initialPassage: Object,
   initialItems: Array,
+  parentExecution: String,
   guardTransition: { type: Function, required: true },
   switching: Boolean,
 });
-const emit = defineEmits(["refresh", "back", "supplement", "history"]);
+const emit = defineEmits(["plot", "refresh", "back", "supplement", "history", "changed", "completed"]);
 const root = () => "/projects/" + props.projectId;
 const examples = {
   object: "例如，图像建模",
@@ -456,7 +504,7 @@ const items = ref(
           source
             ? {
                 ...row(),
-                text: source.translation || source.quote,
+                text: (props.planning && props.objective?.trim()) || source.quote,
                 sourceId: source.anchor.versionId,
                 blockId: source.anchor.blockId,
                 sources: [source],
@@ -481,8 +529,15 @@ const error = ref(""),
 const plan = ref(null),
   prepared = ref([]),
   runId = ref(""),
-  linkedRun = ref(props.initialItems?.length ? props.initialRun : ""),
+  linkedRun = ref(props.parentExecution || (props.initialItems?.length ? props.initialRun : "")),
   result = ref(null);
+const batchStatus = computed(() => {
+  try {
+    return { groups: missingBatches(result.value) };
+  } catch (error) {
+    return { error: error.message };
+  }
+});
 const history = computed(() =>
   props.tasks.filter((t) => t.type === "verify_scope"),
 );
@@ -545,7 +600,7 @@ const frozenSupplement = computed(() => {
         !claim.conditions || !Array.isArray(claim.origins) || !claim.origins.length ||
         claim.origins.some((s) => !s?.blockId)) return missing;
     const sources = [];
-    for (const { versionId, parseRev, blockId, page, start, end, quote } of claim.origins) {
+    for (const { versionId, parseRev, blockId, page, start, end, quote, translation } of claim.origins) {
       const pin = snapshot.versions.find((p) => p.versionId === versionId);
       if (!pin || pin.parseRev !== parseRev || typeof quote !== "string" ||
           (page != null && (!Number.isInteger(page) || page < 1)) ||
@@ -553,7 +608,7 @@ const frozenSupplement = computed(() => {
           start < 0 || end - start !== Array.from(quote).length) return missing;
       const anchor = { versionId, parseRev, blockId, start, end };
       if (page != null) anchor.page = page;
-      sources.push({ anchor, quote });
+      sources.push({ anchor, quote, translation });
     }
     const entry = {
       ...row(), text: claim.text, claimType: claim.claimType, quantifier: claim.quantifier,
@@ -608,7 +663,7 @@ function sourcesOf(item) {
     )
       throw new Error("绑定的原文修订已变化，请移除后重新确认。");
   }
-  return [...new Map(all.map((s) => [JSON.stringify(s.anchor), s])).values()];
+  return mergeSources(all);
 }
 function build(item, draft = false) {
   const sources = sourcesOf(item);
@@ -663,9 +718,7 @@ function merge() {
   const previous = items.value[active.value - 1];
   try {
     const all = [...sourcesOf(previous), ...sourcesOf(current.value)];
-    previous.sources = [
-      ...new Map(all.map((s) => [JSON.stringify(s.anchor), s])).values(),
-    ];
+    previous.sources = mergeSources(all);
     previous.quote = "";
     previous.text += " " + current.value.text;
     remove();
@@ -687,6 +740,7 @@ let epoch = 0,
   keys = {};
 function invalidate() {
   epoch++;
+  if (props.planning) emit("changed");
   if (plan.value)
     replacement = {
       replacePlanId: plan.value.planId,
@@ -836,17 +890,22 @@ function preview() {
   });
 }
 function retry() {
-  execute(async (valid) => {
-    await request(root() + "/tasks/" + runId.value + "/retry", {
-      method: "POST",
-      body: {},
+  const submitted = result.value;
+  return props.guardTransition(() => {
+    if (submitted !== result.value || submitted?.runId !== runId.value) return;
+    return execute(async (valid) => {
+      await request(root() + "/tasks/" + runId.value + "/retry", {
+        method: "POST",
+        body: {},
+      });
+      if (valid()) {
+        emit("refresh");
+        await readRun();
+      }
     });
-    if (valid()) {
-      emit("refresh");
-      await readRun();
-    }
   });
 }
+let createdRun = "";
 function confirm() {
   if (!plan.value) return;
   const submitted = plan.value;
@@ -856,11 +915,18 @@ function confirm() {
       const run = await post("runs", confirmBody(submitted));
       if (!valid()) return;
       linkedRun.value = run.runId;
+      createdRun = run.runId;
       initialEditKey = editKey.value;
       openRun(run.runId);
       emit("refresh");
     });
   });
+}
+function startLinkedRun({runId:id}) {
+  linkedRun.value = "";
+  openRun(id);
+  emit("history",id);
+  emit("refresh");
 }
 function switchHistory(event) {
   const id = event.target.value;
@@ -890,6 +956,10 @@ async function readRun() {
     );
     if (n !== snapshotEpoch) return;
     result.value = value;
+    if (createdRun && value.runId === createdRun && ["SUCCEEDED","PARTIAL"].includes(value.status)) {
+      createdRun = "";
+      emit("completed", value);
+    }
     if (["QUEUED", "RUNNING"].includes(value.status))
       timer = setTimeout(readRun, 1800);
   } catch (e) {
@@ -1085,5 +1155,16 @@ summary {
 .scope .changes {
   border-block: 1px solid #cddbd9;
   padding: 10px 0;
+}
+.scope .missing {
+  margin-block: 12px;
+  padding: 12px;
+  background: #fff7e8;
+  border-left: 3px solid #b36d26;
+}
+.scope .missing ul {
+  max-height: 180px;
+  overflow: auto;
+  padding-inline-start: 24px;
 }
 </style>

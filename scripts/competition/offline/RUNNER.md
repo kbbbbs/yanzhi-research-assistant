@@ -108,7 +108,7 @@ python -B scripts/competition/offline/launch_http.py real-scope --image $localIm
 python -B scripts/competition/offline/launch_http.py limits --image $localImageId --inputs $inputs --papers $papers --out $newLimitsRun
 ~~~
 
-intake 检查双账号、并发同名、同名混传、FI 第 12 页原图、服务重启后的原件以及 FL 第 50、270、500、541 页。real-scope 将三份原论文逐份上传，按 A、B、C 三个范围执行，检查 B 的核验稿、C 的写入拒绝以及另一账号读取证据和下载票据时的实际响应。limits 发送实际 multipart 请求，覆盖 500 MiB 请求体及再加一个字节、200 MiB PDF、20 MiB 文本、50/51 份文件与 1000/1001 页，并检查问答、比较、关系图和综述的选择数量边界。每项以该次 verified.json 和 results/http-proof.json 为凭据。
+intake 检查双账号、并发同名、同名混传、FI 第 12 页原图、服务重启后的原件以及 FL 第 50、270、500、541 页。real-scope 将三份原论文逐份上传，按 A、B、C 三个范围执行，检查 B 的核验稿、C 的写入拒绝以及另一账号读取证据和下载票据时的实际响应。limits 发送实际 multipart 请求，覆盖 500 MB（500000000 字节，含分段头及边界）请求体及分块上传再加一个字节、200 MiB PDF、20 MiB 文本、50/51 份文件与 1000/1001 页，并检查问答、比较、关系图和综述的选择数量边界。每项以该次 verified.json 和 results/http-proof.json 为凭据。
 
 ## 主机无 JVM 回归
 

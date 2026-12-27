@@ -107,6 +107,47 @@ class RealPaperAcceptanceIT extends VerificationHttpFixture {
         return "";
     }
 
+    /** T04 retrieval on the actual PDFs, independent of provider output quality. */
+    @Test void questionsRetainEvidenceFromBothOriginalEditionsAndNeverInventAPrice() throws Exception {
+        var f7=parsePdf("1706.03762v7.pdf","later.pdf");
+        var f1=parsePdf("1706.03762v1.pdf","renamed.pdf");
+        var ids=List.of(f1.get("id").toString(),f7.get("id").toString());
+        send(owner,"/papers/"+ids.getFirst()+"/duplicate",null,Map.of("decision","KEEP_BOTH",
+                "candidateId",ids.getLast(),"expectedRevision",f1.get("revision"),
+                "expectedCandidateRevision",f7.get("revision"),"preferredVersionId",ids.getLast()),200);
+        Mockito.when(offlineModel.generate(Mockito.anyString(),Mockito.anyString(),Mockito.any(java.time.Duration.class),
+                Mockito.any(java.util.function.BooleanSupplier.class))).thenReturn("{\"claims\":[]}");
+        record Query(String tag,String question,String phrase,int first,int last) {}
+        var report=new ArrayList<Map<String,Object>>();
+        for(var q:List.of(
+                new Query("gpu","两版训练使用的 GPU 数量与型号是什么？","8 nvidia p100",7,7),
+                new Query("warmup","请逐版查找 Transformer 原文中 warmup_steps 的超参数取值。分别给出数值和原始英文出处，找不到的版本指出证据不足。","4000",7,7),
+                new Query("bibliography","逐版查阅论文的 References，文后书目是否收录 Bahdanau、Cho 和 Bengio 的 Neural machine translation by jointly learning to align and translate？仅引用所在版本的书目条目。","jointly learning to align",10,10),
+                new Query("method","请比较两版原文对 Scaled Dot-Product Attention 的描述。分别引用给出 dot products 计算方式的原始方法句，说明两版方法有无差异。","dot products of the query",3,4))) {
+            JsonNode result=json.valueToTree(documents.ask(project,ids,q.question()));
+            for(int i=0;i<2;i++) {
+                var pages=new ArrayList<Integer>();
+                var hits=new ArrayList<String>();
+                for(var c:result.path("citations")) {
+                    if(!ids.get(i).equals(c.path("paperId").asText()))continue;
+                    int page=c.path("page").asInt();
+                    pages.add(page);
+                    String text=c.path("text").asText().toLowerCase(Locale.ROOT).replaceAll("\\s+"," ");
+                    if(page==(i==0?q.first():q.last()) && text.contains(q.phrase()) && !c.path("blockId").asText().isBlank())
+                        hits.add(c.path("blockId").asText());
+                }
+                report.add(Map.of("tag",q.tag(),"version",i==0?"F1":"F7","pages",pages,"matchedBlocks",hits));
+            }
+        }
+        JsonNode price=json.valueToTree(documents.ask(project,ids,"请逐版给出训练 GPU 的采购价格。"));
+        assertTrue(price.path("supportedPaperIds").isArray() && price.path("supportedPaperIds").isEmpty());
+        assertTrue(price.path("generationAttempts").isArray() && price.path("generationAttempts").isEmpty());
+        var output=System.getProperty("research.acceptance.t04");
+        if(output!=null)Files.writeString(Path.of(output),json.writeValueAsString(report));
+        assertEquals(8,report.size());
+        assertTrue(report.stream().allMatch(r->!((List<?>)r.get("matchedBlocks")).isEmpty()),report::toString);
+    }
+
     @Test void twoOriginalEditionsKeepTheEarliestSupportedDateAndNoIndependentOutcome() throws Exception {
         verify(false);
     }

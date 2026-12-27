@@ -36,6 +36,10 @@ public final class ScholarlyStructureParser {
                 var block=new LinkedHashMap<String,Object>();
                 block.put("id",id); block.put("page",pageNo); block.put("text",text); block.put("type","paragraph");
                 if (line.containsKey("bbox")) block.put("bbox",line.get("bbox"));
+                if (line.containsKey("regionId")) {
+                    block.put("regionId",line.get("regionId"));
+                    block.put("coordinateCoverage","REGION_ONLY");
+                }
                 boolean literal=markdownSource && markdownState.literal(text);
                 var markdown=MARKDOWN_HEADING.matcher(text);
                 boolean markdownHeading=markdownSource && !literal && markdown.matches();
@@ -49,7 +53,7 @@ public final class ScholarlyStructureParser {
                     if(classified.matches("(?i)^(?:about\\s+(?:the\\s+)?authors?|author\\s+biograph(?:y|ies)|作者简介|作者介绍).*" )
                             || ScholarlyReferenceBoundary.biographyStart(classified)==0)block.put("type","biography");
                     var numbered=REFERENCE.matcher(text);
-                    if(numbered.matches() && page.get("ocrRegionAnchors") instanceof Map<?,?> regions
+                    if(!block.containsKey("regionId") && numbered.matches() && page.get("ocrRegionAnchors") instanceof Map<?,?> regions
                             && regions.get(numbered.group(1)) instanceof Map<?,?> anchor)
                         for(String key:List.of("regionId","coordinateCoverage","bbox"))if(anchor.get(key)!=null)block.put(key,anchor.get(key));
                 }
@@ -83,6 +87,7 @@ public final class ScholarlyStructureParser {
                 blocks.add(block);
             }
         }
+        references.addAuthorMarkers(markers);
         var result=new LinkedHashMap<String,Object>();
         result.put("title",printedTitle(visualTitle.isBlank()?title:visualTitle));result.put("blocks",blocks);result.put("sections",sections);result.put("references",references.references());result.put("citationMarkers",markers);
         result.put("structureMethod","PDF_TEXT_RULES");
@@ -139,7 +144,8 @@ public final class ScholarlyStructureParser {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Map<String,Object>> lines(Map<String,Object> page) {
+    static List<Map<String,Object>> lines(Map<String,Object> page) {
+        if (page.get("reviewLines") instanceof List<?> reviewed) return (List<Map<String,Object>>)reviewed;
         if (page.get("lines") instanceof List<?> value && !value.isEmpty()) return PageLineNormalizer.normalize((List<Map<String,Object>>)value);
         return Arrays.stream(Objects.toString(page.get("text"),"").split("\\R")).map(s->Map.<String,Object>of("text",s)).toList();
     }

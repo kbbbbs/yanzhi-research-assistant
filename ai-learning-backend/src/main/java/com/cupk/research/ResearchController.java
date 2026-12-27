@@ -2,8 +2,8 @@ package com.cupk.research;
 
 import com.cupk.research.core.*;
 import com.cupk.research.documents.ResearchDocuments;
+import com.cupk.research.documents.ProtectedTranslation;
 import com.cupk.research.documents.ResearchPageOcrRepair;
-import com.cupk.research.analysis.CitationRelevance;
 import com.cupk.research.analysis.ResearchAnalysis;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.FileSystemResource;
@@ -63,10 +63,12 @@ public class ResearchController {
     public Map<String,Object> upload(HttpServletRequest request, @PathVariable String project, @RequestParam("files") List<MultipartFile> files) throws Exception {
         int owner = owner(request, project);
         if (files.isEmpty() || files.size() > 50) throw new IllegalArgumentException("每批请选择1至50份论文");
-        long remaining = 500L * 1024 * 1024;
+        // The servlet multipart parser enforces the full wire size for chunked requests.
+        // For an unknown Content-Length, also reject impossible file totals before opening streams.
+        long remaining = 500_000_000L;
         if (request.getContentLengthLong() > remaining) throw new IllegalArgumentException("整批上传不得超过 500 MB");
         for (var file : files) {
-            if (file.getSize() > remaining) throw new IllegalArgumentException("整批上传不得超过 500 MB");
+            if (file.getSize() >= remaining) throw new IllegalArgumentException("整批上传不得超过 500 MB");
             remaining -= file.getSize();
         }
         var papers = new ArrayList<Map<String,Object>>();
@@ -113,16 +115,22 @@ public class ResearchController {
     }
 
     @GetMapping("/projects/{project}/papers/{id}") public Map<String,Object> paper(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return store.get(project, "paper", id); }
-    @DeleteMapping("/projects/{project}/papers/{id}") public Map<String,Object> deletePaper(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
+    @GetMapping("/projects/{project}/papers/{id}/archive-impact")
+    public Map<String,Object> archiveImpact(HttpServletRequest request,@PathVariable String project,@PathVariable String id) {
         owner(request, project);
-        var paper = store.get(project, "paper", id); paper.put("archived", true); store.put(project, "paper", id, paper);
-        return Map.of("deleted", true);
+        return operations.archiveImpact(project,id);
+    }
+    @DeleteMapping("/projects/{project}/papers/{id}")
+    public Map<String,Object> deletePaper(HttpServletRequest request, @PathVariable String project, @PathVariable String id,
+                                         @RequestParam(required=false) Integer revision) {
+        owner(request, project);
+        return operations.archive(project,id,revision);
     }
     @GetMapping("/projects/{project}/papers/{id}/structure") public Map<String,Object> structure(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestParam(required = false) Integer parseRevision) {
         owner(request, project);
         return parseRevision == null ? documents.structure(project, id) : documents.structure(project, id, parseRevision);
     }
-    @GetMapping("/projects/{project}/papers/{id}/references") public List<Map<String,Object>> references(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return CitationRelevance.rank(store.get(project, "paper", id)); }
+    @GetMapping("/projects/{project}/papers/{id}/references") public List<Map<String,Object>> references(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return operations.referencePreview(project,id); }
     @GetMapping("/projects/{project}/papers/{id}/file") public ResponseEntity<Resource> original(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
         owner(request, project); var paper = store.get(project, "paper", id);
         return file(project, string(paper, "fileRef"), string(paper, "filename"), true);
@@ -138,26 +146,73 @@ public class ResearchController {
     @PostMapping("/projects/{project}/papers/{id}/pages/{page}/ocr-region") public Map<String,Object> repairOcrRegion(
             HttpServletRequest request, @PathVariable String project, @PathVariable String id,
             @PathVariable int page, @RequestBody Map<String,Object> input) {
-        int owner = owner(request, project);
+        owner(request, project);
+        operations.activePaper(project,id);
         documents.page(project, id, page);
-        var bbox = ResearchPageOcrRepair.bounds(input.get("bbox"));
-        return tasks.submit(project, owner, "ocr_region", Map.of("paperId", id, "page", page, "bbox", bbox));
+        ResearchPageOcrRepair.bounds(input.get("bbox"));
+        throw new ResponseStatusException(HttpStatus.GONE,"请从核对解析预览补识别结果，再确认修订");
     }
-    @PostMapping("/projects/{project}/papers/{id}/parse") public Map<String,Object> parse(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { int owner = owner(request, project); store.get(project, "paper", id); return tasks.submit(project, owner, "parse", Map.of("paperId", id)); }
+    @PostMapping("/projects/{project}/papers/{id}/parse") public Map<String,Object> parse(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { int owner = owner(request, project); operations.activePaper(project,id); return tasks.submit(project, owner, "parse", Map.of("paperId", id)); }
     @PostMapping("/projects/{project}/papers/{id}/duplicate") public Map<String,Object> duplicate(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) {
         return documents.resolveDuplicate(owner(request, project), project, id, input);
     }
-    @PostMapping("/projects/{project}/papers/{id}/translate") public Map<String,Object> translate(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) { int owner = owner(request, project); return tasks.submit(project, owner, "translate", Map.of("paperId", id, "targetLanguage", string(input, "targetLanguage"))); }
-    @PostMapping("/projects/{project}/papers/{id}/translate-selection") public Map<String,Object> translateSelection(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) {
-        owner(request, project); store.get(project, "paper", id);
-        String text = string(input, "text");
-        if (text.isBlank() || text.length() > 1000) throw new IllegalArgumentException("划词翻译需1至1000字符");
-        return Map.of("translation", model.generate("将选段准确翻译为" + string(input, "targetLanguage") + "，保留公式、代码、数字和单位，仅输出译文。", text));
+    @PostMapping("/projects/{project}/papers/{id}/translate")
+    public Map<String,Object> translate(HttpServletRequest request, @PathVariable String project,
+                                        @PathVariable String id, @RequestBody Map<String,Object> input) {
+        int user=owner(request,project);
+        var paper=operations.activePaper(project,id);
+        int revision=translationRevision(paper,input);
+        return tasks.submit(project,user,"translate",
+                Map.of("paperId",id,"targetLanguage",translationLanguage(input),"parseRevision",revision));
     }
+
+    private static String translationLanguage(Map<String,Object> input) {
+        if (!(input.get("targetLanguage") instanceof String language) || !Set.of("zh","en").contains(language))
+            throw VerificationProblem.invalid("请选择中文或英文译文");
+        return language;
+    }
+
+    private static int translationRevision(Map<String,Object> paper, Map<String,Object> input) {
+        int current=((Number)paper.getOrDefault("parseRevision",1)).intValue();
+        if (input.containsKey("parseRevision")) {
+            Object value=input.get("parseRevision");
+            if (!(value instanceof Integer || value instanceof Long) || ((Number)value).longValue()<1)
+                throw VerificationProblem.invalid("请指定有效的解析修订");
+            if (((Number)value).longValue()!=current)
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"原文解析修订已变更，请回到当前版本后翻译");
+        }
+        return current;
+    }
+
+    @PostMapping("/projects/{project}/papers/{id}/translate-selection")
+    public Map<String,Object> translateSelection(HttpServletRequest request, @PathVariable String project,
+                                                 @PathVariable String id, @RequestBody Map<String,Object> input) {
+        owner(request, project);
+        int revision=translationRevision(operations.activePaper(project,id),input);
+        if (!(input.get("text") instanceof String text) || text.isBlank() || text.codePointCount(0,text.length())>1000)
+            throw VerificationProblem.invalid("请选择 1 至 1000 个字符，超长时请缩短选段");
+        String language=translationLanguage(input);
+        var selection=ProtectedTranslation.protect(text);
+        String translated=selection.translate(language,model::generate);
+        translationRevision(operations.activePaper(project,id),Map.of("parseRevision",revision));
+        return Map.of("translation",translated,"parseRevision",revision);
+    }
+
     @PostMapping("/projects/{project}/ask") public Map<String,Object> ask(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
         int user=owner(request,project);
         validateSelection(project,input,1,30);
-        return tasks.submit(project,user,"ask",input);
+        if(!(input.get("question") instanceof String question) || question.isBlank() || question.codePointCount(0,question.length())>4000)
+            throw VerificationProblem.invalid("请输入 1 至 4000 字的问题");
+        return publicTask(tasks.submit(project,user,"ask",Map.of("paperIds",ids(input),"question",question)));
+    }
+
+    @PostMapping("/projects/{project}/compare")
+    public Map<String,Object> compare(HttpServletRequest request,@PathVariable String project,@RequestBody Map<String,Object> input) {
+        int user=owner(request,project);
+        validateSelection(project,input,2,30);
+        String topic=string(input,"topic");
+        if(topic.length()>4000)throw VerificationProblem.invalid("比较主题请限制为 4000 字以内");
+        return tasks.submit(project,user,"compare",Map.of("paperIds",ids(input),"topic",topic));
     }
 
     private void validateSelection(String project,Map<String,Object> input,int min,int max) {
@@ -170,17 +225,23 @@ public class ResearchController {
                 throw VerificationProblem.invalid("不能选择已归档文献");
         }
     }
-    @GetMapping("/projects/{project}/search") public Map<String,Object> search(HttpServletRequest request, @PathVariable String project, @RequestParam String q, @RequestParam(defaultValue = "arxiv") String source) { owner(request, project); return discovery.search(q, source); }
-    @PostMapping("/projects/{project}/import") public Map<String,Object> importPaper(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) { return tasks.submit(project, owner(request, project), "import", input); }
+    @GetMapping("/projects/{project}/search") public Map<String,Object> search(HttpServletRequest request, @PathVariable String project, @RequestParam String q, @RequestParam(defaultValue = "arxiv") String source) {
+        owner(request,project);
+        return operations.search(project,q,source);
+    }
+    @PostMapping("/projects/{project}/import") public Map<String,Object> importPaper(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
+        int user=owner(request,project);
+        return tasks.submit(project,user,"import",operations.manualInput(input));
+    }
     @PostMapping("/projects/{project}/import-references") public Map<String,Object> importReferences(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
         int owner = owner(request, project);
-        if (!Boolean.TRUE.equals(input.get("confirmed"))) throw new IllegalArgumentException("请确认参考文献追踪范围");
-        store.get(project, "paper", string(input, "paperId"));
+        operations.selectedReferences(project,input);
         return tasks.submit(project, owner, "reference_import", input);
     }
     @PostMapping("/projects/{project}/analysis/{type}") public Map<String,Object> analysis(HttpServletRequest request, @PathVariable String project, @PathVariable String type, @RequestBody Map<String,Object> input) {
         if (!Set.of("graph", "review", "future", "write", "architecture").contains(type)) throw new IllegalArgumentException("未知分析类型");
         int user = owner(request, project);
+        if ("architecture".equals(type)) ResearchAnalysis.validateIdea(string(input,"idea"));
         if ("future".equals(type)) throw VerificationProblem.invalid("请先确认原句并预览核验范围");
         if ("graph".equals(type) || "review".equals(type)) validateSelection(project,input,1,100);
         return tasks.submit(project, user, type, input);
@@ -194,6 +255,7 @@ public class ResearchController {
     @PostMapping("/projects/{project}/charts") public Map<String,Object> chart(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
         int user=owner(request,project);
         ResearchAnalysis.validateChartRequest(input);
+        if(input.containsKey("source"))com.cupk.research.core.ChartBinding.paper(store,project,map(input,"source"));
         return tasks.submit(project,user,"chart",input);
     }
     @PostMapping("/projects/{project}/drafts")
@@ -214,6 +276,12 @@ public class ResearchController {
     public Map<String,Object> draft(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
                                     @RequestParam(required=false) Integer rev) {
         return drafts.read(owner(request,project),project,id,rev,"details".equals(request.getParameter("include")));
+    }
+
+    @PostMapping("/projects/{project}/drafts/{id}/insert-chart")
+    public Map<String,Object> insertChart(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+                                          @RequestBody Map<String,Object> input){
+        return drafts.insertChart(owner(request,project),project,id,request.getHeader("Idempotency-Key"),input);
     }
 
     @PostMapping("/projects/{project}/drafts/{id}/insert")
@@ -250,6 +318,12 @@ public class ResearchController {
                 .body(file.text().getBytes(StandardCharsets.UTF_8));
     }
 
+    @GetMapping("/projects/{project}/artifacts/{id}/revisions")
+    public List<Map<String,Object>> revisions(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
+        owner(request, project);
+        return ArtifactHistory.previous(store, project, id);
+    }
+
     @GetMapping("/projects/{project}/artifacts") public List<Map<String,Object>> artifacts(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "artifact"); }
     @PutMapping("/projects/{project}/artifacts/{id}") public Map<String,Object> edit(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> input) {
         owner(request, project); return store.editArtifact(project, id, ((Number) input.get("revision")).intValue(), string(input, "content"));
@@ -270,25 +344,77 @@ public class ResearchController {
         return ResponseEntity.ok().headers(headers).body(new FileSystemResource(path));
     }
 
-    @GetMapping("/projects/{project}/tasks") public List<Map<String,Object>> tasks(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "task"); }
-    @GetMapping("/projects/{project}/tasks/{id}") public Map<String,Object> task(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return store.get(project, "task", id); }
-    @PostMapping("/projects/{project}/tasks/{id}/cancel") public Map<String,Object> cancel(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return tasks.cancel(project, id); }
-    @PostMapping("/projects/{project}/tasks/{id}/retry") public Map<String,Object> retry(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return tasks.retry(project, id); }
+    private Map<String,Object> publicTask(Map<String,Object> task) {
+        if("ask".equals(task.get("type")))return AnswerJournal.publicView(task);
+        if(!"agent_plan".equals(task.get("type")) && !VerificationScopes.TASK.equals(task.get("type")))return task;
+        var view=new LinkedHashMap<>(task);
+        for(String k:List.of("events","artifacts","leaseUntil","leaseOwner","leaseId","approvedPendingId"))view.remove(k);
+        if("agent_plan".equals(task.get("type")))view.remove("result");
+        return view;
+    }
+    private void legacyAction(String project,String id) {
+        if("agent_plan".equals(store.get(project,"task",id).get("type")))throw VerificationProblem.stale();
+    }
+    @GetMapping("/projects/{project}/tasks") public List<Map<String,Object>> tasks(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "task").stream().map(this::publicTask).toList(); }
+    @GetMapping("/projects/{project}/tasks/{id}") public Map<String,Object> task(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); return publicTask(store.get(project, "task", id)); }
+    @PostMapping("/projects/{project}/tasks/{id}/cancel") public Map<String,Object> cancel(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); legacyAction(project,id); return publicTask(tasks.cancel(project, id)); }
+    @PostMapping("/projects/{project}/tasks/{id}/retry") public Map<String,Object> retry(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { owner(request, project); legacyAction(project,id); return publicTask(tasks.retry(project, id)); }
     @PostMapping("/projects/{project}/tasks/{id}/resume") public Map<String,Object> resume(HttpServletRequest request, @PathVariable String project, @PathVariable String id, @RequestBody Map<String,Object> body) {
         owner(request, project);
         var task = store.get(project, "task", id);
-        if (VerificationScopes.TASK.equals(task.get("type")) || "future".equals(task.get("type"))
+        if ("agent_plan".equals(task.get("type")) || VerificationScopes.TASK.equals(task.get("type")) || "future".equals(task.get("type"))
                 || stringList(task.get("plan")).contains("future") || stringList(map(task,"input").get("steps")).contains("future"))
             throw VerificationProblem.stale();
         if (!Boolean.TRUE.equals(body.get("confirmed"))) throw new IllegalArgumentException("请先确认补充后的任务范围");
         var input = new LinkedHashMap<>(map(body, "input"));
         if (VerificationScopes.isVerification(input) || VerificationScopes.isVerification(body))
             throw VerificationProblem.invalid("请从研究进展核验入口确认新的范围");
+        if ("reference_import".equals(task.get("type"))) {
+            operations.selectedReferences(project,input);
+            return tasks.resume(project,id,input);
+        }
         var versions = new LinkedHashMap<String,Object>();
         for (String paperId : ids(input)) versions.put(paperId, pin(store.get(project, "paper", paperId)));
         input.put("sourceVersions", versions);
         return tasks.resume(project, id, input);
     }
+    @GetMapping(value="/projects/{project}/tasks/{id}/answer-stream",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter answerStream(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+                                   @RequestParam(defaultValue="0") long after,
+                                   @RequestHeader(value="Last-Event-ID",required=false) Long previous) {
+        int user=owner(request,project);
+        var initial=store.get(project,"task",id);
+        if(!"ask".equals(initial.get("type")))throw new ResponseStatusException(HttpStatus.NOT_FOUND,"问答不存在");
+        long offset=Math.max(after,previous==null?0:previous);
+        if(after<0 || previous!=null && previous<0 || offset>((Number)initial.getOrDefault("answerSeq",0)).longValue())
+            throw VerificationProblem.invalid("增量序号超出范围");
+        AnswerJournal.after(initial,offset); // Reject a broken replay before committing SSE headers.
+        var stream=new SseEmitter(180000L);
+        var closed=new java.util.concurrent.atomic.AtomicBoolean();
+        stream.onCompletion(()->closed.set(true));
+        stream.onTimeout(()->closed.set(true));
+        stream.onError(ex->closed.set(true));
+        Thread.startVirtualThread(()->{
+            long cursor=offset;
+            try {
+                for(int cycle=0;!closed.get() && cycle<1600;cycle++){
+                    if(cycle%10==0){auth.requireActive(user);store.requireProject(project,user);}
+                    var row=store.get(project,"task",id);
+                    for(var event:AnswerJournal.after(row,cursor)){
+                        cursor=((Number)event.get("seq")).longValue();
+                        stream.send(SseEmitter.event().id(Long.toString(cursor)).name("answer").data(event));
+                    }
+                    if(Set.of("SUCCEEDED","PARTIAL","CANCELLED","FAILED").contains(row.get("status")))break;
+                    if(cycle%40==0)stream.send(SseEmitter.event().comment("waiting"));
+                    Thread.sleep(100);
+                }
+                stream.complete();
+            } catch(java.io.IOException disconnected){closed.set(true);}
+            catch(Exception ex){if(!closed.get())stream.completeWithError(ex);}
+        });
+        return stream;
+    }
+
     @GetMapping("/projects/{project}/tasks/{id}/events") public SseEmitter events(HttpServletRequest request, @PathVariable String project, @PathVariable String id) {
         int owner = owner(request, project); store.get(project, "task", id);
         var emitter = new SseEmitter(600000L);
@@ -296,7 +422,7 @@ public class ResearchController {
             try {
                 for (int i = 0; i < 600; i++) {
                     auth.requireActive(owner); store.requireProject(project, owner);
-                    var task = store.get(project, "task", id); emitter.send(SseEmitter.event().name("task").data(task));
+                    var task = publicTask(store.get(project, "task", id)); emitter.send(SseEmitter.event().name("task").data(task));
                     if (Set.of("SUCCEEDED", "FAILED", "PARTIAL", "CANCELLED").contains(task.get("status"))) { emitter.send(SseEmitter.event().name("done").data(task)); break; }
                     Thread.sleep(1000);
                 }
@@ -305,6 +431,64 @@ public class ResearchController {
         });
         return emitter;
     }
+    @PostMapping("/projects/{project}/runs/{id}/rerun/preview")
+    public Map<String,Object> previewRerun(HttpServletRequest request,@PathVariable String project,
+                                          @PathVariable String id,@RequestBody Map<String,Object> input) {
+        owner(request,project);
+        return verification.previewRerun(project,id,input);
+    }
+
+    @PostMapping("/projects/{project}/runs/{id}/rerun")
+    public ResponseEntity<Map<String,Object>> rerun(HttpServletRequest request,@PathVariable String project,
+                                                    @PathVariable String id,@RequestBody Map<String,Object> input) {
+        return ResponseEntity.accepted().body(verification.rerun(owner(request,project),project,id,
+                request.getHeader("Idempotency-Key"),input));
+    }
+
+    @GetMapping("/projects/{project}/runs/{id}/execution")
+    public Map<String,Object> execution(HttpServletRequest request,@PathVariable String project,@PathVariable String id) {
+        owner(request,project);
+        return verification.execution(project,id);
+    }
+
+    @PostMapping("/projects/{project}/runs/{id}/{action:resume|cancel|retry}")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Map<String,Object> act(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+                                  @PathVariable String action,@RequestBody Map<String,Object> input) {
+        return verification.act(owner(request,project),project,id,action,request.getHeader("Idempotency-Key"),input);
+    }
+
+    @GetMapping(value="/projects/{project}/runs/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter runEvents(HttpServletRequest request,@PathVariable String project,@PathVariable String id,
+            @RequestHeader(value="Last-Event-ID",defaultValue="0") long after) {
+        int user=owner(request,project);
+        verification.eventsAfter(project,id,after);
+        var stream=new SseEmitter(600000L);
+        var closed=new java.util.concurrent.atomic.AtomicBoolean();
+        stream.onCompletion(()->closed.set(true));
+        stream.onTimeout(()->closed.set(true));
+        stream.onError(ex->closed.set(true));
+        Thread.startVirtualThread(()->{
+            try {
+                long cursor=after;
+                for(int cycle=0;cycle<590 && !closed.get();cycle++) {
+                    auth.requireActive(user);
+                    store.requireProject(project,user);
+                    var state=store.get(project,"task",id);
+                    for(var event:verification.eventsAfter(project,id,cursor)) {
+                        cursor=((Number)event.get("seq")).longValue();
+                        stream.send(SseEmitter.event().id(Long.toString(cursor)).name(event.get("type").toString()).data(event));
+                    }
+                    if(Set.of("SUCCEEDED","PARTIAL","FAILED","CANCELLED").contains(state.get("status")))break;
+                    if(cycle%15==0)stream.send(SseEmitter.event().comment("keepalive"));
+                    Thread.sleep(1000);
+                }
+                stream.complete();
+            } catch(Exception ignored) {stream.complete();}
+        });
+        return stream;
+    }
+
     @PostMapping("/projects/{project}/claims")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String,Object> claim(HttpServletRequest request, @PathVariable String project,
@@ -337,6 +521,7 @@ public class ResearchController {
         if ("scope".equals(request.getParameter("include"))) return response;
         var view=new LinkedHashMap<>(response);
         view.remove("preparation");
+        view.remove("expiresAt");
         if (view.containsKey("runId"))
             view.keySet().retainAll(Set.of("runId","scopeId","attempt","planId","planRev","parentRunId",
                     "versions","status","lastSeq","stepId","decisions","externalCalls","warnings","waitingFor","artifactRev"));
@@ -374,20 +559,28 @@ public class ResearchController {
         return ResponseEntity.status(problem.status()).body(body);
     }
 
-    @GetMapping("/projects/{project}/subscriptions") public List<Map<String,Object>> subscriptions(HttpServletRequest request, @PathVariable String project) { owner(request, project); return store.list(project, "subscription"); }
+    @GetMapping("/projects/{project}/subscriptions") public List<Map<String,Object>> subscriptions(HttpServletRequest request, @PathVariable String project) { owner(request, project); return operations.subscriptions(project); }
     @PostMapping("/projects/{project}/subscriptions") public Map<String,Object> subscribe(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
         int owner = owner(request, project);
-        if (string(input, "query").isBlank() || string(input, "query").length() > 300) throw new IllegalArgumentException("请输入300字以内的订阅主题");
-        var data = new LinkedHashMap<String,Object>(); data.put("ownerId", owner); data.put("query", string(input, "query")); data.put("enabled", Boolean.TRUE.equals(input.get("enabled")));
+        String query = input.get("query") instanceof String value ? value.strip() : "";
+        if (query.isBlank() || query.codePointCount(0,query.length()) > 300)
+            throw new IllegalArgumentException("请输入 1–300 个字符的 arXiv 主题");
+        var data = new LinkedHashMap<String,Object>();
+        data.put("ownerId",owner); data.put("query",query); data.put("source","arxiv");
+        data.put("enabled",Boolean.TRUE.equals(input.getOrDefault("enabled",true)));
         return store.put(project, "subscription", null, data);
     }
     @PostMapping("/projects/{project}/subscriptions/{id}/refresh") public Map<String,Object> refresh(HttpServletRequest request, @PathVariable String project, @PathVariable String id) { return operations.refresh(project, owner(request, project), id); }
     @PostMapping("/projects/{project}/feedback") public Map<String,Object> feedback(HttpServletRequest request, @PathVariable String project, @RequestBody Map<String,Object> input) {
         owner(request, project);
-        int value = ((Number) input.getOrDefault("value", 0)).intValue();
-        if (Math.abs(value) != 1 || string(input, "paperKey").isBlank()) throw new IllegalArgumentException("反馈参数无效");
-        var previous = store.list(project, "feedback").stream().filter(f -> Objects.equals(f.get("paperKey"), input.get("paperKey"))).findFirst();
-        return store.put(project, "feedback", previous.map(f -> f.get("id").toString()).orElse(null), input);
+        if (!(input.get("value") instanceof Number value) || Math.abs(value.doubleValue()) != 1
+                || !(input.get("paperKey") instanceof String key) || key.isBlank())
+            throw new IllegalArgumentException("反馈参数无效");
+        synchronized (store) {
+            var previous = store.list(project, "feedback").stream().filter(f -> key.equals(f.get("paperKey"))).findFirst();
+            return store.put(project, "feedback", previous.map(f -> f.get("id").toString()).orElse(null),
+                    Map.of("paperKey",key,"value",value.intValue()));
+        }
     }
     @GetMapping("/projects/{project}/recommendations") public Map<String,Object> recommendations(HttpServletRequest request, @PathVariable String project) { owner(request, project); return operations.recommendations(project); }
     private int owner(HttpServletRequest request, String project) { int owner = auth.require(request); store.requireProject(project, owner); return owner; }

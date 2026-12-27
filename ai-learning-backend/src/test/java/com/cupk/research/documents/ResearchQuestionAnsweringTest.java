@@ -127,6 +127,7 @@ class ResearchQuestionAnsweringTest {
 
         assertEquals("PARTIAL", result.get("status"));
         assertEquals(List.of(v7), result.get("missingPaperIds"));
+        assertEquals(List.of(v7), result.get("failedPaperIds"));
         assertTrue(result.get("answer").toString().contains(V1_GPU));
         assertTrue(checks(result).stream().anyMatch(check -> "GENERATION_FAILED".equals(check.get("code"))));
         verify(model, times(2)).generate(anyString(), anyString());
@@ -163,6 +164,68 @@ class ResearchQuestionAnsweringTest {
         assertEquals("NO_EVIDENCE", result.get("status"));
         assertTrue(checks(result).stream().anyMatch(check -> "SOURCE_CHANGED".equals(check.get("code"))));
         verify(model, times(1)).generate(anyString(), anyString());
+    }
+
+    @Test void secondBlockAnchorsUseCodepointsAndFallbackIsVisible() throws Exception {
+        String id=paper("v1",3,"First paragraph.\n🚀 "+V1_GPU);
+        var item=store.get(project,"paper",id);
+        item.put("blocks",List.of(Map.of("id","source-block-3","page",3,"text","First paragraph."),
+                Map.of("id","second","page",3,"text","🚀 "+V1_GPU)));
+        store.put(project,"paper",id,item);
+        var chunk=store.list(project,"chunk").getFirst();
+        chunk.put("sourceBlockIds",List.of("source-block-3","second"));
+        store.put(project,"chunk",chunk.get("id").toString(),chunk);
+        when(model.embeddingConfigured()).thenReturn(true);
+        when(model.embed(anyList())).thenThrow(new IllegalStateException("unavailable"));
+        when(model.generate(anyString(),anyString())).thenReturn(claim("使用8块NVIDIA P100 GPU",1,V1_GPU));
+        var result=documents.ask(project,List.of(id),"What GPU hardware was used for training?");
+        assertEquals("KEYWORD",result.get("actualMode"));
+        assertFalse(((List<?>)result.get("retrievalWarnings")).isEmpty());
+        assertEquals(List.of(id),result.get("hitPaperIds"));
+        assertEquals(List.of(id),result.get("supportedPaperIds"));
+        var check=checks(result).stream().filter(v->Boolean.TRUE.equals(v.get("accepted"))).findFirst().orElseThrow();
+        var anchor=(Map<?,?>)check.get("anchor");
+        assertEquals("second",anchor.get("blockId"));
+        assertEquals(2,anchor.get("start"));
+        assertEquals(2+V1_GPU.length(),anchor.get("end"));
+        assertEquals(true,check.get("adoptable"));
+    }
+
+    @Test void failedPaperAndNoSearchHitRemainDistinct() throws Exception {
+        String a=paper("v1",1,"First paper about fish population.");
+        String b=paper("v2",2,V1_GPU);
+        var failed=store.get(project,"paper",b);failed.put("status","FAILED");
+        store.put(project,"paper",b,failed);
+        var result=documents.ask(project,List.of(a,b),"Which P100 GPUs?");
+        assertEquals(List.of(b),result.get("failedPaperIds"));
+        assertEquals(List.of(),result.get("hitPaperIds"));
+        assertEquals(List.of(),result.get("supportedPaperIds"));
+        verify(model,never()).generate(anyString(),anyString());
+    }
+
+    @Test void hardwareCountsAreNotEvidenceOfProcurementCost() throws Exception {
+        String id=paper("v1",7,V1_GPU);
+        when(model.generate(anyString(),anyString())).thenReturn(claim("训练使用8张P100 GPU",1,V1_GPU));
+        var result=documents.ask(project,List.of(id),"训练用 GPU 的采购价格是多少钱？");
+        assertEquals("NO_EVIDENCE",result.get("status"));
+        assertEquals(List.of(id),result.get("hitPaperIds"),"retrieved hardware is a hit even when it does not support a price");
+        assertEquals(List.of(),result.get("supportedPaperIds"));
+        assertTrue(checks(result).stream().anyMatch(c->"PRICE_NOT_SUPPORTED".equals(c.get("code"))));
+        assertTrue(checks(result).stream().noneMatch(c->Boolean.TRUE.equals(c.get("accepted"))));
+    }
+
+    @Test void actualGpuPurchaseAmountCanBeReported() throws Exception {
+        String original="The purchase price of the GPU was 800 USD.";
+        String id=paper("v1",7,original);
+        when(model.generate(anyString(),anyString())).thenReturn(claim(original,1,original));
+        assertEquals("ANSWERED",documents.ask(project,List.of(id),"What was the GPU purchase price?").get("status"));
+    }
+
+    @Test void duplicateOrOversizedQuestionsAreRejectedBeforeRetrieval() {
+        String id=paper("v1",1,V1_GPU);
+        assertThrows(IllegalArgumentException.class,()->documents.ask(project,List.of(id,id),"GPU"));
+        assertThrows(IllegalArgumentException.class,()->documents.ask(project,List.of(id),"a".repeat(4001)));
+        assertThrows(IllegalArgumentException.class,()->documents.ask(project,List.of(id),"  "));
     }
 
     private String paper(String version, int page, String text) {

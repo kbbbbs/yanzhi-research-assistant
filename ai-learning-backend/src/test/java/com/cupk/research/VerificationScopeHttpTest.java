@@ -18,6 +18,59 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 
 class VerificationScopeHttpTest extends VerificationHttpFixture {
+    @Test void referenceTranslationIsFrozenPerAnchorButCannotSupplyEvidence() throws Exception {
+        var input=new LinkedHashMap<>(question(original));
+        String translation="图像实验采用局部注意力，实测 NLL 为 3.00 bits/dim。";
+        var anchor=new LinkedHashMap<String,Object>(Map.of("versionId",original.get("id"),"parseRev",1,
+                "blockId","b","page",1,"start",1,"end",1+quote.codePointCount(0,quote.length())));
+        anchor.put("translation",translation);
+        input.put("origins",List.of(anchor));
+        input.put("text","改写的问题");
+        var claim=send(owner,"/claims","translated",input,201);
+        assertEquals(quote,claim.at("/quotes/0").asText());
+        var ref=Map.<String,Object>of("claimId",claim.path("claimId").asText(),"claimRev",1);
+        var run=runUntilDone(enginePreview(List.of(ref),List.of(original)));
+        var evidence=finals(run,"INSUFFICIENT").getFirst().path("evidenceIds");
+        assertFalse(evidence.isEmpty());
+        var response=http.perform(get(root+"/evidence/"+evidence.get(0).asText())
+                .header("Authorization",owner)).andReturn().getResponse();
+        assertEquals(200,response.getStatus());
+        var source=json.readTree(response.getContentAsByteArray());
+        assertEquals(quote,source.path("quote").asText());
+        assertFalse(source.path("anchor").has("translation"));
+        assertFalse(source.toString().contains(translation));
+        assertFalse(run.path("decisions").toString().contains(translation));
+        input.put("previous",ref);
+        anchor.put("translation","修正译文");
+        send(owner,"/claims","updated-translation",input,201);
+        var frozen=readRun(run.path("runId").asText()).at("/origins/0");
+        assertEquals("改写的问题",frozen.path("text").asText());
+        assertEquals(quote,frozen.at("/origins/0/quote").asText());
+        assertEquals(translation,frozen.at("/origins/0/translation").asText());
+        input.remove("previous");
+        anchor.put("translation","🌐".repeat(4001));
+        send(owner,"/claims","oversized-translation",input,422);
+        anchor.put("translation",Map.of("quote","伪原文"));
+        send(owner,"/claims","invalid-translation",input,422);
+        anchor.put("translation",translation);
+        anchor.put("quote","伪原文");
+        send(owner,"/claims","forged-quote",input,422);
+        input.put("origins",List.of(Map.of("translation",translation)));
+        send(owner,"/claims","translation-only",input,422);
+    }
+
+    @Test void theoreticalEfficiencyRequiresManualReviewEvenWithEmpiricalResults() throws Exception {
+        var d0=fixture("D06/D0");
+        var theory=register(d0,quote,"EFFICIENCY","ANY",
+                Map.of("object","图像建模","method","局部注意力","efficiencyType","THEORY"));
+        var preview=enginePreview(List.of(theory),List.of(d0,fixture("D06/D1")));
+        assertTrue(preview.path("warnings").toString().contains("理论复杂度"));
+        assertTrue(preview.path("warnings").toString().contains("人工复核"));
+        var run=runUntilDone(preview);
+        assertEquals(preview.path("warnings"),run.path("warnings"));
+        assertFalse(finals(run,"INSUFFICIENT").getFirst().path("adoptable").asBoolean(true));
+    }
+
     @Test void expandedSnapshotRestoresFrozenQuestionsWithoutInternalSourceFields() throws Exception {
         var first=claim();
         var run=runUntilDone(enginePreview(List.of(first),List.of(original)));

@@ -1,5 +1,5 @@
 """Check multipart accounting and PDF fixtures without uploading papers or starting a service."""
-import io
+from types import SimpleNamespace
 from pathlib import Path
 import sys
 import tempfile
@@ -10,6 +10,19 @@ import upload_limits
 
 
 class LimitsTest(unittest.TestCase):
+    def test_decimal_batch_limit_includes_headers_even_when_payloads_alone_fit(self):
+        self.assertEqual(upload_limits.LIMIT, 500_000_000)
+        self.assertEqual(upload_limits.MIB, 1_048_576)
+        def sized(n):
+            return SimpleNamespace(stat=lambda: SimpleNamespace(st_size=n))
+        parts = [("v1.pdf", sized(200 * upload_limits.MIB)),
+                 ("v7.pdf", sized(200 * upload_limits.MIB))]
+        room = upload_limits.LIMIT - upload_limits.wire_size(parts + [("extra.pdf", sized(0))])
+        for extra in (0, 1):
+            batch = parts + [("extra.pdf", sized(room + extra))]
+            self.assertLess(sum(p.stat().st_size for _, p in batch), 500_000_000)
+            self.assertEqual(upload_limits.wire_size(batch), 500_000_000 + extra)
+
     def test_exact_entity_bytes_include_every_header_boundary_and_payload(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -15,6 +15,8 @@ final class VerificationVerdicts {
             Map.entry("DATE_UNKNOWN","核对原始问题和实验的公开时间"),
             Map.entry("SOURCE_INVALID","补齐原始来源并核对原文位置"),
             Map.entry("PAGE_FAILED","检查缺页与文字识别结果"),
+            Map.entry("PAGE_TIMEOUT","关键页读取超时，重试时仅补核受影响的命题"),
+            Map.entry("BATCH_FAILED","批次读取暂时失败，请重试补核未读版本"),
             Map.entry("IDENTITY_UNCERTAIN","确认候选与原论文的研究归属"),
             Map.entry("VERSION_DISAGREEMENT","核对同一研究不同版本的结果变化"),
             Map.entry("NO_DIRECT","补充能够直接核对命题的原文或实验结果"),
@@ -25,6 +27,13 @@ final class VerificationVerdicts {
             Map.entry("DIRECT_COUNTER","检查反证，必要时另拟命题再核验"));
 
     static Map<String,Object> decide(String scopeId,Map<String,Object> claim,List<Map<String,Object>> rows,String stage) {
+        return decide(scopeId,claim,rows,stage,null);
+    }
+
+    // A neutral new row still contributes to coverage. Reissue the sentence and
+    // its scope-bound ID only after verifying all evidence in the expanded scope.
+    static Map<String,Object> decide(String scopeId,Map<String,Object> claim,List<Map<String,Object>> rows,
+                                     String stage,Map<String,Object> retained) {
         var checks=new ArrayList<Map<String,Object>>();
         var evidence=new LinkedHashSet<String>();
         var supporters=new LinkedHashSet<String>();
@@ -35,7 +44,8 @@ final class VerificationVerdicts {
         var blockers=new LinkedHashSet<String>();
         var reasons=new LinkedHashSet<String>();
         int checked=0;
-        boolean mismatch=false, baselineMissing=false, invalid=false, missingOrigin=false;
+        boolean mismatch=false, baselineMissing=false, invalid=false;
+        String missingOrigin=null;
         for (var row:rows) {
             String id=row.get("versionId").toString(), work=row.get("workId").toString();
             var signals=stringList(row.get("signals"));
@@ -44,7 +54,7 @@ final class VerificationVerdicts {
             boolean direct=signals.contains("FOR") || signals.contains("AGAINST");
             boolean valid=!direct || !ids.isEmpty();
             boolean complete=valid && Boolean.TRUE.equals(row.get("checked"));
-            missingOrigin|=Boolean.TRUE.equals(row.get("originUnavailable"));
+            if(Boolean.TRUE.equals(row.get("originUnavailable")))missingOrigin=reason;
             if (!valid) { invalid=true; reason="SOURCE_INVALID"; }
             checks.add(Map.of("versionId",id,"checked",complete,"reason",reason,"evidenceIds",ids));
             evidence.addAll(ids);
@@ -90,7 +100,9 @@ final class VerificationVerdicts {
         boolean versionConflict=!Collections.disjoint(supporters,opponents);
         Outcome outcome;
         if(invalid) outcome=new Outcome("PENDING","SOURCE_INVALID");
-        else if(missingOrigin) outcome=new Outcome("PENDING","PAGE_FAILED");
+        else if(retained!=null && checked==rows.size())
+            outcome=new Outcome(retained.get("verdict").toString(),stringList(retained.get("reasonCodes")).getFirst());
+        else if(missingOrigin!=null) outcome=new Outcome("PENDING",missingOrigin);
         else if(universal && !opponents.isEmpty()) outcome=new Outcome("REFUTED","DIRECT_COUNTER");
         else if(!blockers.isEmpty() && !anyExample) outcome=new Outcome("PENDING",blockers.getFirst());
         else if(versionConflict && !anyExample) outcome=new Outcome("PENDING","VERSION_DISAGREEMENT");

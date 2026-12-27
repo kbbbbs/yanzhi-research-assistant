@@ -23,6 +23,14 @@ public final class LocalEvidence {
             + "|\\b(?:future work|propos(?:e|ed) to|plan(?:ned)? to|aim to|intend to|will (?:study|test|evaluate)|"
             + "expected|previous (?:studies|work)|prior work|reported by|et al\\.|not (?:tested|evaluated|measured|reported)|"
             + "no experiments?|did not|do not|never tested|hypothesize|remains open)\\b");
+    // For EXISTS, scope non-use to the named method. No improvement still implies
+    // an experiment if that method has its own measured result.
+    private static final Pattern NEGATED_USE=rx("(?:不|未|没(?:有)?)(?:曾|能|再|被|实际|直接|真正|明确)*(?:采用|使用|启用|应用|引入|选用|包含|用到|用|含|带)"
+            +"|\\b(?:without|(?:did not|do not|does not|never) (?:use|adopt|include|implement|employ)"
+            +"|(?:not|never) (?:using|adopting|including|implementing|employing)"
+            +"|(?:(?:was|is|were) )?(?:not|never) (?:used|adopted|included|implemented|employed))\\b");
+    private static final Pattern ABSENT_METHOD=rx("(?:无|没有|非|\\b(?:no(?:\\s+form\\s+of)?|not|non))\\s*$");
+    private static final Pattern NO_GAIN=rx("\\b(?:did|do) not (?:improve|outperform|reduce|increase|decrease)\\b");
     // Identifying a citation and attributing an observation are different tests.
     // Only an explicit local experiment can disambiguate a method citation.
     private static final String NUMERIC_CITE="[\\[［]\\s*\\d+(?:\\s*[,，、–—-]\\s*\\d+)*\\s*[\\]］]";
@@ -109,9 +117,15 @@ public final class LocalEvidence {
         };
     }
 
+    // A word boundary alone also matches the tail of “non-local attention”.
+    private static final Pattern LOCAL_ATTENTION=rx("(?<!非)局部(?:自)?注意力|(?<![-‐‑‒–—−])\\blocal\\s+(?:self[- ])?attention\\b");
+    private static Pattern methodTerm(String method) {
+        return Set.of("局部注意力","local attention").contains(method.toLowerCase(Locale.ROOT))
+                ? LOCAL_ATTENTION : term(method);
+    }
+
     private static boolean methodMatches(String text,String method) {
-        return contains(text,method) || (Set.of("局部注意力","local attention").contains(method.toLowerCase(Locale.ROOT))
-                && rx("局部(?:自)?注意力|\\blocal (?:self[- ])?attention\\b").matcher(text).find());
+        return !method.isBlank() && methodTerm(method).matcher(text).find();
     }
 
     private static String first(Pattern pattern,String text) {
@@ -138,7 +152,8 @@ public final class LocalEvidence {
     private static boolean usableContext(String previous,String current) {
         // Suppress modality bleed. A method description may supply the setting
         // of the following result, never a missing result or baseline value.
-        if(previous.length()>1600 || EXCLUDE.matcher(previous).find() || hasMetricAndNumber(previous)) return false;
+        // The caller only retains a previous span after its exclusion checks.
+        if(previous.length()>1600 || hasMetricAndNumber(previous)) return false;
         for(Pattern modality:List.of(IMAGE,AUDIO,VIDEO))
             if(modality.matcher(current).find() && !modality.matcher(previous).find()) return false;
         return true;
@@ -157,9 +172,14 @@ public final class LocalEvidence {
     }
 
     private static String exclusion(Span span) {
+        return exclusion(span,false);
+    }
+
+    private static String exclusion(Span span,boolean existence) {
         String text=span.quote();
         if(span.background || SECONDARY.matcher(text).find())return "REFERENCE_ONLY";
-        if(EXCLUDE.matcher(text).find())return "EXCLUDED_INTENT";
+        String intent=existence ? NO_GAIN.matcher(NEGATED_USE.matcher(text).replaceAll(" ")).replaceAll(" ") : text;
+        if(EXCLUDE.matcher(intent).find() || !existence && NEGATED_USE.matcher(text).find())return "EXCLUDED_INTENT";
         var citation=CITATION.matcher(text);
         if(citation.find() && (!OWN_MEASUREMENT.matcher(text).find() || citation.find()))return "REFERENCE_ONLY";
         return "";
@@ -236,7 +256,7 @@ public final class LocalEvidence {
                     previous=null;
                     continue;
                 }
-                String excluded=exclusion(current);
+                String excluded=exclusion(current,type.equals("EXISTS"));
                 if(current.unverified)excluded="TABLE_REVIEW_REQUIRED";
                 if(peak && excluded.isEmpty()){
                     String match=get(claim,"text").contains("显存") || get(c,"metric").contains("显存")
@@ -471,7 +491,8 @@ public final class LocalEvidence {
             String work=get(c,"workType");
             if(!Set.of("实验","实验报告","experiment","experiments","empirical","实证","实证实验").contains(work.toLowerCase(Locale.ROOT)))
                 return mark(result,"CONTEXT","WORK_TYPE_NOT_VERIFIED","LIMITATION");
-            if(!REPORTED.matcher(text).find() || !hasResult(row))return mark(result,"CONTEXT","NO_DIRECT","LIMITATION");
+            if(!REPORTED.matcher(text).find() || !hasResult(text,text.length()-row.length(),c))
+                return mark(result,"CONTEXT","NO_DIRECT","LIMITATION");
             actual.put("workType",work);
             result.put("observation",object+"的"+method+"实验已有报告。");
             return mark(result,"FOR","DIRECT_SUPPORT","EXPERIMENT");
@@ -546,21 +567,75 @@ public final class LocalEvidence {
         return String.join(" / ",parts);
     }
 
-    private static boolean hasResult(String text) {
-        Matcher metric=METRICS.matcher(text);
-        while(metric.find()) {
-            int from=metric.end();
-            var values=MEASURE.matcher(text).region(from,Math.min(from+70,text.length()));
-            if(!values.find())continue;
-            String gap=text.substring(from,values.start());
-            if(gap.matches(".*[。；！？;].*") || gap.matches(".*(?:含|样本|images|samples).*"))continue;
-            if(PREDICATE.matcher(gap).matches() || hasValueVerb(gap))return true;
-        }
-        return false;
+    private static final Pattern END_RESULT=rx("[。；！？;!?]|\\.(?=\\s|$)");
+    private static final Pattern CLAUSE=rx("[,，。；！？;!?]|\\.(?=\\s|$)|而(?=采用|使用|启用|改用)");
+    // An ablated component must not inherit the score of the model tested without it.
+    private static final Pattern ABLATED=rx("(?:被|已)?(?:禁用|移除|去掉|关闭|剔除|排除)"
+            +"|\\b(?:(?:was|were|is)\\s+)?(?:disabl|remov|exclud)(?:e[ds]?|ing)\\b");
+    private static final Pattern MENTION_ONLY=rx("讨论|提及|设想|提到|\\b(?:mention|discuss|consider)(?:ed|s)?\\b");
+    private static final Pattern MODEL_ALIAS=rx("^\\s*的\\s*[a-z][a-z0-9_-]*\\s+(?=为|达到|取得|[:=：])");
+    // Only transparent setup words can connect a method to an unnamed result.
+    // An unrecognized intervening subject requires review, even if a value exists.
+    private static final Pattern SETUP_WORD=rx("(?:[\\s,，。.:：]|的|方法|模型|独立|完成|开展|进行|使用|网络|图像|音频|视频|声音|"
+            +"建模|分类|分割|实验|实测|测得|测量|评测|测试集?|验证集?|结果|平均|绝对|含|每段|时长|"
+            +"\\d+\\s*(?:段|幅|张|个|样本|秒|毫秒|像素)|宽|方形块|"
+            +"\\b(?:for|on|in|the|a|an|with|image|audio|video|model(?:ing|ling)?|experiments?|test|set|"
+            +"evaluation|measured|achieved|obtained|results?|average)\\b)++");
+    private static final Pattern LOCAL_MODEL=rx("\\blocal[-_]\\w+\\b");
+
+    private static boolean affirmed(String text,int start,int end) {
+        int left=Math.max(0,start-80);
+        var breaks=CLAUSE.matcher(text).region(left,start);
+        while(breaks.find())left=breaks.end();
+        String before=text.substring(left,start);
+        if(NEGATED_USE.matcher(before).find() || ABLATED.matcher(before).find() || ABSENT_METHOD.matcher(before).find()
+                || MENTION_ONLY.matcher(before).find())return false;
+        String after=text.substring(end,Math.min(text.length(),end+50)).stripLeading();
+        return !NEGATED_USE.matcher(after).lookingAt() && !ABLATED.matcher(after).lookingAt();
     }
 
-    private static boolean hasValueVerb(String gap) {
-        return gap.matches("(?i).*(?:为|[:=：]|达到|取得|得分|测得|\\bis|\\bwas|\\bof)\\s*");
+    private static boolean describesMeasurement(String bridge,Map<?,?> c,Pattern method) {
+        if(bridge.isBlank())return true;
+        for(String field:List.of("object","dataset","split","configuration")) {
+            String value=get(c,field);
+            if(!value.isBlank())bridge=term(value).matcher(bridge).replaceAll(" ");
+        }
+        if(method==LOCAL_ATTENTION)bridge=LOCAL_MODEL.matcher(bridge).replaceAll(" ");
+        return SETUP_WORD.matcher(bridge).matches();
+    }
+
+    private static boolean hasResult(String text,int rowStart,Map<?,?> c) {
+        if(get(c,"method").isBlank())return false;
+        Pattern method=methodTerm(get(c,"method"));
+        Matcher metric=METRICS.matcher(text).region(rowStart,text.length());
+        while(metric.find()) {
+            int from=metric.end(), limit=Math.min(from+180,text.length());
+            var stop=END_RESULT.matcher(text).region(from,limit);
+            if(stop.find())limit=stop.start();
+            var next=METRICS.matcher(text).region(from,limit);
+            if(next.find())limit=next.start();
+            var values=MEASURE.matcher(text).region(from,limit).useTransparentBounds(true);
+            if(!values.find())continue;
+            // A leading method may own a bare metric but not another model's score.
+            if(PREDICATE.matcher(text.substring(from,values.start())).matches()) {
+                var names=method.matcher(text).region(Math.max(0,metric.start()-180),metric.start()).useTransparentBounds(true);
+                while(names.find())if(affirmed(text,names.start(),names.end())
+                        && describesMeasurement(text.substring(names.end(),metric.start()),c,method))return true;
+            }
+            // In a comparison, each number must belong to its own subject. The
+            // first number after a shared metric is often the baseline's value.
+            int left=from;
+            do {
+                var names=method.matcher(text).region(left,values.start()).useTransparentBounds(true);
+                while(names.find()) {
+                    if(!affirmed(text,names.start(),names.end()))continue;
+                    String predicate=MODEL_ALIAS.matcher(text.substring(names.end(),values.start())).replaceFirst("");
+                    if(PREDICATE.matcher(predicate).matches())return true;
+                }
+                left=values.end();
+            } while(values.find());
+        }
+        return false;
     }
 
     /** Bind a number to its local subject, never to a different method in the same paragraph. */

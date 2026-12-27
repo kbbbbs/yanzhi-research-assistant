@@ -94,6 +94,12 @@ final class FrozenSources {
                 "pageStatusKnown",!pages.isEmpty() && !pages.containsValue("UNKNOWN"));
     }
 
+    record Current(Map<String,Object> pin,String fingerprint,String title) {}
+    Current inspect(String project,String id) {
+        var paper=current(project,id,false);
+        return new Current(pin(paper),fingerprint(paper),Objects.toString(paper.get("title"),id));
+    }
+
     Manifest freeze(String project, List<Map<String,Object>> requested, Map<String,Object> previous) {
         if (requested.isEmpty() || requested.size() > 100) throw invalid("请选择 1–100 份文献版本");
         var pins = new ArrayList<Map<String,Object>>();

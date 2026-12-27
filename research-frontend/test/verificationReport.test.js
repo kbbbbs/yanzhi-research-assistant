@@ -2,6 +2,28 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { verificationReport } from "../src/verificationReport.js";
 
+test("the report lists only missing frozen versions by batch and drops the warning after recovery", async () => {
+  const versions = Array.from({ length: 100 }, (_, i) => ({ versionId: "B" + String(i + 1).padStart(3, "0") }));
+  const batches = [1, 2, 3, 4].map(batch => ({
+    batch, versionIds: versions.slice(30 * (batch - 1), 30 * batch).map(v => v.versionId),
+  }));
+  const run = {
+    runId: "run", scopeId: "scope", status: "PARTIAL", versions, batches,
+    preparation: versions.map(({ versionId }) => ({ versionId, title: versionId + ".txt" })),
+    missingVersionIds: batches[2].versionIds,
+  };
+  const render = () => verificationReport(run, () => assert.fail("no evidence expected"), () => true);
+  const failed = (await render()).split("## 未加载的文献版本")[1]?.split("## ")[0];
+  assert.ok(failed?.includes("第 3 批") && failed.includes("30 份"));
+  for (const id of batches[2].versionIds) assert.ok(failed.includes(id + ".txt"), id);
+  for (const id of ["B031", "B060", "B091", "B100"]) assert.ok(!failed.includes(id));
+  run.missingVersionIds = ["foreign"];
+  await assert.rejects(render(), /冻结范围/);
+  run.missingVersionIds = [];
+  run.status = "SUCCEEDED";
+  assert.ok(!(await render()).includes("## 未加载的文献版本"));
+});
+
 test("a verification download binds its origins, evidence and both stages to the displayed snapshot", async () => {
   const a = { versionId: "edition-A", parseRev: 2, page: 3, blockId: "block1", start: 2, end: 7 };
   const run = {

@@ -18,13 +18,25 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 
 @SpringBootTest(classes=ResearchApplication.class, properties={
-        "spring.config.name=application-research", "spring.datasource.url=jdbc:h2:mem:v11scope;MODE=MySQL;DB_CLOSE_DELAY=-1",
+        // These synthetic HTTP fixtures must not inherit a workstation's live model settings.
+        "runtime.models.generation.enabled=false", "runtime.models.planning.enabled=false",
+        "runtime.models.embedding.enabled=false", "runtime.models.ocr.enabled=false",
+        "spring.config.name=application-research",
         "spring.sql.init.mode=never","spring.ai.openai.api-key=NOT_CONFIGURED",
         "research.jwt-secret=scope-local-test-only-secret-longer-than-thirty-two",
-        "research.bootstrap-password=fixture-only", "research.storage=target/v11-test/files",
+        "research.bootstrap-password=fixture-only",
         "research.grobid-url=", "research.future.external-search=true"})
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 abstract class VerificationHttpFixture {
+    // Each cached Spring context runs its own scheduler. A shared database lets a
+    // worker with different mocks or grants claim a neighbour's queued tasks.
+    @org.springframework.test.context.DynamicPropertySource
+    static void isolatedWorkerState(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        String scope = "v11scope-" + java.util.UUID.randomUUID();
+        registry.add("spring.datasource.url", () -> "jdbc:h2:mem:" + scope + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
+        registry.add("research.storage", () -> "target/v11-test/" + scope + "/files");
+    }
+
     @Autowired MockMvc http;
     @Autowired ObjectMapper json;
     @Autowired ResearchStore store;

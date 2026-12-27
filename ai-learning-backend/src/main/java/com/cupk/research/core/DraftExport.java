@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 final class DraftExport {
     private DraftExport() {}
 
-    private record Paragraph(String id, String text, List<Integer> numbers, String reviewReason) {}
+    private record Paragraph(String id, String text, boolean caption, List<Integer> numbers, String reviewReason, Map<String,Object> figure) {}
     private record Reference(int number, List<Map<String,Object>> excerpts) {}
     private record Selection(List<Paragraph> included, List<Map<String,String>> excluded,
                              Map<String,Reference> works, boolean hasBody) {}
@@ -51,10 +51,32 @@ final class DraftExport {
             }
             String reason = work && "INVALIDATED".equals(status)
                     ? value(DraftProof.reviewIssue(line), "message") : "";
-            included.add(new Paragraph(id,text,List.copyOf(cites),reason));
+            included.add(new Paragraph(id,text,"CAPTION".equals(line.get("kind")),List.copyOf(cites),reason,ResearchOperations.map(line,"figure")));
             if ("BODY".equals(line.getOrDefault("kind","BODY"))) hasBody = true;
         }
         return new Selection(included,List.copyOf(excluded),works,hasBody);
+    }
+
+    /** Live editor and snapshots use the renderer's exact first-citation order and evidence filter. */
+    static List<Map<String,Object>> bibliography(List<Map<String,Object>> lines) {
+        var result=new ArrayList<Map<String,Object>>();
+        select(lines,"WORK").works().forEach((work,reference)->{
+            var first=reference.excerpts().getFirst();
+            var title=value(first,"title");
+            if(title.isBlank())title=Objects.toString(first.get("filename"),work);
+            var locations=new ArrayList<Map<String,Object>>();
+            for(var source:reference.excerpts()){
+                var location=new LinkedHashMap<String,Object>();
+                var anchor=(Map<?,?>)source.get("anchor");
+                for(String key:List.of("versionId","parseRev","blockId","page","start","end","cell"))
+                    if(anchor.get(key)!=null)location.put(key,anchor.get(key));
+                location.put("evidenceId",source.get("evidenceId"));
+                location.put("quote",source.get("quote"));
+                locations.add(location);
+            }
+            result.add(Map.of("workId",work,"title",title,"locations",locations));
+        });
+        return List.copyOf(result);
     }
 
     private static String value(Map<?,?> row, String key) {
@@ -97,12 +119,19 @@ final class DraftExport {
     }
 
     static String markdown(String title, String scopeId, List<Map<String,Object>> lines, String mode) {
+        return markdown(title,scopeId,lines,mode,figure->"");
+    }
+
+    static String markdown(String title,String scopeId,List<Map<String,Object>> lines,String mode,
+                           java.util.function.Function<Map<String,Object>,String> image) {
         var selection = select(lines,mode);
         if (!selection.hasBody()) throw new IllegalArgumentException("没有可导出的正文");
         var out = new StringBuilder("# ").append(plain(title)).append("\n\n");
         out.append("WORK".equals(mode) ? "工作稿" : "核验稿").append(" · 范围 ").append(plain(scopeId)).append("\n\n");
         for (var paragraph : selection.included()) {
+            if (!paragraph.figure().isEmpty()) out.append(image.apply(paragraph.figure()));
             if (paragraph.numbers().isEmpty()) out.append("**【待核】** ");
+            if (paragraph.caption()) out.append("**【图注】** ");
             out.append(plain(paragraph.text()));
             for (int n : paragraph.numbers()) out.append(" [").append(n).append(']');
             out.append("\n\n");

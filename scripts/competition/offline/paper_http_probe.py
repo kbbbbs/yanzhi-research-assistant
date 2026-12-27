@@ -198,7 +198,11 @@ def check_real_scope(project, owner, other, report):
         final = [d for d in snap["decisions"] if d["stage"] == "FINAL"]
         verdicts = [d["verdict"] for d in final]
         proof[tag] = dict(runId=snap["runId"], scopeId=snap["scopeId"], verdicts=verdicts,
-                          checked=[d["checkedCount"] for d in final], calls=snap["externalCalls"])
+                          parentRunId=snap.get("parentRunId"), adoptable=[d["adoptable"] for d in final],
+                          versions=[{k:v[k] for k in ("workId","versionId","parseRev","sha256")}
+                                    for v in snap["versions"]],
+                          checked=[d["checkedCount"] for d in final], calls=snap["externalCalls"],
+                          originals=[v["sha256"] for v in snap["versions"]])
         checkpoint(report, "real papers " + tag)
         expect(snap["status"] == "SUCCEEDED" and verdicts == [
             "SUPPORTED" if tag == "B" else "INSUFFICIENT","INSUFFICIENT","INSUFFICIENT"] and
@@ -223,6 +227,7 @@ def check_real_scope(project, owner, other, report):
     file = ok("GET", download, owner)
     expect(d["sentence"] in file.decode("utf-8") and api("GET", download, other)[0] == 404,
            "verified download or ticket account isolation")
+    Path("/results/real-B.md").write_bytes(file)
     proof["writing"] = dict(bRevision=written["draftRev"], cStatus=code, cUnchanged=True,
                             foreignEvidence=404, foreignTicket=404, markdownSha256=hashlib.sha256(file).hexdigest())
     early_path = project + "/papers/" + early["id"]
@@ -247,6 +252,24 @@ def check_real_scope(project, owner, other, report):
            "changing preferred edition modified the historical run")
     proof["preference"] = dict(fromVersion=late["id"], toVersion=early["id"], preservedRun=b["runId"],
                                staleUpdate=stale, originalHashes=[old_late["sha256"], old_early["sha256"]])
+    return history, bpath, ok("GET", bpath, owner), file
+
+
+def check_restart(project, owner, other, report, state):
+    history, draft, original, file = state
+    for snap in history:
+        uri = project + "/runs/" + snap["runId"] + "?include=scope"
+        current = ok("GET", uri, owner)
+        expect(current.get("parentRunId")==snap.get("parentRunId") and all(current[key] == snap[key] for key in
+                   ("runId","scopeId","versions","decisions","artifactRev","externalCalls")),
+               "scope changed after restart")
+        expect(api("GET",uri,other)[0] == 404, "foreign scope readable after restart")
+    expect(api("GET",draft,other)[0]==404 and ok("GET",draft,owner)==original, "draft changed after restart")
+    check = ok("POST", draft+"/preflight",owner,operation=True,
+               data={"draftRev":original["draftRev"],"mode":"VERIFIED"})
+    again = ok("GET",draft+"/exports/"+check["ticket"],owner)
+    expect(again==file,"verified export changed after restart")
+    report["realHTTP"]["restart"]=dict(unchanged=list("ABC"),sameDraft=True,sameExport=True,foreignDraft=404)
 
 
 def run(work, report):
@@ -267,6 +290,10 @@ def run(work, report):
                RESEARCH_BIND="127.0.0.1", RESEARCH_BOOTSTRAP_PASSWORD=pw, RESEARCH_JWT_SECRET=secrets.token_hex(32),
                GROBID_URL="", RESEARCH_OCR_POLICY="native-first", RESEARCH_TABLE_WORKER="/inputs/research-worker/pdf_tables.py",
                MPLCONFIGDIR=str(work/"matplotlib"))
+    if sys.argv[1:]==["--real-default"]:
+        # Exercise the application default, without injecting an override.
+        del env["RESEARCH_OCR_POLICY"]
+    report["ocrPolicy"] = env.get("RESEARCH_OCR_POLICY","auto")
     checkpoint(report, "startup")
     proc = serve(work, cp, env)
     try:
@@ -298,9 +325,14 @@ def run(work, report):
             upload_limits.run(work, project, owner, api, ok, expect, report, checkpoint)
             report.update(stage="complete", status="PASS")
             return
-        if sys.argv[1:] == ["--real-scope"]:
+        if sys.argv[1:] in (["--real-scope"],["--real-default"]):
             checkpoint(report, "real paper uptake")
-            check_real_scope(project, owner, other, report)
+            state = check_real_scope(project, owner, other, report)
+            checkpoint(report, "real paper restart")
+            stop(proc)
+            accept.check_isolation()
+            proc = serve(work, cp, env)
+            check_restart(project, owner, other, report, state)
             report.update(stage="complete", status="PASS")
             return
         checkpoint(report, "mixed and scanned paper")

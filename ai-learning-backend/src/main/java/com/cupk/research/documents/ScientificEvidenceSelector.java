@@ -14,6 +14,11 @@ final class ScientificEvidenceSelector {
         if(query.matches("(?s).*(?:adam|optimi[sz]|learning\\s+rate|优化器|学习率).*"))
             facets.add("adam optimizer beta learning rate 优化器 学习率");
         var selected=new LinkedHashMap<String,Map<String,Object>>();
+        var lookup=ScientificLookup.parse(question);
+        if(lookup!=null)for(var hit:ranked){
+            if(selected.size()>=limit)break;
+            if(lookup.matches(hit))selected.putIfAbsent(hit.get("id").toString(),hit);
+        }
         var factual=ranked.stream().filter(hit->!"reference".equals(hit.get("type"))).toList();
         var texts=factual.stream().map(hit->Objects.toString(hit.get("text"),"")).toList();
         for(String facet:facets) {
@@ -32,6 +37,7 @@ final class ScientificEvidenceSelector {
         }
         var result=new ArrayList<>(selected.values());
         result.sort(Comparator.comparingDouble(hit->-((Number)hit.get("score")).doubleValue()));
+        if(lookup!=null)result.sort(Comparator.comparing(hit->!lookup.matches(hit)));
         return result;
     }
 }
